@@ -5,6 +5,14 @@
 `JabrVector`/`JabrMatrix` objects, nested arrays or typed arrays, and mutate
 their output arguments in place; vector results are returned for chaining.
 
+Mixed dtypes promote like the rest of the API (`f32` + `f64` to `f64`, real +
+complex to `c32`/`c64`): read-only operands are converted to the common dtype
+and allocated results use it. An operand that is updated in place (`y` of
+`axpy`/`copy`/`gemv`/`symv`, both vectors of `swap`/`rot`/`rotm`, `x` of
+`trmv`/`trsv`/`tbmv`/`tpmv`, `A` of `ger`/`syr`/`syr2`) must already have the
+common dtype: a converted copy would leave the caller's array unchanged, so a
+mismatch throws `InvalidArgument` asking for an explicit `astype`.
+
 ## Level 1
 
 | Call | Operation |

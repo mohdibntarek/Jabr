@@ -22,9 +22,12 @@ levels 1–3 and the packed/band routines. All wrappers call the Zig kernels in
 | `jabr.inv(a)`, `jabr.det(a)`, `jabr.slogdet(a)` | Derived from the LU factorization. |
 | `jabr.solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False, ...)` | Triangular solve with a 1-D or 2-D RHS via Zig TRSM. |
 
-`out=` follows NumPy conventions: it is written in place and returned; when it
-is non-contiguous, a different dtype, or overlaps an input, the computation
-uses a safe temporary and copies back. `alpha` and `beta` accept Python or
+`out=` is written in place by libjabr and returned. It must have exactly the
+result dtype (NumPy's `same_kind` casting is not applied: a float64 result is
+never narrowed into a float32 `out`), a layout the C ABI can describe (see
+[Arrays and interop](arrays.md#interoperability-with-other-libraries)) and
+must not overlap an input; otherwise `jabr.InvalidArgument` is raised before
+anything is written. `alpha` and `beta` accept Python or
 NumPy scalars (a complex scalar promotes real inputs to complex).
 
 ### In-place operations and right solves
@@ -35,13 +38,15 @@ Python identifiers cannot contain `!`, so the Julia-style `mul!`, `ldiv!` and
 | Function | Operation |
 |---|---|
 | `jabr.mul(c, a, b, alpha=1, beta=0)` | `C <- alpha*A*B + beta*C` in place on writable `c`; returns `c`. |
-| `jabr.ldiv(a, b, out=None, alpha=1, trans="N")` | Solve `op(A) X = alpha B`; `out=None` overwrites `b`, otherwise writes `out` (which may alias `b`). |
+| `jabr.ldiv(a, b, out=None, alpha=1, trans="N")` | Solve `op(A) X = alpha B`; `out=None` overwrites `b`, otherwise writes `out` (of the solution's exact dtype). |
 | `jabr.rdiv(x, a, out=None, alpha=1, trans="N")` | Solve `X op(A) = alpha X` (right division); `out=None` overwrites `x`. |
 | `jabr.solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False)` | Triangular solve; also accepts `Triangular`/`PackedTriangular` views. |
 
 Triangular views dispatch to TRSM/TPSM, symmetric/Hermitian views to LDLT, and
 dense matrices to LU (transposed/conjugated `trans=` is supported). `lmul` and
-`rmul` live in `jabr.LinearAlgebra`; see the
+`rmul` live in `jabr.LinearAlgebra` (scalars and `Triangular` views only: an
+in-place product with a general matrix would need a hidden temporary and
+raises); see the
 [Julia `LinearAlgebra`-inspired API page](linearalgebra.md).
 
 Structured and packed operands are accepted by `matmul`/`@`: `Symmetric`/
@@ -98,13 +103,24 @@ result array. `asum` follows BLAS semantics (`|re|+|im|`), not NumPy's complex
 | `tpmv(ap, n, x, ...)`, `tpsv(...)` | Packed triangular product/solve. |
 | `ger(a, x, y, alpha=1, conj_y=False)`, `geru`, `gerc` | `A <- A + alpha*x*y.T` (`y.H` with `conj_y`/`gerc`). |
 | `syr(a, x, alpha=1, uplo="U", hermitian=False)`, `her` | Rank-1 triangle update. |
-| `spr(ap, n, x, ...)`, `herp` | Packed rank-1 update. |
+| `spr(ap, n, x, ...)`, `herp` | Packed rank-1 update of `ap` in place. |
 | `syr2(a, x, y, alpha=1, ...)`, `her2` | Rank-2 triangle update. |
-| `spr2(ap, n, x, y, ...)`, `her2p` | Packed rank-2 update. |
+| `spr2(ap, n, x, y, ...)`, `her2p` | Packed rank-2 update of `ap` in place. |
 
 Rank updates write only the selected `uplo` triangle. Hermitian rank-1
 updates require a real `alpha`; complex Hermitian updates conjugate as
 specified by BLAS.
+An operand updated in place (`y` of `axpy`/`axpby`/`copy` and of
+`gemv`/`gbmv`/`symv`/`sbmv`/`spmv` when passed, both vectors of
+`swap`/`rot`/`rotm`, `x` of `scal` and the triangular `*mv`/`*sv` routines,
+`a` of `ger`/`syr`/`syr2`, `ap` of `spr`/`spr2`) must already be a
+native-byte-order array of the dtype the operands, `alpha`/`beta` and
+`dtype=` promote to: converting it would either lose the update or narrow
+the result (float64 into float32, complex into real), so a mismatch raises
+`InvalidArgument` and leaves the array untouched (convert it first, e.g.
+`y.astype("float64")`, and use the returned array). Lists, tuples and
+read-only arrays have no caller storage to update; a new array of the
+promoted dtype is returned.
 
 ## BLAS level 3 (`jabr.blas`)
 

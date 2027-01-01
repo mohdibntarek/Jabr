@@ -355,6 +355,7 @@ export declare class Jabr implements JabrOwner {
     }): any;
     private _mulMatrixVector;
     mulInto(C: MatrixLike, A: any, B: any, alpha?: ScalarValue, beta?: ScalarValue, opts?: OperationOptions): MatrixLike;
+    private _triInplace;
     lmul(A: MatrixLike, B: MatrixLike, opts?: OperationOptions): MatrixLike;
     lmulInto(A: MatrixLike, B: MatrixLike, opts?: OperationOptions): MatrixLike;
     rmul(B: MatrixLike, A: MatrixLike, opts?: OperationOptions): MatrixLike;

@@ -122,34 +122,59 @@ def test_matmul_out_and_layouts():
     jabr.matmul(a, b, out=out_initial, alpha=2.0, beta=3.0)
     assert np.allclose(out_initial, 2.0 * (a @ b) + 3.0 * out_initial_copy)
 
-    # out sharing memory with an input uses a temporary.
+    # out sharing memory with an input would need a temporary: an error.
     shared = a.copy()
-    expected = 2.0 * (a @ b) + 3.0 * shared
-    jabr.matmul(a, b, out=shared, alpha=2.0, beta=3.0)
-    assert np.allclose(shared, expected)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        jabr.matmul(shared, b, out=shared, alpha=2.0, beta=3.0)
 
-    # Fortran-order and strided outputs.
+    # Fortran-order and row-strided (leading dimension) outputs are written
+    # directly; a doubly-strided output cannot be described and raises.
     out_f = np.asfortranarray(np.zeros((3, 3)))
-    assert np.allclose(jabr.matmul(a, b, out=out_f), a @ b)
+    assert jabr.matmul(a, b, out=out_f) is out_f
+    assert np.allclose(out_f, a @ b)
     base = np.zeros((6, 6))
-    out_strided = base[::2, ::2]
-    assert np.allclose(jabr.matmul(a, b, out=out_strided), a @ b)
-    assert np.allclose(base[::2, ::2], a @ b)
+    out_ld = base[::2, :3]
+    jabr.matmul(a, b, out=out_ld)
+    assert np.allclose(base[::2, :3], a @ b)
+    out_ld_t = base[::2, :3].T
+    jabr.matmul(a, b, out=out_ld_t)
+    assert np.allclose(base[::2, :3].T, a @ b)
+    with pytest.raises(jabr.InvalidArgument, match="np.ascontiguousarray"):
+        jabr.matmul(a, b, out=np.zeros((6, 6))[::2, ::2])
 
-    # Different dtype out casts back.
+    # out must have exactly the result dtype (no same_kind narrowing).
     out32 = np.zeros((3, 3), dtype=np.float32)
-    jabr.matmul(a, b, out=out32)
-    assert np.allclose(out32, a @ b, rtol=1e-5)
+    with pytest.raises(jabr.InvalidArgument, match="dtype float32"):
+        jabr.matmul(a, b, out=out32)
+    assert not out32.any()
 
-    # Read-only and non-standard inputs.
+    # Read-only and describable non-standard inputs.
     ro = a.copy()
     ro.flags.writeable = False
     assert np.allclose(jabr.matmul(ro, b), a @ b)
     assert np.allclose(jabr.matmul(a.T, b.T), a.T @ b.T)
     big = random_matrix(6, 6)
     assert np.allclose(
-        jabr.matmul(big[::2, ::2], big[::2, ::2]), big[::2, ::2] @ big[::2, ::2]
+        jabr.matmul(big[::2, :3], big[:3, :3].T), big[::2, :3] @ big[:3, :3].T
     )
+    # Doubly-strided, negative-stride and broadcast matrices need a copy.
+    for bad in (
+        big[::2, ::2][:3, :3],
+        big[:3, :3][::-1],
+        np.broadcast_to(a[0], (3, 3)),
+    ):
+        with pytest.raises(jabr.InvalidArgument, match="cannot\\s+describe"):
+            jabr.matmul(bad, b)
+    assert np.allclose(
+        jabr.matmul(np.ascontiguousarray(big[::2, ::2]), b), big[::2, ::2] @ b
+    )
+    # Non-native byte order and misaligned data raise with the fix-up.
+    with pytest.raises(jabr.InvalidArgument, match="newbyteorder"):
+        jabr.matmul(a.astype(">f8"), b)
+    raw = np.zeros(9 * 8 + 1, dtype=np.uint8)
+    mis = raw[1:].view(np.float64).reshape(3, 3)
+    with pytest.raises(jabr.InvalidArgument, match="aligned"):
+        jabr.matmul(mis, b)
 
 
 def test_matmul_accepts_lists_ints_and_other_libraries():
@@ -382,6 +407,164 @@ def test_blas_level2():
     jabr.spr(spr, 2, np.array([1.0, 1.0]), alpha=1.0)
     # upper packed S + ones ones^T = [[2, 3], [3, 4]] -> {2,3,4}
     assert np.allclose(spr, [2.0, 3.0, 4.0])
+
+
+def test_packed_rank_updates_reject_promoting_inplace_ap():
+    # An in-place packed update cannot reach the caller's array through a
+    # promoted copy, so a dtype mismatch is an error, not a lost update.
+    x64 = np.array([1.0, 2.0])
+    for call in (
+        lambda ap: jabr.spr(ap, 2, x64, alpha=1.0),
+        lambda ap: jabr.spr2(ap, 2, x64, x64, alpha=1.0),
+        lambda ap: jabr.spr(ap, 2, np.array([1.0, 2.0], dtype=np.float32), alpha=1j),
+    ):
+        ap = jabr.array([1.0, 2.0, 3.0], dtype="f32")
+        with pytest.raises(jabr.InvalidArgument, match="updated in place"):
+            call(ap)
+        assert np.array_equal(ap, [1.0, 2.0, 3.0])
+    # Matching dtypes update in place; lists have no caller storage to update.
+    ap = np.array([1.0, 2.0, 3.0])
+    jabr.spr2(ap, 2, x64, x64, alpha=1.0)
+    assert np.allclose(ap, [3.0, 6.0, 11.0])
+    out = jabr.spr([1.0, 2.0, 3.0], 2, x64, alpha=1.0)
+    assert np.allclose(out, [2.0, 4.0, 7.0])
+
+
+def test_inplace_blas_operands_reject_dtype_change():
+    # A promoted result used to be narrowed back into the caller's array with
+    # np.copyto (f64 into f32, complex into real, float into int).
+    x64 = np.array([1.0, 2.0])
+
+    def f32():
+        return np.zeros(2, dtype=np.float32)
+
+    def m32():
+        return np.zeros((2, 2), dtype=np.float32)
+
+    cases = [
+        (f32, lambda v: jabr.blas.axpy(1.0, x64, v)),
+        (f32, lambda v: jabr.blas.axpby(1.0, x64, 1.0, v)),
+        (f32, lambda v: jabr.blas.copy(x64, v)),
+        (f32, lambda v: jabr.blas.swap(x64.copy(), v)),
+        (f32, lambda v: jabr.blas.gemv(np.eye(2), x64, y=v, beta=1.0)),
+        (f32, lambda v: jabr.blas.symv(np.eye(2), x64, y=v)),
+        (f32, lambda v: jabr.blas.trmv(np.eye(2), v)),
+        (f32, lambda v: jabr.blas.trsv(np.eye(2), v)),
+        (f32, lambda v: jabr.blas.tpmv(np.ones(3), 2, v)),
+        (lambda: np.ones(2), lambda v: jabr.blas.scal(1j, v)),
+        (lambda: np.arange(2), lambda v: jabr.blas.axpy(1.0, x64, v)),
+        (lambda: np.ones(2).astype(">f8"), lambda v: jabr.blas.scal(2.0, v)),
+        (m32, lambda a: jabr.blas.ger(a, x64, x64)),
+        (m32, lambda a: jabr.blas.syr(a, x64)),
+        (m32, lambda a: jabr.blas.syr2(a, x64, x64)),
+        (lambda: np.zeros((2, 2)), lambda a: jabr.blas.ger(a, x64, x64, alpha=1j)),
+    ]
+    for make, call in cases:
+        arr = make()
+        before = arr.copy()
+        with pytest.raises(jabr.InvalidArgument, match="updated in place|newbyteorder"):
+            call(arr)
+        assert np.array_equal(arr, before)
+    # Matching dtypes (including describable strided views) update the
+    # caller's storage; a doubly-strided view cannot be described and raises
+    # instead of being updated through a hidden copy.
+    a = np.zeros((4, 4))
+    jabr.blas.ger(a[::2, :2], x64, x64)
+    assert np.array_equal(a[::2, :2], np.outer(x64, x64))
+    with pytest.raises(jabr.InvalidArgument, match="copy the result back"):
+        jabr.blas.ger(a[::2, ::2], x64, x64)
+    y = np.zeros(4, dtype=np.float32)
+    jabr.blas.axpy(2.0, np.ones(2, dtype=np.float32), y[::-2])
+    assert np.array_equal(y, [0.0, 2.0, 0.0, 2.0])
+    # Lists are not caller storage: a new array at the promoted dtype.
+    out = jabr.blas.syr([[0, 0], [0, 0]], x64)
+    assert out.dtype == np.float64 and np.allclose(out, [[1, 2], [0, 4]])
+    assert np.allclose(jabr.blas.scal(1j, [1.0, 2.0]), [1j, 2j])
+    assert np.allclose(jabr.blas.spr([0, 0, 0], 2, x64), [1, 2, 4])
+    # rotm works in the vectors' own dtype (it used to promote to float64).
+    x32 = np.array([1.0, 2.0], dtype=np.float32)
+    y32 = np.array([3.0, 4.0], dtype=np.float32)
+    jabr.blas.rotm(x32, y32, [-1.0, 0.5, 0.1, 0.2, 0.3])
+    assert np.allclose(x32, [1.1, 1.8]) and np.allclose(y32, [1.0, 1.4])
+
+
+def test_matmul_vector_beta_and_numpy_complex_alpha():
+    # beta * out was dropped for matrix @ vector and vector @ vector, so
+    # mul(c, A, x, beta=1) overwrote c; vector @ matrix rejected beta.
+    A = np.array([[1.0, 2.0], [3.0, 4.0]])
+    x = np.array([1.0, 1.0])
+    out = np.array([10.0, 20.0])
+    assert jabr.matmul(A, x, out=out, beta=1.0) is out
+    assert np.allclose(out, A @ x + [10.0, 20.0])
+    out = np.array([10.0, 20.0])
+    jabr.matmul(x, A, out=out, alpha=3.0, beta=2.0)
+    assert np.allclose(out, 3 * (x @ A) + [20.0, 40.0])
+    c = np.array([10.0, 20.0])
+    jabr.mul(c, A, x, beta=1.0)
+    assert np.allclose(c, [13.0, 27.0])
+    s = np.array(5.0)
+    jabr.matmul(x, x, out=s, beta=1.0)
+    assert s == 7.0
+    # A NumPy complex64 alpha is not a Python complex; its imaginary part was
+    # discarded (with a ComplexWarning), giving zeros.
+    alpha = np.complex64(1j)
+    assert np.allclose(jabr.matmul(A, x, alpha=alpha), (A @ x) * 1j)
+    assert np.allclose(jabr.matmul(A, A, alpha=alpha), (A @ A) * 1j)
+    assert np.allclose(
+        jabr.matmul(jabr.Triangular(A), x, alpha=alpha), (np.triu(A) @ x) * 1j
+    )
+
+
+def test_inplace_solves_reject_dtype_change():
+    # In-place solves worked in the factor's dtype and narrowed the solution
+    # back into x (float64 into float32; complex into real for sparse ldiv).
+    A = np.array([[2.0, 1.0], [0.0, 4.0]])
+    calls = [
+        lambda b: jabr.ldiv(A, b),
+        lambda b: jabr.ldiv(jabr.Triangular(A), b),
+        lambda b: jabr.rdiv(b, A),
+        lambda b: jabr.LUFactor(A).ldiv(b),
+        lambda b: jabr.CholeskyFactor(A.T @ A).ldiv(b),
+        lambda b: jabr.SparseLUFactor(jabr.as_sparse_csc(A + 1j * np.eye(2))).ldiv(b),
+    ]
+    for call in calls:
+        b = np.array([1.0, 2.0], dtype=np.float32)
+        with pytest.raises(jabr.InvalidArgument, match="updated in place"):
+            call(b)
+        assert np.array_equal(b, [1.0, 2.0])
+    # A list cannot be solved in place (the unchanged list was returned).
+    with pytest.raises(TypeError, match="in place"):
+        jabr.LUFactor(A).ldiv([1.0, 2.0])
+    # Matching dtypes solve in place; a float32 triangular view with a Python
+    # alpha stays float32 (the scaling used to promote to float64).
+    b = np.array([1.0, 2.0])
+    jabr.LUFactor(A).ldiv(b)
+    assert np.allclose(b, np.linalg.solve(A, [1.0, 2.0]))
+    b32 = np.array([1.0, 2.0], dtype=np.float32)
+    jabr.ldiv(jabr.Triangular(A.astype(np.float32)), b32, alpha=2.0)
+    assert np.allclose(b32, 2 * np.linalg.solve(A, [1.0, 2.0]))
+    # A complex solution is never written into a real out.
+    F = jabr.SparseLUFactor(jabr.as_sparse_csc(A + 1j * np.eye(2)))
+    with pytest.raises(jabr.InvalidArgument, match="never casts"):
+        F.ldiv(np.array([1.0 + 0j, 2.0]), out=np.zeros(2))
+
+
+def test_assume_a_sym_is_complex_symmetric():
+    # assume_a="sym" factored a complex symmetric matrix as Hermitian.
+    S = np.array([[2, 1 + 1j], [1 + 1j, 3]])
+    H = np.array([[2, 1 + 1j], [1 - 1j, 3]])
+    b = np.array([1, 2j])
+    for lower in (False, True):
+        assert np.allclose(
+            jabr.solve(S, b, assume_a="sym", lower=lower), np.linalg.solve(S, b)
+        )
+        assert np.allclose(
+            jabr.solve(H, b, assume_a="her", lower=lower), np.linalg.solve(H, b)
+        )
+    assert np.allclose(
+        jabr.factorize(S, assume_a="symmetric").solve(b), np.linalg.solve(S, b)
+    )
+    assert np.allclose(jabr.solve(H, b, assume_a="ldlt"), np.linalg.solve(H, b))
 
 
 def test_blas_level3():
@@ -959,8 +1142,18 @@ def test_more_norms_and_julia_linear_algebra_api():
         assert np.isclose(LA.dot(z, w), np.vdot(z, w))
     # lmul/rmul and in-place helpers.
     B1 = B.copy()
-    out = LA.lmul(M, B1)
-    assert np.allclose(out, A @ B.to_numpy())
+    # A general matrix would need a hidden temporary: an error. A triangular
+    # view multiplies in place (TRMM) and a scalar scales in place.
+    with pytest.raises(jabr.InvalidArgument, match="temporary"):
+        LA.lmul(M, B1)
+    U = jabr.UpperTriangular(np.triu(A))
+    assert LA.lmul(U, B1) is B1
+    assert np.allclose(B1, np.triu(A) @ B.to_numpy())
+    B3 = B.to_numpy().T.copy()
+    assert LA.rmul(B3, U) is B3
+    assert np.allclose(B3, B.to_numpy().T @ np.triu(A))
+    with pytest.raises(jabr.InvalidArgument, match="narrows"):
+        LA.rmul(B.to_numpy().copy(), 1j)
     B2 = LA.Matrix(B.to_numpy() * 2)
     assert np.allclose(LA.rmul(B2, 0.5), B.to_numpy())
     assert LA.issymmetric(jabr.Symmetric(A + A.T))
@@ -975,6 +1168,31 @@ def test_more_norms_and_julia_linear_algebra_api():
 # ---------------------------------------------------------------------------
 # Workspaces
 # ---------------------------------------------------------------------------
+
+
+def test_qr_transposed_and_conjugate_solves():
+    A = np.array([[1 + 1j, 2], [3, 4 - 1j]])
+    b = np.array([1 + 0j, 0.5j])
+    for pivot in (False, True):
+        F = jabr.QRFactor(A, pivot=pivot)
+        for trans, M in (("N", A), ("T", A.T), ("C", A.conj().T), ("J", A.conj())):
+            assert np.allclose(F.solve(b, trans=trans), np.linalg.solve(M, b))
+            x = b.copy()
+            F.ldiv(x, trans=trans)
+            assert np.allclose(x, np.linalg.solve(M, b))
+    R = np.array([[1.0, 2.0], [3.0, 4.0]])
+    G = jabr.QRFactor(R, pivot=True)
+    assert np.allclose(G.solve(np.array([1.0, 2.0]), trans="T"), [1.0, 0.0])
+    assert np.allclose(G.solve(np.array([1.0, 2.0]), trans="C"), [1.0, 0.0])
+    B = np.array([[1.0, 0.0], [2.0, 1.0]])
+    assert np.allclose(G.solve(B, trans="T"), np.linalg.solve(R.T, B))
+    # Conjugate-only least squares on a tall complex matrix.
+    T = np.array([[1 + 1j, 2], [3, 4 - 1j], [0.5, 1j]])
+    c = np.array([1.0, 2.0j, -1.0])
+    for pivot in (False, True):
+        got = jabr.QRFactor(T, pivot=pivot).solve(c, trans="J")
+        want = np.linalg.lstsq(T.conj(), c, rcond=None)[0]
+        assert np.allclose(got, want)
 
 
 def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
@@ -992,10 +1210,10 @@ def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
     assert not _build.is_native_dir(native)
     (native / "src" / "capi.zig").write_text("// fake\n")
     assert _build.is_native_dir(native)
-    fake = tmp_path / "fake-zig.py"
+    script = tmp_path / "fake-zig.py"
     # Like `zig build lib`: the library goes to zig-out/lib (Windows DLLs to
     # zig-out/bin) and the -Dtypes record always to zig-out/lib.
-    fake.write_text(
+    script.write_text(
         f"#!{sys.executable}\n"
         "import pathlib, sys\n"
         "root = pathlib.Path.cwd()\n"
@@ -1010,7 +1228,14 @@ def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
         "types = [a[len('-Dtypes='):] for a in sys.argv if a.startswith('-Dtypes=')]\n"
         "(out / 'libjabr.types').write_text(types[0] if types else 'f32,f64')\n"
     )
-    fake.chmod(0o755)
+    if sys.platform.startswith("win"):
+        # Windows cannot launch a .py file directly (WinError 193), whatever its
+        # shebang; a .cmd wrapper running the interpreter is directly runnable.
+        fake = tmp_path / "fake-zig.cmd"
+        fake.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n')
+    else:
+        fake = script
+        fake.chmod(0o755)
     monkeypatch.setenv("JABR_NATIVE_DIR", str(native))
     lib = _build.build_library(
         types="f32,c64", zig=str(fake), force=True, verbose=False
@@ -1459,23 +1684,30 @@ def test_gemm_packed_record_field_strides():
     rec["v"] = np.arange(12.0).reshape(4, 3)
     out = np.zeros(4, dtype=[("i", "i4"), ("v", "f8", (4,))])
     out["i"] = 7
-    jabr.blas.gemm(rec["v"], rec["v"].T, out=out["v"])
-    assert np.allclose(out["v"], rec["v"] @ rec["v"].T)
-    assert (out["i"] == 7).all()
+    # Packed record fields are misaligned for float64 and their strides are
+    # not whole elements: libjabr cannot read them in place, so this raises
+    # instead of computing through hidden copies.
+    with pytest.raises(jabr.InvalidArgument, match="aligned|cannot\\s+describe"):
+        jabr.blas.gemm(rec["v"], rec["v"].T, out=out["v"])
+    assert (out["i"] == 7).all() and not out["v"].any()
 
 
 def test_gemm_rejects_lossy_out_when_beta_reads_it():
     c = np.full((2, 2), 1 + 1j)
-    with pytest.raises(TypeError):
+    with pytest.raises(jabr.InvalidArgument, match="dtype complex128"):
         jabr.blas.gemm(np.eye(2), np.eye(2), beta=1, out=c)
-    jabr.blas.gemm(np.eye(2), 2 * np.eye(2), out=c)
+    # out must have exactly the result dtype, even when fully overwritten.
+    with pytest.raises(jabr.InvalidArgument, match="dtype complex128"):
+        jabr.blas.gemm(np.eye(2), 2 * np.eye(2), out=c)
+    assert np.all(c == 1 + 1j)
+    jabr.blas.gemm(np.eye(2), 2 * np.eye(2), out=c, dtype=np.complex128)
     assert np.allclose(c, 2 * np.eye(2))
 
 
 def test_gemm_rejects_real_out_for_complex_result_before_running():
     a = np.ones((2, 2), dtype=complex)
     c = np.full((2, 2), 7.0)
-    with pytest.raises(TypeError):
+    with pytest.raises(jabr.InvalidArgument):
         jabr.blas.gemm(a, a, out=c)
     assert np.all(c == 7.0)
 
@@ -1561,13 +1793,22 @@ def test_trmm_out_overlapping_input_view():
     a = np.triu(rng.standard_normal((3, 3))) + 3 * np.eye(3)
     x = rng.standard_normal((3, 3))
     ref = a @ x
+    # A partially overlapping out would need a hidden temporary: an error.
     y = x.copy()
-    jabr.blas.trmm(a, y, uplo="U", out=y.T)
-    assert np.allclose(y.T, ref)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        jabr.blas.trmm(a, y, uplo="U", out=y.T)
+    assert np.array_equal(y, x)
     big = np.zeros((4, 3))
     big[:3] = x
-    jabr.blas.trmm(a, big[:3], uplo="U", out=big[1:4])
-    assert np.allclose(big[1:4], ref)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        jabr.blas.trmm(a, big[:3], uplo="U", out=big[1:4])
+    # out=x computes in place (no copy); a transposed out is a valid layout.
+    y = x.copy()
+    assert jabr.blas.trmm(a, y, uplo="U", out=y) is y
+    assert np.allclose(y, ref)
+    z = np.zeros((3, 3)).T
+    jabr.blas.trmm(a, x, uplo="U", out=z)
+    assert np.allclose(z, ref)
 
 
 def test_isposdef_complex_symmetric_with_real_values():
@@ -1626,7 +1867,9 @@ def _sparse_csc_inputs(a, *, include_scipy=True):
 def test_sparse_cholesky_and_ldlt():
     A = np.array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
     b = np.array([1.0, -2.0, 3.5])
-    B = np.column_stack([b, np.array([2.0, 0.5, -1.0])])
+    # Sparse solves take contiguous columns: 2-D right-hand sides are
+    # column-major.
+    B = np.asfortranarray(np.column_stack([b, np.array([2.0, 0.5, -1.0])]))
     for source in _sparse_csc_inputs(A):
         F = jabr.SparseCholeskyFactor(source)
         assert isinstance(F, jabr.SparseCholeskyFactor)
@@ -1696,7 +1939,7 @@ def test_sparse_cholesky_and_ldlt():
 def test_sparse_lu_and_qr():
     M = np.array([[4.0, 1.0, 2.0], [0.0, 3.0, 1.0], [2.0, 1.0, 5.0]])
     b = np.array([1.0, -2.0, 3.5])
-    B = np.column_stack([b, np.array([0.0, 1.0, -1.0])])
+    B = np.asfortranarray(np.column_stack([b, np.array([0.0, 1.0, -1.0])]))
     for source in _sparse_csc_inputs(M):
         F = jabr.SparseLUFactor(source)
         assert isinstance(F, jabr.factorizations.SparseLUFactor)
@@ -1727,7 +1970,7 @@ def test_sparse_lu_and_qr():
         ]
     )
     bq = np.array([1.0, -2.0, 3.0, 0.5, -1.0])
-    Bq = np.column_stack([bq, np.array([0.0, 1.0, -1.0, 2.0, 0.5])])
+    Bq = np.asfortranarray(np.column_stack([bq, np.array([0.0, 1.0, -1.0, 2.0, 0.5])]))
     for source in _sparse_csc_inputs(Q):
         F = jabr.SparseQRFactor(source)
         assert isinstance(F, jabr.factorizations.SparseQRFactor)
@@ -1741,9 +1984,12 @@ def test_sparse_lu_and_qr():
         X = F.solve(Bq)
         assert X.shape == (3, 2)
         assert np.linalg.norm(Q.T @ (Q @ X - Bq)) < 1e-10
+        # The least-squares solution is shorter than b, so solving in place
+        # would need a temporary: an error pointing at out=/solve().
         v = bq.copy()
-        assert F.ldiv(v) is v
-        assert np.linalg.norm(Q.T @ (Q @ v[:3] - bq)) < 1e-10
+        with pytest.raises(jabr.InvalidArgument, match="out="):
+            F.ldiv(v)
+        assert np.array_equal(v, bq)
         out = np.zeros_like(bq)
         assert F.ldiv(bq, out=out) is out
         assert np.linalg.norm(Q.T @ (Q @ out[:3] - bq)) < 1e-10
@@ -1785,10 +2031,20 @@ def test_sparse_rhs_layouts_threads_and_lifetime():
     rng = np.random.default_rng(0)
     W = rng.standard_normal((3, 6))
     F = jabr.SparseLUFactor(jabr.as_sparse_csc(M))
-    # Fortran-ordered, strided, one-column and non-contiguous vector RHS.
-    for rhs in (np.asfortranarray(W), W[:, ::2], W[:, :1], W[:, 3], W[::-1, 1]):
+    # Fortran-ordered, column-strided and one-column RHS are passed as-is
+    # (the sparse solve ABI takes contiguous columns).
+    Wf = np.asfortranarray(W)
+    for rhs in (Wf, Wf[:, ::2], Wf[:, :1], Wf[:, 3]):
         assert np.linalg.norm(M @ F.solve(rhs) - rhs) < 1e-10
-    assert F.solve(W[:, :1]).shape == (3, 1)
+    assert F.solve(Wf[:, :1]).shape == (3, 1)
+    # Row-strided columns would need a copy: an error naming the fix.
+    for rhs, hint in ((W, "asfortranarray"), (W[:, 3], "ascontiguousarray")):
+        with pytest.raises(jabr.InvalidArgument, match=hint):
+            F.solve(rhs)
+    assert (
+        np.linalg.norm(M @ F.solve(np.ascontiguousarray(W[::-1, 1])) - W[::-1, 1])
+        < 1e-10
+    )
     target = np.asfortranarray(W.copy())[:, ::2]
     expected = target.copy()
     assert F.ldiv(target) is target
@@ -1993,3 +2249,82 @@ def test_sparse_complex_factorizations():
     x = Fq.solve(b)
     assert np.linalg.norm(Q.conj().T @ (Q @ x - b)) < 1e-10
     Fq.close()
+
+
+def test_zero_copy_layouts_and_errors():
+    # Vectors: any nonzero whole-element stride (including negative) is passed
+    # to libjabr directly and updated in place.
+    y = np.zeros(6)
+    jabr.blas.axpy(1.0, np.arange(3.0), y[::-2])
+    assert np.array_equal(y, [0.0, 2.0, 0.0, 1.0, 0.0, 0.0])
+    # Zero (broadcast) strides, non-native byte order and misaligned vectors
+    # raise with the explicit conversion.
+    with pytest.raises(jabr.InvalidArgument, match="broadcast"):
+        jabr.blas.axpy(1.0, np.broadcast_to(1.0, 3), np.zeros(3))
+    with pytest.raises(jabr.InvalidArgument, match="newbyteorder"):
+        jabr.dot(np.ones(3).astype(">f8"), np.ones(3))
+    raw = np.zeros(3 * 8 + 1, dtype=np.uint8)
+    with pytest.raises(jabr.InvalidArgument, match="aligned"):
+        jabr.dot(raw[1:].view(np.float64), np.ones(3))
+    # Packed storage must be contiguous.
+    ap = np.zeros(12)
+    with pytest.raises(jabr.InvalidArgument, match="contiguous"):
+        jabr.blas.spmv(ap[::2], 3, np.ones(3))
+    # vdot flattens without copying, so a non-C-contiguous matrix raises.
+    a = np.arange(6.0).reshape(2, 3)
+    assert np.isclose(jabr.vdot(a, a), np.vdot(a, a))
+    with pytest.raises(jabr.InvalidArgument, match="ascontiguousarray"):
+        jabr.vdot(a.T, a.T)
+    # The Frobenius norm of a strided matrix reads it in place.
+    big = np.arange(36.0).reshape(6, 6)
+    assert np.isclose(jabr.norm(big[::2, ::2]), np.linalg.norm(big[::2, ::2]))
+
+
+def test_out_requires_exact_result_dtype():
+    a = np.eye(2)
+    for out in (np.zeros((2, 2), dtype=np.float32), np.zeros((2, 2), dtype=complex)):
+        with pytest.raises(jabr.InvalidArgument, match="never casts"):
+            jabr.mul(out, a, a)
+        assert not out.any()
+    for out in (np.zeros(2, dtype=np.float32), np.zeros(2).astype(">f8")):
+        with pytest.raises(jabr.InvalidArgument, match="never casts"):
+            jabr.matmul(a, np.ones(2), out=out)
+    with pytest.raises(jabr.InvalidArgument, match="never casts"):
+        jabr.outer(np.ones(2), np.ones(2), out=np.zeros((2, 2), dtype=np.float32))
+    with pytest.raises(jabr.InvalidArgument, match="never casts"):
+        jabr.LUFactor(a).ldiv(np.ones(2), out=np.zeros(2, dtype=np.float32))
+    # A matching out is written directly (no temporary).
+    c = np.zeros((2, 2))
+    assert jabr.mul(c, a, 2 * a) is c
+    assert np.array_equal(c, 2 * a)
+    v = np.zeros(2)
+    assert jabr.matmul(a, np.ones(2), out=v) is v
+    assert np.array_equal(v, [1.0, 1.0])
+
+
+def test_torch_tensors_are_zero_copy_or_rejected():
+    torch = pytest.importorskip("torch")
+    # CPU tensors are viewed, not copied: in-place updates reach the tensor.
+    y = torch.zeros(3, dtype=torch.float64)
+    jabr.blas.axpy(2.0, np.ones(3), y)
+    assert torch.equal(y, torch.full((3,), 2.0, dtype=torch.float64))
+    c = torch.zeros((2, 2), dtype=torch.float64)
+    jabr.mul(c, np.eye(2), 3 * np.eye(2))
+    assert torch.equal(c, 3 * torch.eye(2, dtype=torch.float64))
+    w = torch.zeros(3, dtype=torch.float64, requires_grad=True)
+    with torch.no_grad():
+        jabr.blas.axpy(1.0, np.ones(3), w)
+    assert torch.equal(w.detach(), torch.ones(3, dtype=torch.float64))
+    # A lazy conjugate (or negative) view would be materialized by a copy and
+    # the update lost: an error naming resolve_conj()/resolve_neg().
+    z = torch.zeros(2, dtype=torch.complex128)
+    with pytest.raises(jabr.InvalidArgument, match="resolve_conj"):
+        jabr.blas.axpy(1.0, np.ones(2, dtype=complex), z.conj())
+    with pytest.raises(jabr.InvalidArgument, match="resolve_neg"):
+        jabr.dot(torch.ones(2, dtype=torch.complex128).conj().imag, np.ones(2))
+    assert np.isclose(
+        jabr.dot(
+            torch.ones(2, dtype=torch.complex128).conj().resolve_conj(), np.ones(2)
+        ),
+        2.0,
+    )

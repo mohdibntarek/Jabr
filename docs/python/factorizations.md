@@ -63,9 +63,13 @@ Common methods:
   supports wide/square minimum-norm solves (`m <= n`).
 - `F.ldiv(x, out=None, trans="N", threads=None, workspace=None)` — solve in
   place returning `x`, or write into `out` (which may be `x` or a distinct
-  array, leaving `x` unchanged). `x` has `n` rows for Cholesky/LDLT/LU, `m`
+  array of exactly the factor's dtype, leaving `x` unchanged). `x` has `n` rows for Cholesky/LDLT/LU, `m`
   rows for QR (the solution is written to the leading `n` rows) and `n` rows
-  for LQ (the right-hand side occupies the leading `m` rows).
+  for LQ (the right-hand side occupies the leading `m` rows). Solving in
+  place needs a writable array of the factor's dtype: another dtype raises
+  `InvalidArgument` (the solution would be narrowed or computed from a
+  narrowed copy) and a list raises `TypeError`; use `F.solve` or `out=` to
+  get a converted result.
 - `F.reconstruct()` — materialize the original matrix (unpermuting pivoted
   factors), row-major. `EigenFactor` and `SVDFactor` need their vectors
   (`vectors=True`, the default).
@@ -74,7 +78,8 @@ Common methods:
 - `F.issuccess()` — whether `info == 0`.
 - `jabr.bunchkaufman(a, ...)` — `LDLTFactor` with Bunch–Kaufman pivoting.
 - `jabr.factorize(a, assume_a=None, ...)` — choose a factor: LU for dense,
-  Cholesky/LDLT for `assume_a="pos"`/`"sym"`/`"her"`, LDLT for structured
+  Cholesky/LDLT for `assume_a="pos"`/`"sym"`/`"her"` (`"sym"` is complex
+  symmetric, `"her"` Hermitian), LDLT for structured
   symmetric/Hermitian/packed views, `TriangularFactor` for triangular views.
 
 `LDLTFactor` pivoted and unpivoted factors both reconstruct and solve; the
@@ -163,6 +168,15 @@ then solve any number of right-hand sides.
 
 **Input.** The constructors take a `jabr.SparseCSC` or a SciPy CSC
 matrix/array, passed to libjabr without copying.
+
+**Right-hand sides.** The sparse solve ABI takes contiguous columns, which
+are passed without copying: a contiguous 1-D vector or a 2-D array with unit
+row stride (Fortran order, or column slices of it). Other layouts (C-order
+2-D arrays, strided vectors) raise `jabr.InvalidArgument` naming
+`np.asfortranarray(b)` / `np.ascontiguousarray(b)`; a list or another dtype
+is converted into a new array. `solve` returns a column-major result.
+`ldiv` solves in place for square factors; a tall `SparseQRFactor` needs
+`out=` (the solution fills its leading `cols` rows) or `solve`.
 `jabr.SparseCSC(data, indices, indptr, shape)` (aliases `values`, `rowval`,
 `colptr`) wraps contiguous 1-D NumPy arrays of the ABI types (`np.intp`
 indices, float or complex values) as is; keep them alive and unmodified while

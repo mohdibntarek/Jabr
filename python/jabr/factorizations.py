@@ -26,7 +26,7 @@ import threading
 import numpy as np
 
 from . import _capi
-from ._array import prepare_operands, result_array, to_numpy
+from ._array import _native as _capi_native, prepare_operands, result_array, to_numpy
 from ._errors import DimensionMismatch, InvalidArgument, SingularError
 from ._lib import (
     OP_C,
@@ -41,6 +41,8 @@ from ._lib import (
 from .sparse import _prepare_sparse
 from ._util import (
     _copy_back_rhs,
+    check_inplace_dtype,
+    check_out,
     _extract_result,
     _normalize_rhs,
     parse_op,
@@ -80,13 +82,26 @@ def _conj_trick_needed(op, hermitian, complex_dtype):
     return op in (OP_C, OP_J)
 
 
-def _ldiv_target(x, out):
+def _ldiv_target(x, out, dtype):
+    """The array ``ldiv`` writes: ``x`` itself (in place) or ``out``.
+
+    Solving in place works in the factor's dtype, so an ``x`` of another dtype
+    would be narrowed (or widened from a narrowed solve) when the solution is
+    copied back; that is an error instead. ``out`` must have exactly the
+    factor's dtype (no casting of the solution).
+    """
     src = to_numpy(x)
     if out is None:
+        if isinstance(x, (list, tuple)):
+            raise TypeError(
+                "ldiv solves in place and a list cannot be updated; pass an "
+                "array, or use solve() for a new result"
+            )
+        check_inplace_dtype(x, dtype, "ldiv", "x")
         return x
-    dest = to_numpy(out)
-    if dest is None or dest.shape != src.shape:
-        raise ValueError(f"out must have shape {src.shape}")
+    if src is None:
+        raise TypeError("right-hand side cannot be None")
+    check_out(out, src.shape, dtype, "ldiv", avoid=() if out is x else ())
     return out
 
 
@@ -243,7 +258,7 @@ class CholeskyFactor(_FactorBase):
         n = self._shape[0]
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
         self._solve_work(work, ws, threads, trans)
-        target = _ldiv_target(x, out)
+        target = _ldiv_target(x, out, self._dtype)
         _copy_back_rhs(target, work, n)
         return target
 
@@ -441,7 +456,7 @@ class LDLTFactor(_FactorBase):
         n = self._shape[0]
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
         work = self._solve_work(work, ws, threads, trans)
-        target = _ldiv_target(x, out)
+        target = _ldiv_target(x, out, self._dtype)
         _copy_back_rhs(target, work, n)
         return target
 
@@ -635,7 +650,7 @@ class LUFactor(_FactorBase):
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
         work = self._solve_work(work, ws, threads, trans)
-        target = _ldiv_target(x, out)
+        target = _ldiv_target(x, out, self._dtype)
         _copy_back_rhs(target, work, n)
         return target
 
@@ -780,7 +795,14 @@ class QRFactor(_FactorBase):
     def _solve_work(self, work, ws, threads, trans="N"):
         m, n = self._m, self._n
         op = parse_op(trans)
-        if op == OP_N or (op == OP_J and not np.iscomplexobj(self._data)):
+        if op == OP_J:
+            if not np.iscomplexobj(self._data):
+                return self._solve_work(work, ws, threads, "N")
+            # conj(A) x = b  <=>  A conj(x) = conj(b) (also in the least-squares
+            # sense, since conjugation preserves norms).
+            work = self._solve_work(np.conjugate(work), ws, threads, "N")
+            return np.conjugate(work)
+        if op == OP_N:
             if m < n:
                 raise DimensionMismatch(
                     f"QR solve requires rows >= cols, got shape {self._shape}"
@@ -795,19 +817,16 @@ class QRFactor(_FactorBase):
                 tmp[self._piv[:k], :] = work[:k, :]
                 work[:k, :] = tmp
             return work
-        if op == OP_J:
-            raise NotImplementedError("conjugate-only QR solves are not supported")
         if m != n:
             raise DimensionMismatch(
                 f"transposed QR solves require a square factor, got shape {self._shape}"
             )
-        if self._pivoted:
-            raise ValueError(
-                "transposed solves of pivoted QR factors are not supported"
-            )
         conj_hack = op == OP_T
         if conj_hack:
             work = np.conjugate(work)
+        # A P = Q R, so A^H x = b  <=>  R^H (Q^H x) = P^T b = b[p]; x = Q y.
+        if self._pivoted:
+            work[:n, :] = work[self._piv[:n], :]
         r = self._data[:n, :n]
         _tri_solve(ws, r, work, upper=True, op_a=OP_C, unit=False, threads=threads)
         self._apply_q(work)
@@ -830,10 +849,9 @@ class QRFactor(_FactorBase):
         return _extract_result(work, n if untransposed else m, is_vec)
 
     def _untransposed(self, trans):
-        # Conjugation is the identity for real data, so real 'J' solves like 'N'
-        # (``_solve_work`` takes the same path).
+        # 'J' (conj(A) x = b) has the shape of the plain solve.
         op = parse_op(trans)
-        return op == OP_N or (op == OP_J and not np.iscomplexobj(self._data))
+        return op in (OP_N, OP_J)
 
     def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
         parse_op(trans)
@@ -847,7 +865,7 @@ class QRFactor(_FactorBase):
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, m)
         work = self._solve_work(work, ws, threads, trans)
-        target = _ldiv_target(x, out)
+        target = _ldiv_target(x, out, self._dtype)
         _copy_back_rhs(target, work, n if untransposed else m)
         return target
 
@@ -1012,7 +1030,7 @@ class LQFactor(_FactorBase):
         threads = check_threads(threads)
         m, n = self._m, self._n
         op = parse_op(trans)
-        target = _ldiv_target(x, out)
+        target = _ldiv_target(x, out, self._dtype)
         if op != OP_N:
             result = self._solve_transposed(op, x, ws, threads)
             np.copyto(to_numpy(target), np.asarray(result))
@@ -1368,44 +1386,105 @@ class _SparseFactorBase(_FactorBase):
             f"dtype={self._dtype.name}, info={self.info}{state})"
         )
 
-    def _solve_work(self, b):
-        work, is_vec, _ = _normalize_rhs(b, self._dtype, self._rows)
-        nrhs = int(work.shape[1])
-        sol = np.empty((self._cols, nrhs), dtype=self._dtype, order="C")
+    def _columns(self, arr, length, what, writable):
+        """Contiguous column views of a 1-D/2-D array (never copies).
+
+        The sparse solve ABI takes contiguous vectors, so each column must be
+        contiguous (a 1-D contiguous vector, or a 2-D array with unit row
+        stride such as Fortran order); anything else raises.
+        """
+        if arr.ndim not in (1, 2):
+            raise ValueError("right-hand side must be a vector or a 2-D matrix")
+        if arr.shape[0] != length:
+            raise ValueError(f"{what} has {arr.shape[0]} rows, expected {length}")
+        _capi._check_native_aligned(arr, writable, what)
+        item = arr.dtype.itemsize
+        if arr.size and arr.shape[0] > 1 and arr.strides[0] != item:
+            hint = (
+                "np.ascontiguousarray(b)" if arr.ndim == 1 else "np.asfortranarray(b)"
+            )
+            raise InvalidArgument(
+                f"sparse solve: {what} has row stride {arr.strides[0]} bytes, but "
+                "the sparse solve ABI needs contiguous columns and Jabr never "
+                f"copies silently; pass {hint} explicitly"
+                + (" and copy the result back" if writable else "")
+            )
+        if arr.ndim == 1:
+            return [arr]
+        return [arr[:, j] for j in range(arr.shape[1])]
+
+    def _rhs(self, b):
+        """``b`` as an array of the factor dtype (a list or another dtype is
+        converted into a new array, the layout of a caller array is kept)."""
+        arr = to_numpy(b)
+        if arr is None:
+            raise TypeError("right-hand side cannot be None")
+        if isinstance(b, (list, tuple)) or arr.dtype != self._dtype:
+            if arr.dtype.kind == "c" and self._dtype.kind != "c":
+                raise TypeError(
+                    f"cannot solve a complex right-hand side with a {self._dtype} "
+                    "factor"
+                )
+            arr = _capi_native(arr)
+            arr = np.asarray(arr, dtype=self._dtype, order="F")
+            if arr.ndim == 2 and not arr.flags.f_contiguous:
+                arr = np.asfortranarray(arr)
+        return arr
+
+    def _solve_into(self, b, dest):
+        bcols = self._columns(b, self._rows, "right-hand side", False)
+        if dest.ndim != b.ndim or (b.ndim == 2 and dest.shape[1] != b.shape[1]):
+            raise ValueError("out must have the right-hand side's shape")
+        dcols = self._columns(dest, dest.shape[0], "out", True)
         with self._lock:
             self._check_open()
-            if self._cols and nrhs:
-                for j in range(nrhs):
-                    bcol = np.ascontiguousarray(work[:, j], dtype=self._dtype)
-                    xcol = np.empty(self._cols, dtype=self._dtype)
-                    _capi.sparse_factor_solve(self._type, self._handle, bcol, xcol)
-                    sol[:, j] = xcol
-        return sol, is_vec
+            if self._cols:
+                for bc, xc in zip(bcols, dcols):
+                    _capi.sparse_factor_solve(
+                        self._type, self._handle, bc, xc[: self._cols]
+                    )
 
     def solve(self, b, *, trans="N", workspace=None, threads=None):
         if parse_op(trans) != OP_N:
             raise NotImplementedError("sparse factor solves only support trans='N'")
         _check_sparse_options(self._dtype, workspace, threads)
-        sol, is_vec = self._solve_work(b)
-        return _extract_result(sol, self._cols, is_vec)
+        arr = self._rhs(b)
+        shape = (self._cols,) if arr.ndim == 1 else (self._cols, arr.shape[1])
+        # A new result: column-major so each solution column is contiguous.
+        dest = np.empty(shape, dtype=self._dtype, order="F")
+        self._solve_into(arr, dest)
+        return result_array(dest)
 
     def ldiv(self, x, *, out=None, trans="N", workspace=None, threads=None):
         if parse_op(trans) != OP_N:
             raise NotImplementedError("sparse factor solves only support trans='N'")
         _check_sparse_options(self._dtype, workspace, threads)
-        target = _ldiv_target(x, out)
-        sol, _ = self._solve_work(x)
+        target = _ldiv_target(x, out, self._dtype)
         dest = to_numpy(target)
         if dest is None or not isinstance(dest, np.ndarray):
             raise TypeError("right-hand side must be a NumPy-compatible array")
         if not dest.flags.writeable:
             raise ValueError("in-place solve requires a writable right-hand side")
-        if dest.ndim == 1:
-            dest[: self._cols] = sol[:, 0]
-        elif dest.ndim == 2:
-            dest[: self._cols, :] = sol
-        else:
-            raise ValueError("right-hand side must be a vector or a 2-D matrix")
+        if dest.dtype != self._dtype:
+            raise InvalidArgument(
+                f"ldiv: out has dtype {dest.dtype} but the solution has dtype "
+                f"{self._dtype}; Jabr never casts results. Pass an out of dtype "
+                f"{self._dtype.name!r}"
+            )
+        arr = self._rhs(x)
+        if out is None and self._rows != self._cols:
+            raise InvalidArgument(
+                "ldiv: an in-place solve of a non-square sparse QR would need a "
+                "temporary (the solution is shorter than x) and Jabr never copies "
+                "silently; pass out= (the solution fills its first cols rows) or "
+                "use solve()"
+            )
+        if out is not None and np.shares_memory(dest, arr):
+            raise InvalidArgument(
+                "ldiv: out overlaps x; pass out=None to solve in place or a "
+                "separate out array (Jabr never copies silently)"
+            )
+        self._solve_into(arr, dest)
         return target
 
 

@@ -83,6 +83,31 @@ function scalarOne(dtype: Dtype): ScalarValue {
   return isComplex(dtype) ? { re: 1, im: 0 } : 1;
 }
 
+function inplaceDtypeError(name: string, what: string, have: Dtype, tag: Dtype): InvalidArgument {
+  return new InvalidArgument(
+    `${name}: ${what} has dtype ${have} but the mixed-dtype operation needs ${tag}; ` +
+      `${what} is updated in place, so it cannot be promoted without losing the update. ` +
+      `Convert it first (e.g. ${what}.astype("${tag}")) and use that array`,
+  );
+}
+
+/** Packed storage converted to a promoted dtype (real -> complex or f32 -> f64). */
+function promotePackedStorage(
+  storage: ArrayLike<number>,
+  from: Dtype,
+  to: Dtype,
+  count: number,
+): Float32Array | Float64Array {
+  const cf = components(from);
+  const ct = components(to);
+  const out = new (typedArrayFor(to))(count * ct);
+  for (let i = 0; i < count; i++) {
+    out[i * ct] = storage[i * cf];
+    if (ct === 2) out[i * ct + 1] = cf === 2 ? storage[i * cf + 1] : 0;
+  }
+  return out;
+}
+
 function matrixRows(A: MatrixLike): number {
   return A.rows;
 }
@@ -115,6 +140,39 @@ export class BLAS {
 
   private mat(A: any, dtype?: Dtype): MatrixLike {
     return this.owner._toMatrix(A, dtype);
+  }
+
+  /** The dtype an operand has on its own (before any promotion). */
+  private vdt(x: any): Dtype {
+    return isJabrVector(x) ? x.dtype : this.vec(x).dtype;
+  }
+  private mdt(A: any): Dtype {
+    return isMatrixLike(A) ? A.dtype : this.mat(A).dtype;
+  }
+
+  /**
+   * A vector operand BLAS updates in place. Its storage must already hold
+   * `tag` data: a converted copy would leave the caller's vector unchanged, so
+   * a mismatch is an error instead of a silent promotion. (A plain JS array
+   * always gets fresh storage, returned as the result, so it may convert.)
+   */
+  private inplaceVec(x: any, tag: Dtype, name: string, what: string): JabrVector {
+    if (isJabrVector(x)) {
+      if (x.dtype !== tag) throw inplaceDtypeError(name, what, x.dtype, tag);
+      return x;
+    }
+    if (x instanceof Float32Array || x instanceof Float64Array) {
+      // A typed array of the dtype's element width is wrapped zero-copy.
+      if (x.BYTES_PER_ELEMENT !== typedArrayFor(tag).BYTES_PER_ELEMENT)
+        throw inplaceDtypeError(name, what, x instanceof Float32Array ? "f32" : "f64", tag);
+    }
+    return this.vec(x, tag);
+  }
+
+  /** A matrix operand BLAS updates in place (see inplaceVec). */
+  private inplaceMat(A: any, tag: Dtype, name: string, what: string): MatrixLike {
+    if (isMatrixLike(A) && A.dtype !== tag) throw inplaceDtypeError(name, what, A.dtype, tag);
+    return this.mat(A, tag);
   }
 
   private checkVec(v: JabrVector, what: string): void {
@@ -218,11 +276,9 @@ export class BLAS {
   }
 
   axpy(alpha: ScalarValue, x: any, y: any): JabrVector {
-    const xv0 = this.vec(x);
-    const yv0 = this.vec(y);
-    const tag = promoteDtype(xv0.dtype, yv0.dtype);
-    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
-    const yv = yv0.dtype === tag ? yv0 : this.vec(y, tag);
+    const tag = promoteDtype(this.vdt(x), this.vdt(y));
+    const xv = this.vec(x, tag);
+    const yv = this.inplaceVec(y, tag, "axpy", "y");
     if (xv.length !== yv.length)
       throw new DimensionMismatch(`axpy: lengths ${xv.length} and ${yv.length} differ`);
     this.owner._abi.callStatus(
@@ -240,11 +296,9 @@ export class BLAS {
   }
 
   axpby(alpha: ScalarValue, x: any, beta: ScalarValue, y: any): JabrVector {
-    const xv0 = this.vec(x);
-    const yv0 = this.vec(y);
-    const tag = promoteDtype(xv0.dtype, yv0.dtype);
-    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
-    const yv = yv0.dtype === tag ? yv0 : this.vec(y, tag);
+    const tag = promoteDtype(this.vdt(x), this.vdt(y));
+    const xv = this.vec(x, tag);
+    const yv = this.inplaceVec(y, tag, "axpby", "y");
     if (xv.length !== yv.length)
       throw new DimensionMismatch(`axpby: lengths ${xv.length} and ${yv.length} differ`);
     this.owner._abi.callStatus(
@@ -278,11 +332,9 @@ export class BLAS {
   }
 
   copy(x: any, y: any): JabrVector {
-    const xv0 = this.vec(x);
-    const yv0 = this.vec(y);
-    const tag = promoteDtype(xv0.dtype, yv0.dtype);
-    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
-    const yv = yv0.dtype === tag ? yv0 : this.vec(y, tag);
+    const tag = promoteDtype(this.vdt(x), this.vdt(y));
+    const xv = this.vec(x, tag);
+    const yv = this.inplaceVec(y, tag, "copy", "y");
     if (xv.length !== yv.length)
       throw new DimensionMismatch(`copy: lengths ${xv.length} and ${yv.length} differ`);
     this.owner._abi.callStatus(
@@ -299,12 +351,14 @@ export class BLAS {
   }
 
   swap(x: any, y: any): [JabrVector, JabrVector] {
-    const xv0 = this.vec(x);
-    const yv0 = this.vec(y);
+    // Both operands are updated in place, so they must share one dtype.
+    const tag = promoteDtype(this.vdt(x), this.vdt(y));
+    const xv0 = this.inplaceVec(x, tag, "swap", "x");
+    const yv0 = this.inplaceVec(y, tag, "swap", "y");
     if (xv0.length !== yv0.length)
       throw new DimensionMismatch(`swap: lengths ${xv0.length} and ${yv0.length} differ`);
     this.owner._abi.callStatus(
-      xv0.dtype,
+      tag,
       "swap",
       [
         { kind: "vec", value: xv0._vecRef(), dir: "inout" },
@@ -317,8 +371,9 @@ export class BLAS {
   }
 
   rot(x: any, y: any, c: number, s: ScalarValue): [JabrVector, JabrVector] {
-    const xv = this.vec(x);
-    const yv = this.vec(y, xv.dtype);
+    const tag = promoteDtype(this.vdt(x), this.vdt(y));
+    const xv = this.inplaceVec(x, tag, "rot", "x");
+    const yv = this.inplaceVec(y, tag, "rot", "y");
     if (xv.length !== yv.length)
       throw new DimensionMismatch(`rot: lengths ${xv.length} and ${yv.length} differ`);
     this.owner._abi.callStatus(
@@ -354,11 +409,11 @@ export class BLAS {
   }
 
   rotm(x: any, y: any, param: ArrayLike<number>): [JabrVector, JabrVector] {
-    const xv = this.vec(x);
-    const yv = this.vec(y, xv.dtype);
+    const tag = promoteDtype(this.vdt(x), this.vdt(y));
+    const xv = this.inplaceVec(x, tag, "rotm", "x");
+    const yv = this.inplaceVec(y, tag, "rotm", "y");
     if (xv.length !== yv.length)
       throw new DimensionMismatch(`rotm: lengths ${xv.length} and ${yv.length} differ`);
-    const tag = xv.dtype;
     const res = this.owner._abi.callStatus(
       tag,
       "rotm",
@@ -420,7 +475,7 @@ export class BLAS {
     if (y === undefined) {
       yv = allocateVector(m, tag, this.owner);
     } else {
-      yv = this.vec(y, tag);
+      yv = this.inplaceVec(y, tag, "gemv", "y");
       if (yv.length !== m) throw new DimensionMismatch(`gemv: y length ${yv.length} != ${m}`);
     }
     const ref = plainDenseRef(Am2, "gemv");
@@ -452,12 +507,16 @@ export class BLAS {
     return this._ger(alpha, x, y, A, true);
   }
   private _ger(alpha: ScalarValue, x: any, y: any, A: any, conjY: boolean): any {
-    const xv = this.vec(x);
-    const yv = this.vec(y, xv.dtype);
-    const tag = xv.dtype;
+    let tag = promoteDtype(this.vdt(x), this.vdt(y));
+    if (A !== undefined) tag = promoteDtype(tag, this.mdt(A));
+    const xv = this.vec(x, tag);
+    const yv = this.vec(y, tag);
     const m = xv.length;
     const n = yv.length;
-    const M = A === undefined ? this.owner.zeros(m, n, { dtype: tag }) : this.mat(A, tag);
+    const M =
+      A === undefined
+        ? this.owner.zeros(m, n, { dtype: tag })
+        : this.inplaceMat(A, tag, "ger", "A");
     if (M.rows !== m || M.cols !== n)
       throw new DimensionMismatch(`ger: A is ${M.rows}\u00d7${M.cols}, expected ${m}\u00d7${n}`);
     this.owner._abi.callStatus(
@@ -501,13 +560,18 @@ export class BLAS {
     beta: ScalarValue,
     y?: any,
   ): JabrVector {
-    const M = this.mat(A);
-    const xv = this.vec(x, M.dtype);
+    let tag = promoteDtype(this.mdt(A), this.vdt(x));
+    if (y !== undefined) tag = promoteDtype(tag, this.vdt(y));
+    const M = this.mat(A, tag);
+    const xv = this.vec(x, tag);
     if (M.rows !== M.cols)
       throw new DimensionMismatch(`symv: A must be square, got ${M.rows}\u00d7${M.cols}`);
     if (xv.length !== M.rows)
       throw new DimensionMismatch(`symv: x length ${xv.length} != ${M.rows}`);
-    const yv = y === undefined ? allocateVector(M.rows, M.dtype, this.owner) : this.vec(y, M.dtype);
+    const yv =
+      y === undefined
+        ? allocateVector(M.rows, tag, this.owner)
+        : this.inplaceVec(y, tag, "symv", "y");
     if (yv.length !== M.rows)
       throw new DimensionMismatch(`symv: y length ${yv.length} != ${M.rows}`);
     this.owner._abi.callStatus(
@@ -539,8 +603,9 @@ export class BLAS {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
     const op = parseOp(opts.transa ?? opts.trans, "N");
     const unit = parseDiag(opts.diag, "N") === "U";
-    const M = this.mat(A);
-    const xv = this.vec(x, M.dtype);
+    const tag = promoteDtype(this.mdt(A), this.vdt(x));
+    const M = this.mat(A, tag);
+    const xv = this.inplaceVec(x, tag, name, "x");
     if (M.rows !== M.cols || xv.length !== M.rows)
       throw new DimensionMismatch(`${name}: dimension mismatch`);
     const opCode = opCodeFrom(op);
@@ -568,8 +633,9 @@ export class BLAS {
   }
   private _syr(A: any, alpha: ScalarValue, x: any, opts: any, herm: boolean): MatrixLike {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
-    const M = this.mat(A);
-    const xv = this.vec(x, M.dtype);
+    const tag = promoteDtype(this.mdt(A), this.vdt(x));
+    const M = this.inplaceMat(A, tag, herm ? "her" : "syr", "A");
+    const xv = this.vec(x, tag);
     if (M.rows !== M.cols || xv.length !== M.rows)
       throw new DimensionMismatch(`syr/her: dimension mismatch`);
     this.owner._abi.callStatus(
@@ -596,9 +662,10 @@ export class BLAS {
   }
   private _syr2(A: any, alpha: ScalarValue, x: any, y: any, opts: any, herm: boolean): MatrixLike {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
-    const M = this.mat(A);
-    const xv = this.vec(x, M.dtype);
-    const yv = this.vec(y, M.dtype);
+    const tag = promoteDtype(promoteDtype(this.mdt(A), this.vdt(x)), this.vdt(y));
+    const M = this.inplaceMat(A, tag, herm ? "her2" : "syr2", "A");
+    const xv = this.vec(x, tag);
+    const yv = this.vec(y, tag);
     if (M.rows !== M.cols || xv.length !== M.rows || yv.length !== M.rows)
       throw new DimensionMismatch("syr2/her2: dimension mismatch");
     this.owner._abi.callStatus(
@@ -637,7 +704,10 @@ export class BLAS {
     const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
     const n = ABm.cols;
     const ylen = opChar === "N" ? m : n;
-    const yv = y === undefined ? allocateVector(ylen, tag, this.owner) : this.vec(y, tag);
+    const yv =
+      y === undefined
+        ? allocateVector(ylen, tag, this.owner)
+        : this.inplaceVec(y, tag, "gbmv", "y");
     if (yv.length !== ylen) throw new DimensionMismatch(`gbmv: y length ${yv.length} != ${ylen}`);
     this.owner._abi.callStatus(
       tag,
@@ -663,12 +733,16 @@ export class BLAS {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
     const herm = Boolean(opts.herm);
     const beta = opts.beta ?? 0;
-    const AB = this.mat(ab);
-    const xv = this.vec(x, AB.dtype);
+    let tag = promoteDtype(this.mdt(ab), this.vdt(x));
+    if (opts.y !== undefined) tag = promoteDtype(tag, this.vdt(opts.y));
+    const AB = this.mat(ab, tag);
+    const xv = this.vec(x, tag);
     const n = AB.cols;
     if (xv.length !== n) throw new DimensionMismatch(`sbmv: x length ${xv.length} != ${n}`);
     const yv =
-      opts.y === undefined ? allocateVector(n, AB.dtype, this.owner) : this.vec(opts.y, AB.dtype);
+      opts.y === undefined
+        ? allocateVector(n, tag, this.owner)
+        : this.inplaceVec(opts.y, tag, "sbmv", "y");
     this.owner._abi.callStatus(
       AB.dtype,
       "sbmv",
@@ -691,18 +765,26 @@ export class BLAS {
 
   spmv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
     const info = packedStorageInfo(P, opts);
-    const tag = info.tag;
+    let tag = promoteDtype(info.tag, this.vdt(x));
+    if (opts.y !== undefined) tag = promoteDtype(tag, this.vdt(opts.y));
+    // The packed matrix is read only, so it may be promoted into a copy.
+    const storage =
+      tag === info.tag
+        ? info.storage
+        : promotePackedStorage(info.storage, info.tag, tag, info.count);
     const xv = this.vec(x, tag);
     if (xv.length !== info.n)
       throw new DimensionMismatch(`spmv: x length ${xv.length} != ${info.n}`);
     const beta = opts.beta ?? 0;
     const yv =
-      opts.y === undefined ? allocateVector(info.n, tag, this.owner) : this.vec(opts.y, tag);
+      opts.y === undefined
+        ? allocateVector(info.n, tag, this.owner)
+        : this.inplaceVec(opts.y, tag, "spmv", "y");
     this.owner._abi.callStatus(
       tag,
       "spmv",
       [
-        { kind: "typedArray", tag, count: info.count, value: info.storage },
+        { kind: "typedArray", tag, count: info.count, value: storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
@@ -736,10 +818,11 @@ export class BLAS {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
     const op = parseOp(opts.transa ?? opts.trans, "N");
     const unit = parseDiag(opts.diag, "N") === "U";
-    const AB = this.mat(ab);
-    const xv = this.vec(x, AB.dtype);
+    const tag = promoteDtype(this.mdt(ab), this.vdt(x));
+    const AB = this.mat(ab, tag);
+    const xv = this.inplaceVec(x, tag, name, "x");
     this.owner._abi.callStatus(
-      AB.dtype,
+      tag,
       name,
       [
         { kind: "mat", value: plainDenseRef(AB, "blas") },
@@ -763,10 +846,14 @@ export class BLAS {
   }
   private _tpm(name: "tpmv" | "tpsv", P: any, x: any, opts: any): JabrVector {
     const info = packedStorageInfo(P, opts);
-    const tag = info.tag;
+    const tag = promoteDtype(info.tag, this.vdt(x));
+    const storage =
+      tag === info.tag
+        ? info.storage
+        : promotePackedStorage(info.storage, info.tag, tag, info.count);
     const op = parseOp(opts.transa ?? opts.trans, "N");
     const unit = parseDiag(opts.diag, "N") === "U" || info.unit;
-    const xv = this.vec(x, tag);
+    const xv = this.inplaceVec(x, tag, name, "x");
     if (xv.length !== info.n)
       throw new DimensionMismatch(`${name}: x length ${xv.length} != ${info.n}`);
     this.owner._abi.callStatus(
@@ -774,7 +861,7 @@ export class BLAS {
       name,
       [
         // Read only: tpmv/tpsv write x alone.
-        { kind: "typedArray", tag, count: info.count, dir: "in", value: info.storage },
+        { kind: "typedArray", tag, count: info.count, dir: "in", value: storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: opCodeFrom(op) },
@@ -930,7 +1017,7 @@ export class BLAS {
           dtype: promoteDtype(Am.dtype, Bm.dtype),
           layout: Bm.layout === 0 ? "row" : "col",
         });
-    this.owner._symmInto(C, Am.symmetric(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    this.owner.symmInto(C, Am.symmetric(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
     return C;
   }
 
@@ -955,7 +1042,7 @@ export class BLAS {
           dtype: promoteDtype(Am.dtype, Bm.dtype),
           layout: Bm.layout === 0 ? "row" : "col",
         });
-    this.owner._symmInto(C, Am.hermitian(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    this.owner.hemmInto(C, Am.hermitian(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
     return C;
   }
 

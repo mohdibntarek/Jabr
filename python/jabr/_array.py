@@ -82,11 +82,12 @@ def to_numpy(x):
     """Convert an array-like input to a plain NumPy ndarray.
 
     * NumPy arrays are returned as-is (zero copy).
-    * CPU PyTorch tensors are read through ``Tensor.numpy()`` (zero copy when
-      no gradient, conjugation or negation view is involved; detached and
-      moved to CPU otherwise).
+    * CPU PyTorch tensors are viewed through ``Tensor.numpy()`` (zero copy;
+      ``requires_grad`` tensors are detached, which shares storage). CUDA
+      tensors and lazy conjugation/negation views would need a copy, so they
+      raise :class:`InvalidArgument` naming the explicit conversion.
     * SciPy sparse matrices/arrays are densified with ``toarray()``.
-    * CuPy arrays are copied to host with ``.get()``.
+    * CuPy (device) arrays raise: call ``.get()`` explicitly.
     * Everything else goes through ``numpy.asarray`` (JAX arrays, Python
       lists, memoryviews, ``array.array``, ...).
     """
@@ -101,18 +102,36 @@ def to_numpy(x):
     mod = type(x).__module__ or ""
     top = mod.split(".", 1)[0]
     if top == "torch":
-        t = x.detach()
-        if hasattr(t, "resolve_conj"):
-            t = t.resolve_conj()
-        if hasattr(t, "resolve_neg"):
-            t = t.resolve_neg()
-        device = getattr(t, "device", None)
+        from ._errors import InvalidArgument
+
+        device = getattr(x, "device", None)
         if device is not None and getattr(device, "type", "cpu") != "cpu":
-            t = t.cpu()
-        arr = t.numpy()
-        return np.asarray(arr)
+            raise InvalidArgument(
+                f"torch tensor lives on {device}; libjabr reads host memory and "
+                "Jabr never copies silently (an in-place update would be lost). "
+                "Move it explicitly with t.cpu() (and copy results back with "
+                "t.copy_(...))"
+            )
+        if hasattr(x, "is_conj") and x.is_conj():
+            raise InvalidArgument(
+                "torch tensor is a lazy conjugate view; materializing it needs a "
+                "copy (an in-place update would be lost) and Jabr never copies "
+                "silently. Call t.resolve_conj() explicitly"
+            )
+        if hasattr(x, "is_neg") and x.is_neg():
+            raise InvalidArgument(
+                "torch tensor is a lazy negation view; materializing it needs a "
+                "copy (an in-place update would be lost) and Jabr never copies "
+                "silently. Call t.resolve_neg() explicitly"
+            )
+        return x.detach().numpy()
     if top == "cupy" and hasattr(x, "get"):
-        return np.asarray(x.get())
+        from ._errors import InvalidArgument
+
+        raise InvalidArgument(
+            "CuPy arrays live in device memory; libjabr reads host memory and "
+            "Jabr never copies silently. Copy explicitly with x.get()"
+        )
     if mod.startswith("scipy.sparse") and hasattr(x, "toarray"):
         return np.asarray(x.toarray())
     if hasattr(x, "toarray") and not isinstance(x, np.ndarray):
@@ -121,25 +140,30 @@ def to_numpy(x):
 
 
 def _native(arr):
-    """Return an array with native byte order (a copy only if needed)."""
+    """Return ``arr`` if it has native byte order, else raise (never copies)."""
     if arr.dtype.isnative:
         return arr
-    return arr.astype(arr.dtype.newbyteorder("="))
+    from ._errors import InvalidArgument
+
+    raise InvalidArgument(
+        f"operand has non-native byte order ({arr.dtype.str}); libjabr reads "
+        "native-endian memory and Jabr never copies silently. Convert "
+        "explicitly with x.astype(x.dtype.newbyteorder('='))"
+    )
 
 
 def _as_working(x, dtype=None):
-    """Convert input to an ndarray of ``dtype`` (if given), native order."""
+    """Convert input to an ndarray of ``dtype`` (if given); non-native byte
+    order raises instead of being converted."""
     arr = to_numpy(x)
     if arr is None:
         raise TypeError("expected an array-like value, got None")
+    arr = _native(arr)
     if dtype is not None:
         dt = normalize_dtype(dtype)
         if arr.dtype != dt:
             arr = np.asarray(arr, dtype=dt)
-        if not arr.dtype.isnative:
-            arr = arr.astype(arr.dtype.newbyteorder("="))
-        return arr
-    return _native(arr)
+    return arr
 
 
 def asarray(obj, dtype=None, order=None, copy=None):
@@ -185,6 +209,11 @@ def asarray(obj, dtype=None, order=None, copy=None):
         elif order is not None:
             raise ValueError(f"unsupported order {order!r}")
     if not arr.dtype.isnative:
+        if copy is False:
+            raise ValueError(
+                "asarray(copy=False): a copy is required to convert non-native "
+                "byte order"
+            )
         arr = arr.astype(arr.dtype.newbyteorder("="))
     return _from_numpy(arr)
 

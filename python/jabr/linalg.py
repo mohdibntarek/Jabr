@@ -28,7 +28,14 @@ from ._lib import (
     normalize_dtype,
     resolve_workspace,
 )
-from ._util import parse_op, parse_uplo
+from ._util import (
+    _overlaps,
+    check_inplace_dtype,
+    check_out,
+    out_result,
+    parse_op,
+    parse_uplo,
+)
 from .factorizations import (
     CholeskyFactor,
     EigenFactor,
@@ -57,30 +64,8 @@ def _matmul_2d(a, b, dtype, alpha=1, beta=0, out=None, threads=1, workspace=None
         finish = lambda: result_array(target)
         work = target
     else:
-        target = to_numpy(out)
-        if target is None or target.ndim != 2 or target.shape != (m, n):
-            raise ValueError(f"out must have shape {(m, n)}")
-        if not target.flags.writeable:
-            raise ValueError("out array is read-only")
-        need_temp = (
-            target.dtype != dtype
-            or not target.dtype.isnative
-            or np.shares_memory(target, a)
-            or np.shares_memory(target, b)
-        )
-        if not need_temp:
-            work = target
-            finish = lambda: (
-                out if isinstance(out, np.ndarray) else result_array(target)
-            )
-        else:
-            work = np.empty((m, n), dtype=dtype, order="C")
-            if beta != 0:
-                np.copyto(work, target)
-
-            def finish():
-                np.copyto(target, work)
-                return out if isinstance(out, np.ndarray) else result_array(target)
+        work = check_out(out, (m, n), dtype, "matmul", avoid=(a, b))
+        finish = lambda: out_result(out, work)
 
     _capi.gemm(
         ws,
@@ -96,29 +81,39 @@ def _matmul_2d(a, b, dtype, alpha=1, beta=0, out=None, threads=1, workspace=None
     return finish()
 
 
-def _matmul_1d_2d(a, b, dtype, alpha=1, out=None, threads=1, workspace=None):
+def _vector_out_start(out, length, dtype, beta):
+    """Return ``(target, y)``: the validated ``out`` (or None) and the vector
+    libjabr writes (``out`` itself, or a new zeroed result)."""
+    if out is None:
+        return None, np.zeros(length, dtype=dtype, order="C")
+    target = check_out(out, (length,), dtype, "matmul")
+    if beta == 0:
+        target[...] = 0
+    return target, target
+
+
+def _vector_out_finish(out, target, y):
+    if target is None:
+        return result_array(y)
+    return out_result(out, target)
+
+
+def _matmul_1d_2d(a, b, dtype, alpha=1, beta=0, out=None, threads=1, workspace=None):
     # a is 1-D length k, b is (k, n): result_j = sum_i a_i b[i, j]
     k = a.shape[0]
     if b.shape[0] != k:
         raise DimensionMismatch(f"matmul dimension mismatch: ({k},) @ {b.shape}")
     n = b.shape[1]
     ws = resolve_workspace(workspace, dtype)
-    y = np.zeros(n, dtype=dtype, order="C")
-    if alpha != 1:
-        x = np.asarray(a, dtype=dtype) * dtype.type(alpha)
-    else:
-        x = np.asarray(a, dtype=dtype)
-    _capi.gemv(ws, b, x, y, 1, 0, op_a=OP_T)
-    if out is not None:
-        target = to_numpy(out)
-        if target.shape != (n,):
-            raise ValueError(f"out must have shape {(n,)}")
-        np.copyto(target, y)
-        return target if isinstance(out, np.ndarray) else result_array(target)
-    return result_array(y)
+    target, y = _vector_out_start(out, n, dtype, beta)
+    if target is not None and (_overlaps(target, a) or _overlaps(target, b)):
+        check_out(out, (n,), dtype, "matmul", avoid=(a, b))
+    x = np.asarray(a, dtype=dtype)
+    _capi.gemv(ws, b, x, y, dtype.type(alpha), dtype.type(beta), op_a=OP_T)
+    return _vector_out_finish(out, target, y)
 
 
-def _matmul_2d_1d(a, b, dtype, alpha=1, out=None, threads=1, workspace=None):
+def _matmul_2d_1d(a, b, dtype, alpha=1, beta=0, out=None, threads=1, workspace=None):
     # a is (m, k), b is 1-D length k: result_i = sum_j a[i, j] b_j
     m, k = a.shape
     if b.shape[0] != k:
@@ -126,33 +121,23 @@ def _matmul_2d_1d(a, b, dtype, alpha=1, out=None, threads=1, workspace=None):
             f"matmul dimension mismatch: {a.shape} @ ({b.shape[0]},)"
         )
     ws = resolve_workspace(workspace, dtype)
-    y = np.zeros(m, dtype=dtype, order="C")
+    target, y = _vector_out_start(out, m, dtype, beta)
+    if target is not None and (_overlaps(target, a) or _overlaps(target, b)):
+        check_out(out, (m,), dtype, "matmul", avoid=(a, b))
     x = np.asarray(b, dtype=dtype)
-    if alpha != 1:
-        x = x * dtype.type(alpha)
-    _capi.gemv(ws, a, x, y, 1, 0, op_a=OP_N)
-    if out is not None:
-        target = to_numpy(out)
-        if target.shape != (m,):
-            raise ValueError(f"out must have shape {(m,)}")
-        np.copyto(target, y)
-        return target if isinstance(out, np.ndarray) else result_array(target)
-    return result_array(y)
+    _capi.gemv(ws, a, x, y, dtype.type(alpha), dtype.type(beta), op_a=OP_N)
+    return _vector_out_finish(out, target, y)
 
 
 def _structured_finish(result, out, beta, dtype):
     arr = np.asarray(result, dtype=dtype)
     if out is None:
         return result_array(np.ascontiguousarray(arr))
-    target = to_numpy(out)
-    if target is None or target.shape != arr.shape:
-        raise ValueError(f"out must have shape {arr.shape}")
-    if not target.flags.writeable:
-        raise ValueError("out array is read-only")
+    target = check_out(out, arr.shape, dtype, "matmul")
     if beta != 0:
-        arr = arr + dtype.type(beta) * np.asarray(target, dtype=dtype)
+        arr = arr + dtype.type(beta) * target
     np.copyto(target, arr)
-    return out if isinstance(out, np.ndarray) else result_array(np.asarray(target))
+    return out_result(out, target)
 
 
 def _structured_scale(res, alpha, dtype):
@@ -180,7 +165,7 @@ def _matmul_structured(a, b, *, out, alpha, beta, threads, workspace, dtype):
     raw_b = b_struct.data if b_struct is not None else to_numpy(b)
     if raw_a is None or raw_b is None:
         raise TypeError("matmul() cannot use None")
-    if isinstance(alpha, complex) or isinstance(beta, complex):
+    if np.iscomplexobj(alpha) or np.iscomplexobj(beta):
         from ._lib import promote_complex_scalar
 
         dt = prepare_operands(raw_a, raw_b, dtype=dtype)[0]
@@ -462,7 +447,9 @@ def matmul(
     a_dt, b_dt = to_numpy(a), to_numpy(b)
     if a_dt is None or b_dt is None:
         raise TypeError("matmul() cannot use None")
-    if isinstance(alpha, complex) or isinstance(beta, complex):
+    # np.iscomplexobj also catches NumPy complex64 scalars, which are not
+    # Python ``complex`` instances (their imaginary part was dropped).
+    if np.iscomplexobj(alpha) or np.iscomplexobj(beta):
         from ._lib import promote_complex_scalar
 
         dt = prepare_operands(a_dt, b_dt, dtype=dtype)[0]
@@ -484,23 +471,33 @@ def matmul(
         ws = resolve_workspace(workspace, dt)
         value = _capi.dot(ws, aa, bb, conjugate=False) * dt.type(alpha)
         if out is not None:
-            target = to_numpy(out)
-            if target.shape != ():
-                raise ValueError("out must be a scalar array for 1-D @ 1-D")
+            target = check_out(out, (), dt, "matmul")
+            if beta != 0:
+                value = value + dt.type(beta) * target[()]
             target[...] = value
-            return target if isinstance(out, np.ndarray) else result_array(target)
+            return out_result(out, target)
         return value
     if aa.ndim == 1 and bb.ndim == 2:
-        if beta != 0 and out is not None:
-            raise ValueError("beta cannot be combined with out for vector @ matrix")
-        if beta != 0 and out is None:
-            pass
         return _matmul_1d_2d(
-            aa, bb, dt, alpha=alpha, out=out, threads=threads, workspace=workspace
+            aa,
+            bb,
+            dt,
+            alpha=alpha,
+            beta=beta,
+            out=out,
+            threads=threads,
+            workspace=workspace,
         )
     if aa.ndim == 2 and bb.ndim == 1:
         return _matmul_2d_1d(
-            aa, bb, dt, alpha=alpha, out=out, threads=threads, workspace=workspace
+            aa,
+            bb,
+            dt,
+            alpha=alpha,
+            beta=beta,
+            out=out,
+            threads=threads,
+            workspace=workspace,
         )
     if aa.ndim == 2 and bb.ndim == 2:
         return _matmul_2d(
@@ -530,37 +527,23 @@ def matmul(
         raise DimensionMismatch(f"matmul dimension mismatch: ({m}, {k}) @ ({kb}, {n})")
     if out is None:
         result = np.empty(batch + (m, n), dtype=dt, order="C")
-        if beta != 0:
-            result.fill(0)
     else:
-        target = to_numpy(out)
-        if target.shape != batch + (m, n):
-            raise ValueError(f"out must have shape {batch + (m, n)}")
-        if not target.flags.writeable:
-            raise ValueError("out array is read-only")
-        result = np.array(target, dtype=dt, order="C", copy=True)
+        result = check_out(out, batch + (m, n), dt, "matmul", avoid=(aa, bb))
     for idx in np.ndindex(*batch):
-        a_slice = a_exp[idx]
-        b_slice = b_exp[idx]
-        if not a_slice.flags.c_contiguous or not a_slice.flags.f_contiguous:
-            a_slice = np.ascontiguousarray(a_slice)
-        if not b_slice.flags.c_contiguous or not b_slice.flags.f_contiguous:
-            b_slice = np.ascontiguousarray(b_slice)
-        r = _matmul_2d(
-            a_slice,
-            b_slice,
+        # Each slice is a 2-D view passed to libjabr as-is (no copies); a
+        # slice the C ABI cannot describe raises InvalidArgument.
+        _matmul_2d(
+            a_exp[idx],
+            b_exp[idx],
             dt,
             alpha=alpha,
             beta=beta if out is not None else 0,
-            out=result[idx] if out is not None else None,
+            out=result[idx],
             threads=threads,
             workspace=workspace,
         )
-        if out is None:
-            result[idx] = r
     if out is not None:
-        np.copyto(to_numpy(out), result)
-        return out if isinstance(out, np.ndarray) else result_array(result)
+        return out_result(out, result)
     return result_array(result)
 
 
@@ -574,13 +557,29 @@ def dot(a, b, out=None):
         ws = resolve_workspace(None, dt)
         value = _capi.dot(ws, aa, bb, conjugate=False)
         if out is not None:
-            target = to_numpy(out)
+            target = check_out(out, (), dt, "dot")
             target[...] = value
-            return target if isinstance(out, np.ndarray) else result_array(target)
+            return out_result(out, target)
         return value
     if a_np.ndim <= 2 and b_np.ndim <= 2:
         return matmul(a_np, b_np, out=out)
     return result_array(np.ascontiguousarray(np.dot(a_np, b_np)))
+
+
+def _flat_view(arr, name, what):
+    """``arr`` flattened in C order without copying (raises if impossible)."""
+    if arr.ndim == 1:
+        return arr
+    flat = arr.view()
+    try:
+        flat.shape = (-1,)
+    except AttributeError:
+        raise InvalidArgument(
+            f"{name}: {what} of shape {arr.shape} and strides {arr.strides} cannot "
+            "be flattened in C order without a copy, and Jabr never copies "
+            f"silently; pass np.ascontiguousarray({what}) explicitly"
+        ) from None
+    return flat
 
 
 def vdot(a, b, out=None):
@@ -588,8 +587,8 @@ def vdot(a, b, out=None):
     a_np, b_np = to_numpy(a), to_numpy(b)
     if a_np is None or b_np is None:
         raise TypeError("vdot() cannot use None")
-    a_flat = np.ascontiguousarray(a_np).reshape(-1)
-    b_flat = np.ascontiguousarray(b_np).reshape(-1)
+    a_flat = _flat_view(a_np, "vdot", "a")
+    b_flat = _flat_view(b_np, "vdot", "b")
     if a_flat.size != b_flat.size:
         raise DimensionMismatch(
             f"vdot dimension mismatch: {a_np.shape} vs {b_np.shape}"
@@ -598,9 +597,9 @@ def vdot(a, b, out=None):
     ws = resolve_workspace(None, dt)
     value = _capi.dot(ws, aa, bb, conjugate=True)
     if out is not None:
-        target = to_numpy(out)
+        target = check_out(out, (), dt, "vdot")
         target[...] = value
-        return target if isinstance(out, np.ndarray) else result_array(target)
+        return out_result(out, target)
     return value
 
 
@@ -609,19 +608,19 @@ def outer(a, b, out=None):
     a_np, b_np = to_numpy(a), to_numpy(b)
     if a_np is None or b_np is None:
         raise TypeError("outer() cannot use None")
-    a_flat = a_np.reshape(-1)
-    b_flat = b_np.reshape(-1)
+    a_flat = _flat_view(a_np, "outer", "a")
+    b_flat = _flat_view(b_np, "outer", "b")
     dt, [aa, bb] = prepare_operands(a_flat, b_flat)
     m, n = aa.shape[0], bb.shape[0]
     ws = resolve_workspace(None, dt)
-    c = np.zeros((m, n), dtype=dt, order="C")
+    if out is None:
+        c = np.zeros((m, n), dtype=dt, order="C")
+    else:
+        c = check_out(out, (m, n), dt, "outer", avoid=(aa, bb))
+        c[...] = 0
     _capi.ger(ws, c, aa, bb, dt.type(1), conj_y=False)
     if out is not None:
-        target = to_numpy(out)
-        if target.shape != (m, n):
-            raise ValueError(f"out must have shape {(m, n)}")
-        np.copyto(target, c)
-        return target if isinstance(out, np.ndarray) else result_array(target)
+        return out_result(out, c)
     return result_array(c)
 
 
@@ -746,10 +745,19 @@ def norm(x, ord=None, axis=None, keepdims=False):
         return np.asarray(value, dtype=arr.real.dtype)[()]
     if arr.ndim == 2:
         if ord in (None, "fro", "f"):
-            flat = np.ascontiguousarray(arr).reshape(-1)
-            dt, [aa] = prepare_operands(flat)
+            dt, [aa] = prepare_operands(arr)
             ws = resolve_workspace(None, dt)
-            value = _capi.nrm2(ws, aa)
+            src = aa.T if aa.flags.f_contiguous and not aa.flags.c_contiguous else aa
+            flat = src.view()
+            try:
+                flat.shape = (-1,)
+                value = _capi.nrm2(ws, flat)
+            except AttributeError:
+                # Strided matrix: one zero-copy nrm2 per row (no copy of the
+                # caller data), then the 2-norm of the row norms.
+                rows = np.array([_capi.nrm2(ws, row) for row in src])
+                rdt = np.dtype(rows.dtype)
+                value = _capi.nrm2(resolve_workspace(None, rdt), rows)
         elif ord == 1:
             value = np.max(np.sum(np.abs(arr), axis=0)) if arr.size else 0.0
         elif ord == -1:
@@ -897,7 +905,12 @@ def _structured_triangular_ldiv(
         raise ValueError(f"out must have shape {src.shape}")
     if not dest.flags.writeable:
         raise ValueError("output array is read-only")
-    np.copyto(dest, np.asarray(result))
+    result = np.asarray(result)
+    if out is None:
+        check_inplace_dtype(x, result.dtype, "ldiv", "x")
+    else:
+        check_out(out, result.shape, result.dtype, "ldiv")
+    np.copyto(dest, result)
     return target
 
 
@@ -974,7 +987,7 @@ def solve(
         F = LDLTFactor(
             aa,
             uplo="L" if lower else "U",
-            hermitian=True if assume_a in ("her", "hermitian") else None,
+            hermitian=_assume_hermitian(assume_a),
             check=check,
             threads=threads,
             workspace=ws,
@@ -1006,13 +1019,30 @@ def mul(c, a, b, *, alpha=1, beta=0, threads=None, workspace=None, dtype=None):
     return c if isinstance(c, np.ndarray) else result
 
 
-def _write_result(target_obj, result):
+def _scale_by(result, alpha):
+    """``alpha * result`` in the result's dtype (complex alpha promotes a real
+    result to the matching complex dtype, never to float64)."""
+    from ._lib import promote_complex_scalar
+
+    arr = np.asarray(result)
+    dt = promote_complex_scalar(arr.dtype, alpha)
+    return arr.astype(dt, copy=False) * dt.type(alpha)
+
+
+def _write_result(target_obj, result, inplace=None):
+    """Write ``result`` into ``target_obj``; ``inplace`` names the operation
+    when the target is the overwritten input (``out=None``), which must then
+    already have the result's dtype instead of being silently narrowed."""
     dest = to_numpy(target_obj)
     if dest is None:
         raise TypeError("output cannot be None")
     if not dest.flags.writeable:
         raise ValueError("output array is read-only")
     arr = np.asarray(result)
+    if inplace is not None:
+        check_inplace_dtype(target_obj, arr.dtype, inplace[0], inplace[1])
+    else:
+        check_out(target_obj, arr.shape, arr.dtype, "out")
     if arr.shape != dest.shape:
         raise ValueError(f"out must have shape {arr.shape}, got {dest.shape}")
     np.copyto(dest, arr)
@@ -1046,6 +1076,7 @@ def ldiv(
 
     parse_op(trans)
     target = b if out is None else out
+    inplace = ("ldiv", "b") if out is None else None
     if is_structured(a) and triangular_like(a):
         result = _structured_triangular_solve(
             a,
@@ -1056,8 +1087,8 @@ def ldiv(
             dtype=dtype,
         )
         if alpha != 1:
-            result = np.asarray(result) * np.asarray(alpha)
-        return _write_result(target, result)
+            result = _scale_by(result, alpha)
+        return _write_result(target, result, inplace)
     if is_structured(a) and symmetric_like(a):
         F = LDLTFactor(
             a,
@@ -1068,8 +1099,8 @@ def ldiv(
         )
         result = F.solve(b, trans=trans, threads=threads, workspace=workspace)
         if alpha != 1:
-            result = np.asarray(result) * np.asarray(alpha)
-        return _write_result(target, result)
+            result = _scale_by(result, alpha)
+        return _write_result(target, result, inplace)
     a_np, b_np = to_numpy(a), to_numpy(b)
     dt, [aa, bb] = prepare_operands(a_np, b_np, dtype=dtype)
     ws = resolve_workspace(workspace, dt)
@@ -1077,7 +1108,7 @@ def ldiv(
     result = F.solve(bb, trans=trans, threads=threads, workspace=ws)
     if alpha != 1:
         result = np.asarray(result, dtype=dt) * dt.type(alpha)
-    return _write_result(target, result)
+    return _write_result(target, result, inplace)
 
 
 def rdiv(
@@ -1108,6 +1139,7 @@ def rdiv(
 
     op_t = parse_op(trans)
     target = x if out is None else out
+    inplace = ("rdiv", "x") if out is None else None
     x_np = to_numpy(x)
     if x_np is None:
         raise TypeError("rdiv() cannot use None")
@@ -1162,7 +1194,7 @@ def rdiv(
             )
         if is_vec:
             res_np = res_np[0, :]
-        return _write_result(target, res_np)
+        return _write_result(target, res_np, inplace)
     # General solve: transpose X * op(A) = alpha B to op(A)^T X^T = alpha B^T.
     a_np = to_numpy(a)
     dt, [aa, xx] = prepare_operands(a_np, x_np, dtype=dtype)
@@ -1200,7 +1232,7 @@ def rdiv(
         result = sol[:, 0]
     else:
         result = np.ascontiguousarray(sol.T)
-    return _write_result(target, result)
+    return _write_result(target, result, inplace)
 
 
 def inv(a, *, check=True, threads=None, workspace=None, dtype=None):
@@ -1364,6 +1396,17 @@ def bunchkaufman(
     )
 
 
+def _assume_hermitian(assume_a):
+    """LDLT symmetry for ``assume_a``: ``'sym'`` is (complex) symmetric and
+    ``'her'`` Hermitian, as in SciPy; ``'ldlt'`` keeps the default (Hermitian
+    for complex input). Real matrices do not distinguish them."""
+    if assume_a in ("her", "hermitian"):
+        return True
+    if assume_a in ("sym", "symmetric"):
+        return False
+    return None
+
+
 def factorize(
     a,
     *,
@@ -1423,7 +1466,7 @@ def factorize(
             a,
             uplo="L" if lower else uplo,
             pivot=pivot,
-            hermitian=True if assume_a in ("her", "hermitian") else None,
+            hermitian=_assume_hermitian(assume_a),
             check=check,
             threads=threads,
             workspace=workspace,

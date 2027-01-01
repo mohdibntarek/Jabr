@@ -33,7 +33,7 @@ def _conjugated_view(view):
 
 
 def _base_matrix(data, *, copy=False):
-    from ._array import to_numpy
+    from ._array import _native, to_numpy
 
     arr = to_numpy(data)
     if arr is None:
@@ -42,9 +42,8 @@ def _base_matrix(data, *, copy=False):
         raise ValueError(
             f"structured matrix data must be square, got shape {arr.shape}"
         )
-    if not arr.dtype.isnative:
-        arr = arr.astype(arr.dtype.newbyteorder("="))
-    elif copy:
+    _native(arr)
+    if copy:
         arr = np.array(arr, copy=True, order="K")
     return arr
 
@@ -108,14 +107,13 @@ def _unpack_to_dense(packed, n, uplo, hermitian=False, mirror=True):
 
 
 def _structured_array_base(data, copy=False):
-    from ._array import to_numpy
+    from ._array import _native, to_numpy
 
     arr = to_numpy(data)
     if arr is None:
         raise TypeError("packed matrix data cannot be None")
-    if not arr.dtype.isnative:
-        arr = arr.astype(arr.dtype.newbyteorder("="))
-    elif copy:
+    _native(arr)
+    if copy:
         arr = np.array(arr, copy=True, order="K")
     return arr
 

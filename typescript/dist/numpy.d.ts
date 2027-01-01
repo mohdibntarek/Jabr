@@ -92,7 +92,7 @@ export declare class NumpyAPI {
     private _flattenVector;
     private _shapeOf;
     private _dtypeOf;
-    private _applyOut;
+    private _vecOut;
     private _writeOut;
 }
 export declare function computeNorm(owner: any, x: any, ord?: any, axis?: number | null, keepdims?: boolean): any;

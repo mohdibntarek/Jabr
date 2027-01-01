@@ -36,7 +36,10 @@ pivot. `F.issuccess` is `F.info === 0`.
 ## Solves
 
 Every factor supports `.solve(B)` for a vector or matrix right-hand side and
-in-place/output-first `.ldivInto(B)` / `.solveInto(B)`:
+in-place/output-first `.ldivInto(B)` / `.solveInto(B)`. The in-place forms
+need a `JabrVector`/`JabrMatrix` of the factor's dtype: another dtype (or a
+plain array, which has no storage to update) throws `InvalidArgument` instead
+of narrowing the solution:
 
 ```js
 const A = jabr.rowMajor([

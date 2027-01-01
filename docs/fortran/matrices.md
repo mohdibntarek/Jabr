@@ -1,8 +1,8 @@
 # Matrices and vectors (Fortran)
 
 Fortran arrays are column-major and use `real(c_double)` (`f64`) elements.
-Inputs and outputs are assumed-shape arrays; the wrapper copies through
-contiguous buffers where the C ABI needs a raw pointer. All indices and
+Inputs and outputs are assumed-shape arrays passed to libjabr without copies
+(see [Array sections](#array-sections-zero-copy)). All indices and
 pivots are **1-based** in Fortran arrays, while permutations returned by
 factorization helpers are 0-based C indices.
 
@@ -58,3 +58,29 @@ indefiniteness yourself. The high-level API is double precision; other
 scalar types are available through the C ABI in `native/include/jabr.h`.
 
 Next: [Operations and BLAS](operations.md).
+
+## Array sections (zero copy)
+
+The `workspace` methods take assumed-shape dummies without the `contiguous`
+attribute, so an array section arrives as a descriptor of your storage (no
+copy-in/copy-out) and the wrapper hands libjabr its base address and strides:
+
+- Matrices: any section with unit stride along the first dimension, such as
+  a column block `a(2:3, 2:4)` of a larger matrix, is described as
+  column-major with the parent's leading dimension and updated in place. A
+  section with unit stride along the second dimension (e.g. a pointer
+  remapped onto a row-major buffer) is described as row-major.
+- Vectors: any section, including strided and reversed ones such as
+  `y(6:2:-2)`, maps to the C ABI's signed stride.
+- Sections that are strided in both dimensions (`a(1:m:2, 1:n:2)`) or
+  reversed matrix sections cannot be described by the C ABI. The wrapper
+  stops with a message naming the argument instead of copying; copy the
+  section into a contiguous array yourself (`tmp = a(1:m:2, :)`) and copy
+  results back.
+- The sparse solve takes contiguous vectors, so a strided right-hand-side
+  section also stops with a message.
+
+Expressions such as `transpose(a)`, `a + b` or vector-subscripted sections
+(`a([1, 3], :)`) are evaluated by the Fortran compiler into temporaries before
+the call; that is ordinary Fortran semantics, not a copy made by Jabr. For
+intent(inout) arguments the standard does not allow such expressions anyway.

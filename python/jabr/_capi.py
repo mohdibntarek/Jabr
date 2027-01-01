@@ -1,8 +1,9 @@
 """Descriptor marshaling and raw calls into ``libjabr``.
 
 These helpers accept NumPy arrays already converted to the workspace's dtype
-and handle zero-copy row-major/column-major matrix descriptors, strided
-vectors and copying only when a layout cannot be represented by the C ABI.
+and build zero-copy row-major/column-major matrix descriptors and strided
+vectors. Nothing is ever copied: a layout the C ABI cannot describe raises
+:class:`InvalidArgument` naming the explicit conversion the caller can do.
 """
 
 from __future__ import annotations
@@ -32,8 +33,47 @@ def _data_ptr(arr):
     return int(arr.ctypes.data)
 
 
+def _role(writable):
+    return "output/in-place operand" if writable else "operand"
+
+
+def _fix_hint(writable):
+    if writable:
+        return (
+            "; it is updated in place, so pass an array with a describable "
+            "layout (e.g. work = np.ascontiguousarray(x)), call with it and "
+            "copy the result back yourself"
+        )
+    return "; pass np.ascontiguousarray(x) explicitly"
+
+
+def _check_native_aligned(arr, writable, kind):
+    """Raise InvalidArgument for storage libjabr cannot read in place."""
+    if not arr.dtype.isnative:
+        raise InvalidArgument(
+            f"{kind} {_role(writable)} has non-native byte order ({arr.dtype.str}); "
+            "libjabr reads native-endian memory and Jabr never copies silently. "
+            "Convert explicitly with x.astype(x.dtype.newbyteorder('='))"
+            + (" and copy the result back" if writable else "")
+        )
+    if arr.size and _data_ptr(arr) % arr.dtype.alignment != 0:
+        raise InvalidArgument(
+            f"{kind} {_role(writable)} is not aligned to its {arr.dtype} element "
+            f"size ({arr.dtype.alignment} bytes); libjabr needs aligned elements "
+            "and Jabr never copies silently" + _fix_hint(writable)
+        )
+
+
 class _MatArg:
-    """Matrix descriptor over a NumPy array (copying only if necessary)."""
+    """Matrix descriptor over a NumPy array, never copying.
+
+    The C ABI describes a matrix whose elements are contiguous along one axis
+    (row-major or column-major) with a positive leading dimension in whole
+    elements that is at least that axis' length. Anything else (both strides
+    non-unit, negative/zero strides, overlapping rows or columns, byte strides
+    that are not whole elements, misaligned data, non-native byte order)
+    raises :class:`InvalidArgument` naming the explicit conversion.
+    """
 
     def __init__(self, arr, dtype, writable=False, force_layout=None):
         if not isinstance(arr, np.ndarray):
@@ -44,79 +84,44 @@ class _MatArg:
             raise TypeError(f"expected dtype {dtype}, got {arr.dtype}")
         if writable and not arr.flags.writeable:
             raise ValueError("output array is read-only")
-        self.orig = arr
-        self.writable = writable
+        _check_native_aligned(arr, writable, "matrix")
+        self.arr = arr
         rows, cols = arr.shape
-        work = arr
-        self.temp = None
-        self._sync = False
-        if not arr.dtype.isnative:
-            work = arr.astype(arr.dtype.newbyteorder("="))
-            if writable:
-                self._sync = True
         if arr.size == 0:
-            layout = ROW_MAJOR if force_layout != COL_MAJOR else COL_MAJOR
+            layout = COL_MAJOR if force_layout == COL_MAJOR else ROW_MAJOR
             ld = max(1, cols) if layout == ROW_MAJOR else max(1, rows)
-            self.work = work
             self.desc = CMatrix(None, rows, cols, ld, layout)
-            if writable and work is not arr:
-                self._sync = True
             return
-        itemsize = work.dtype.itemsize
-        st0, st1 = work.strides
-        # libjabr takes a leading dimension in elements and an aligned base,
-        # so a stride that is not a whole number of elements (e.g. a field of
-        # a packed structured array) or a misaligned base needs a copy.
-        aligned = _data_ptr(work) % work.dtype.alignment == 0
-        row_ok = (
-            aligned
-            and st1 == itemsize
-            and st0 >= cols * itemsize
-            and st0 > 0
-            and st0 % itemsize == 0
-        )
-        col_ok = (
-            aligned
-            and st0 == itemsize
-            and st1 >= rows * itemsize
-            and st1 > 0
-            and st1 % itemsize == 0
-        )
-        layout = None
+        itemsize = arr.dtype.itemsize
+        st0, st1 = arr.strides
+        # A stride along an axis of length 1 is never used: pick the value
+        # that makes the descriptor valid.
+        if rows == 1:
+            st0 = cols * itemsize if st1 == itemsize else itemsize
+        if cols == 1:
+            st1 = rows * itemsize if st0 == itemsize else itemsize
+        row_ok = st1 == itemsize and st0 % itemsize == 0 and st0 >= cols * itemsize
+        col_ok = st0 == itemsize and st1 % itemsize == 0 and st1 >= rows * itemsize
         if force_layout == COL_MAJOR:
-            if col_ok:
-                layout = COL_MAJOR
-                ld = st1 // itemsize
-            else:
-                temp = np.empty((rows, cols), dtype=work.dtype, order="F")
-                np.copyto(temp, work)
-                work = temp
-                self.temp = temp
-                if writable:
-                    self._sync = True
-                layout = COL_MAJOR
-                ld = rows
+            if not col_ok:
+                raise JabrError("internal error: expected a column-major buffer")
+            layout, ld = COL_MAJOR, st1 // itemsize
         elif row_ok:
-            layout = ROW_MAJOR
-            ld = st0 // itemsize
+            layout, ld = ROW_MAJOR, st0 // itemsize
         elif col_ok:
-            layout = COL_MAJOR
-            ld = st1 // itemsize
+            layout, ld = COL_MAJOR, st1 // itemsize
         else:
-            temp = np.empty((rows, cols), dtype=work.dtype, order="C")
-            np.copyto(temp, work)
-            work = temp
-            self.temp = temp
-            if writable:
-                self._sync = True
-            layout = ROW_MAJOR
-            ld = cols
-        self.work = work
-        self.desc = CMatrix(_data_ptr(work), rows, cols, ld, layout)
-
-    def sync(self):
-        if self.writable and self._sync:
-            np.copyto(self.orig, self.work)
+            raise InvalidArgument(
+                f"matrix {_role(writable)} of shape {arr.shape} has strides "
+                f"{arr.strides} (bytes, itemsize {itemsize}) that libjabr cannot "
+                "describe: one axis must have unit stride and the other a "
+                "positive whole-element stride at least as long as that axis "
+                "(row- or column-major with a leading dimension; transposed "
+                "views are fine). Negative, zero (broadcast) or doubly-strided "
+                "layouts would need a copy, and Jabr never copies silently"
+                + _fix_hint(writable)
+            )
+        self.desc = CMatrix(_data_ptr(arr), rows, cols, ld, layout)
 
 
 def _size_t_view(idx, what):
@@ -136,9 +141,12 @@ class _SparseArg:
         if csc.dtype != dtype:
             raise TypeError(f"expected sparse dtype {dtype}, got {csc.dtype}")
         data = csc.data
-        if not data.dtype.isnative:
-            data = data.astype(data.dtype.newbyteorder("="))
-        data = np.ascontiguousarray(data)
+        _check_native_aligned(data, False, "sparse values")
+        if not (data.ndim == 1 and (data.flags.c_contiguous or data.size <= 1)):
+            raise InvalidArgument(
+                "sparse values must be a contiguous 1-D array; Jabr never "
+                "copies silently, pass np.ascontiguousarray(data) explicitly"
+            )
         colptr = _size_t_view(csc.colptr, "colptr")
         rowval = _size_t_view(csc.rowval, "rowval")
         self._data = data
@@ -165,7 +173,13 @@ def _typed_ptr(arr, info):
 
 
 class _VecArg:
-    """Vector descriptor over a 1-D NumPy array, with BLAS signed stride."""
+    """Vector descriptor over a 1-D NumPy array (BLAS signed stride, no copy).
+
+    Any nonzero whole-element stride, including a negative one, is passed
+    directly. Zero (broadcast) strides, byte strides that are not whole
+    elements, misaligned data and non-native byte order raise
+    :class:`InvalidArgument`.
+    """
 
     def __init__(self, arr, dtype, writable=False):
         if not isinstance(arr, np.ndarray):
@@ -176,53 +190,35 @@ class _VecArg:
             raise TypeError(f"expected dtype {dtype}, got {arr.dtype}")
         if writable and not arr.flags.writeable:
             raise ValueError("output array is read-only")
-        self.orig = arr
-        self.writable = writable
-        self.temp = None
-        self._sync = False
+        _check_native_aligned(arr, writable, "vector")
+        self.arr = arr
         n = int(arr.shape[0])
-        work = arr
-        if not arr.dtype.isnative:
-            work = arr.astype(arr.dtype.newbyteorder("="))
-            if writable:
-                self._sync = True
         if n == 0:
-            self.work = work
             self.desc = CVector(None, 0, 1)
             return
-        itemsize = work.dtype.itemsize
-        stride = int(work.strides[0])
-        aligned = _data_ptr(work) % work.dtype.alignment == 0
-        if n == 1 and aligned:
-            inc = 1
-            data = _data_ptr(work)
-        elif not aligned or stride == 0 or stride % itemsize != 0:
-            temp = np.empty(n, dtype=work.dtype)
-            np.copyto(temp, work)
-            work = temp
-            self.temp = temp
-            if writable:
-                self._sync = True
-            inc = 1
-            data = _data_ptr(work)
-        else:
-            inc = stride // itemsize
-            if inc < 0:
-                # The C ABI expects data at the lowest-addressed element for a
-                # negative stride; NumPy's ctypes.data points at logical 0.
-                data = _data_ptr(work) + (n - 1) * stride
-            else:
-                data = _data_ptr(work)
-        self.work = work
+        itemsize = arr.dtype.itemsize
+        stride = int(arr.strides[0])
+        if n == 1:
+            self.desc = CVector(_data_ptr(arr), 1, 1)
+            return
+        if stride == 0 or stride % itemsize != 0:
+            raise InvalidArgument(
+                f"vector {_role(writable)} has stride {stride} bytes (itemsize "
+                f"{itemsize}); libjabr needs a nonzero whole-element stride. "
+                "Zero (broadcast) or fractional strides would need a copy, and "
+                "Jabr never copies silently" + _fix_hint(writable)
+            )
+        inc = stride // itemsize
+        data = _data_ptr(arr)
+        if inc < 0:
+            # The C ABI expects data at the lowest-addressed element for a
+            # negative stride; NumPy's ctypes.data points at logical 0.
+            data += (n - 1) * stride
         self.desc = CVector(data, n, inc)
-
-    def sync(self):
-        if self.writable and self._sync:
-            np.copyto(self.orig, self.work)
 
 
 class _PackArg:
-    """Contiguous packed-vector buffer (flat array of one triangle)."""
+    """Contiguous packed-vector buffer (flat array of one triangle), no copy."""
 
     def __init__(self, arr, dtype, n, writable=False):
         if not isinstance(arr, np.ndarray):
@@ -238,31 +234,15 @@ class _PackArg:
             raise ValueError(
                 f"packed storage needs at least {need} elements, got {arr.size}"
             )
-        self.orig = arr
-        self.writable = writable
-        self.temp = None
-        self._sync = False
-        work = arr
-        if not arr.dtype.isnative:
-            work = arr.astype(arr.dtype.newbyteorder("="))
-            if writable:
-                self._sync = True
-        contiguous = work.strides[0] == work.dtype.itemsize or work.size <= 1
-        if not contiguous or _data_ptr(work) % work.dtype.alignment != 0:
-            temp = np.empty(need, dtype=work.dtype)
-            np.copyto(temp, work[:need])
-            work = temp
-            self.temp = temp
-            if writable:
-                self._sync = True
-        self.work = work
-        self.ptr = ctypes.c_void_p(_data_ptr(work))
-
-    def sync(self):
-        if self.writable and self._sync:
-            n = self.orig.size
-            need = min(n, self.work.size)
-            np.copyto(self.orig[:need], self.work[:need])
+        _check_native_aligned(arr, writable, "packed")
+        if not (arr.strides[0] == arr.dtype.itemsize or arr.size <= 1):
+            raise InvalidArgument(
+                f"packed {_role(writable)} has stride {arr.strides[0]} bytes; "
+                "packed storage must be contiguous and Jabr never copies "
+                "silently" + _fix_hint(writable)
+            )
+        self.arr = arr
+        self.ptr = ctypes.c_void_p(_data_ptr(arr))
 
 
 def _scalar_arg(info, value):
@@ -319,7 +299,6 @@ def gemm(ws, c, a, b, alpha, beta, op_a=OP_N, op_b=OP_N, threads=1):
         threads,
         what="gemm",
     )
-    ca.sync()
 
 
 def gemmt(ws, c, a, b, alpha, beta, upper=True, op_a=OP_N, op_b=OP_N, threads=1):
@@ -346,7 +325,6 @@ def gemmt(ws, c, a, b, alpha, beta, upper=True, op_a=OP_N, op_b=OP_N, threads=1)
         threads,
         what="gemmt",
     )
-    ca.sync()
 
 
 def rankk(
@@ -376,7 +354,6 @@ def rankk(
         threads,
         what="rankk",
     )
-    ca.sync()
 
 
 def symm(
@@ -418,7 +395,6 @@ def symm(
         threads,
         what="symm",
     )
-    ca.sync()
 
 
 def _tri_raw(ws, fn_name, a, x, alpha, upper, op_a, unit, side_left, threads):
@@ -443,7 +419,6 @@ def _tri_raw(ws, fn_name, a, x, alpha, upper, op_a, unit, side_left, threads):
         threads,
         what=fn_name,
     )
-    xa.sync()
 
 
 def trmm(ws, a, x, alpha, upper=True, op_a=OP_N, unit=False, side_left=True, threads=1):
@@ -520,7 +495,6 @@ def axpy(ws, alpha, x, y):
         ctypes.byref(ya.desc),
         what="axpy",
     )
-    ya.sync()
 
 
 def axpby(ws, alpha, x, beta, y):
@@ -538,7 +512,6 @@ def axpby(ws, alpha, x, beta, y):
         ctypes.byref(ya.desc),
         what="axpby",
     )
-    ya.sync()
 
 
 def scal(ws, alpha, x):
@@ -546,7 +519,6 @@ def scal(ws, alpha, x):
     xa = _VecArg(x, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     _call_status(ws, ws._api.scal, ctypes.byref(al), ctypes.byref(xa.desc), what="scal")
-    xa.sync()
 
 
 def copy(ws, x, y):
@@ -556,7 +528,6 @@ def copy(ws, x, y):
     _call_status(
         ws, ws._api.copy, ctypes.byref(xa.desc), ctypes.byref(ya.desc), what="copy"
     )
-    ya.sync()
 
 
 def swap(ws, x, y):
@@ -566,8 +537,6 @@ def swap(ws, x, y):
     _call_status(
         ws, ws._api.swap, ctypes.byref(xa.desc), ctypes.byref(ya.desc), what="swap"
     )
-    xa.sync()
-    ya.sync()
 
 
 def rot(ws, x, y, c, s):
@@ -585,8 +554,6 @@ def rot(ws, x, y, c, s):
         ctypes.byref(ss),
         what="rot",
     )
-    xa.sync()
-    ya.sync()
 
 
 def rotg(ws, a, b):
@@ -631,8 +598,6 @@ def rotm(ws, x, y, param):
         carr,
         what="rotm",
     )
-    xa.sync()
-    ya.sync()
 
 
 def rotmg(ws, d1, d2, x1, y1):
@@ -685,7 +650,6 @@ def gemv(ws, a, x, y, alpha, beta, op_a=OP_N):
         ctypes.byref(be),
         what="gemv",
     )
-    ya.sync()
 
 
 def gbmv(ws, ab, m, kl, ku, x, y, alpha, beta, op_a=OP_N):
@@ -709,7 +673,6 @@ def gbmv(ws, ab, m, kl, ku, x, y, alpha, beta, op_a=OP_N):
         ctypes.byref(be),
         what="gbmv",
     )
-    ya.sync()
 
 
 def symv(ws, a, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
@@ -732,7 +695,6 @@ def symv(ws, a, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
         ctypes.byref(be),
         what="symv",
     )
-    ya.sync()
 
 
 def sbmv(ws, ab, k, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
@@ -756,7 +718,6 @@ def sbmv(ws, ab, k, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
         ctypes.byref(be),
         what="sbmv",
     )
-    ya.sync()
 
 
 def spmv(ws, ap, n, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
@@ -780,7 +741,6 @@ def spmv(ws, ap, n, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
         ctypes.byref(be),
         what="spmv",
     )
-    ya.sync()
 
 
 def _tri_vec(ws, fn_name, a, x, upper, op_a, unit):
@@ -798,7 +758,6 @@ def _tri_vec(ws, fn_name, a, x, upper, op_a, unit):
         ctypes.byref(xa.desc),
         what=fn_name,
     )
-    xa.sync()
 
 
 def trmv(ws, a, x, upper=True, op_a=OP_N, unit=False):
@@ -825,7 +784,6 @@ def _tri_vec_band(ws, fn_name, ab, k, x, upper, op_a, unit):
         ctypes.byref(xa.desc),
         what=fn_name,
     )
-    xa.sync()
 
 
 def tbmv(ws, ab, k, x, upper=True, op_a=OP_N, unit=False):
@@ -852,7 +810,6 @@ def _tri_vec_packed(ws, fn_name, ap, n, x, upper, op_a, unit):
         ctypes.byref(xa.desc),
         what=fn_name,
     )
-    xa.sync()
 
 
 def tpmv(ws, ap, n, x, upper=True, op_a=OP_N, unit=False):
@@ -879,7 +836,6 @@ def ger(ws, a, x, y, alpha, conj_y=False):
         int(bool(conj_y)),
         what="ger",
     )
-    aa.sync()
 
 
 def syr(ws, a, x, alpha, upper=True, herm=False):
@@ -897,7 +853,6 @@ def syr(ws, a, x, alpha, upper=True, herm=False):
         ctypes.byref(al),
         what="syr",
     )
-    aa.sync()
 
 
 def spr(ws, ap, n, x, alpha, upper=True, herm=False):
@@ -916,7 +871,6 @@ def spr(ws, ap, n, x, alpha, upper=True, herm=False):
         ctypes.byref(al),
         what="spr",
     )
-    pa.sync()
 
 
 def syr2(ws, a, x, y, alpha, upper=True, herm=False):
@@ -936,7 +890,6 @@ def syr2(ws, a, x, y, alpha, upper=True, herm=False):
         ctypes.byref(al),
         what="syr2",
     )
-    aa.sync()
 
 
 def spr2(ws, ap, n, x, y, alpha, upper=True, herm=False):
@@ -957,7 +910,6 @@ def spr2(ws, ap, n, x, y, alpha, upper=True, herm=False):
         ctypes.byref(al),
         what="spr2",
     )
-    pa.sync()
 
 
 # ---------------------------------------------------------------------------
@@ -989,7 +941,6 @@ def spmm(
         int(bool(side_left)),
         what="spmm",
     )
-    ca.sync()
 
 
 def _tri_pm(ws, fn_name, ap, n, x, alpha, upper, op_a, unit, side_left):
@@ -1011,7 +962,6 @@ def _tri_pm(ws, fn_name, ap, n, x, alpha, upper, op_a, unit, side_left):
         int(bool(side_left)),
         what=fn_name,
     )
-    xa.sync()
 
 
 def tpmm(ws, ap, n, x, alpha, upper=True, op_a=OP_N, unit=False, side_left=True):

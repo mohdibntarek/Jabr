@@ -13,7 +13,7 @@ import numpy as np
 
 from . import _capi
 from ._array import prepare_operands, result_array, to_numpy
-from ._errors import DimensionMismatch
+from ._errors import DimensionMismatch, InvalidArgument
 from ._lib import (
     OP_C,
     OP_J,
@@ -23,7 +23,18 @@ from ._lib import (
     promote_complex_scalar,
     resolve_workspace,
 )
-from ._util import op_shape, parse_diag, parse_op, parse_side, parse_uplo
+from ._util import (
+    check_inplace_dtype,
+    check_out,
+    out_result,
+    has_caller_storage,
+    inplace_dtype_error,
+    op_shape,
+    parse_diag,
+    parse_op,
+    parse_side,
+    parse_uplo,
+)
 
 
 def _ensure_workspace(workspace, dtype):
@@ -57,63 +68,36 @@ def _is_complex_scalar(value):
     return isinstance(value, complex) or np.iscomplexobj(value)
 
 
-def _mutable_vec(value, dtype):
+def _mutable(value, dtype, ndim, name, what):
+    """Return ``(array, finish)`` for an in-place operand.
+
+    A caller array is passed to libjabr as-is (strided layouts are handled by
+    the descriptor); one whose dtype or byte order differs from the working
+    dtype raises :class:`InvalidArgument` and is left untouched, instead of
+    silently computing in a converted copy and narrowing it back.
+    """
+    orig = to_numpy(value)
+    if orig is None:
+        raise TypeError("expected an array-like value, got None")
+    if orig.ndim != ndim:
+        kind = "vector" if ndim == 1 else "matrix"
+        raise ValueError(f"expected a {ndim}-D {kind}, got {orig.ndim}-D")
+    if has_caller_storage(value, orig):
+        if orig.dtype != dtype or not orig.dtype.isnative:
+            raise inplace_dtype_error(name, what, orig, dtype)
+        return orig, lambda: orig
+    work = np.array(orig, dtype=dtype, order="C", copy=True)
+    return work, lambda: result_array(work)
+
+
+def _mutable_vec(value, dtype, name, what):
     """Return ``(c_array, finish)`` for an in-place vector operand."""
-    orig = to_numpy(value)
-    if orig is None:
-        raise TypeError("expected an array-like value, got None")
-    if orig.ndim != 1:
-        raise ValueError(f"expected a 1-D vector, got {orig.ndim}-D")
-    arr = np.asarray(orig, dtype=dtype)
-    if (
-        isinstance(orig, np.ndarray)
-        and orig.flags.writeable
-        and np.shares_memory(arr, orig)
-    ):
-        if not arr.dtype.isnative:
-            arr = arr.astype(arr.dtype.newbyteorder("="))
-        else:
-            return arr, lambda: orig
-    work = np.array(arr, dtype=dtype, order="C", copy=True)
-    if isinstance(orig, np.ndarray) and orig.flags.writeable:
-
-        def finish():
-            np.copyto(orig, work)
-            return orig
-    else:
-
-        def finish():
-            return result_array(work)
-
-    return work, finish
+    return _mutable(value, dtype, 1, name, what)
 
 
-def _mutable_mat(value, dtype):
-    orig = to_numpy(value)
-    if orig is None:
-        raise TypeError("expected an array-like value, got None")
-    if orig.ndim != 2:
-        raise ValueError(f"expected a 2-D matrix, got {orig.ndim}-D")
-    arr = np.asarray(orig, dtype=dtype)
-    if (
-        isinstance(orig, np.ndarray)
-        and orig.flags.writeable
-        and np.shares_memory(arr, orig)
-        and arr.dtype.isnative
-    ):
-        return arr, lambda: orig
-    work = np.array(arr, dtype=dtype, order="C", copy=True)
-    if isinstance(orig, np.ndarray) and orig.flags.writeable:
-
-        def finish():
-            np.copyto(orig, work)
-            return orig
-    else:
-
-        def finish():
-            return result_array(work)
-
-    return work, finish
+def _mutable_mat(value, dtype, name, what):
+    """Return ``(c_array, finish)`` for an in-place matrix operand."""
+    return _mutable(value, dtype, 2, name, what)
 
 
 def _same_view(a, b):
@@ -129,63 +113,37 @@ def _same_view(a, b):
     )
 
 
-def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
+def _copy_x_into_out(work, xw, name):
+    """Seed an ``out=`` array with ``x`` for an in-place triangular kernel.
+
+    ``out=x`` (the same view) computes in place with no copy; a distinct
+    ``out`` receives ``x`` (the kernel's output buffer); an ``out`` that merely
+    overlaps ``x`` would need a hidden temporary, so it raises.
+    """
+    if _same_view(work, xw):
+        return
+    if np.shares_memory(work, xw):
+        raise InvalidArgument(
+            f"{name}: out partially overlaps x; pass out=x to compute in place "
+            "or a separate out array (Jabr never copies silently)"
+        )
+    np.copyto(work, xw)
+
+
+def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=(), name="out"):
     """Return ``(work, finish)`` for a 2-D output array.
 
-    ``avoid`` lists input arrays that the output must not overlap (the C ABI
-    requires non-overlapping inputs/outputs); when necessary a temporary
-    row-major array is used and copied back on ``finish()``.
+    ``out`` is written by libjabr directly: it must have exactly the result
+    dtype and a layout the C ABI can describe, and must not overlap ``avoid``
+    (the inputs); otherwise :class:`InvalidArgument` is raised (no temporary
+    and no casting). ``copy_existing`` is kept for call-site documentation:
+    the kernel reads ``out``'s existing values in place.
     """
     if out is None:
         work = np.empty(shape, dtype=dtype, order="C")
         return work, lambda: result_array(work)
-    orig = to_numpy(out)
-    if orig is None or orig.ndim != 2 or tuple(orig.shape) != tuple(shape):
-        raise ValueError(f"out must have shape {shape}")
-    if not orig.flags.writeable:
-        raise ValueError("out array is read-only")
-    if not np.can_cast(dtype, orig.dtype, "same_kind"):
-        # Checked before the kernel runs: the result could not be written
-        # back (e.g. a complex result into a real out).
-        raise TypeError(
-            f"out has dtype {orig.dtype}, but the result has dtype {dtype}; "
-            "pass a matching out"
-        )
-    if copy_existing and not np.can_cast(orig.dtype, dtype, "same_kind"):
-        # The kernel reads (or keeps part of) the existing out, and the cast
-        # to the working dtype would drop data (e.g. a complex out with real
-        # inputs loses its imaginary part).
-        raise TypeError(
-            f"out has dtype {orig.dtype}, but the operation works in {dtype} and "
-            "reads out's existing values; pass a matching out or dtype="
-        )
-    # Convert only when the values are needed, so an out that is fully
-    # overwritten is never cast (no spurious ComplexWarning).
-    arr = np.asarray(orig) if orig.dtype == dtype else None
-    overlaps = any(v is not None and np.shares_memory(orig, to_numpy(v)) for v in avoid)
-    same = (
-        arr is not None
-        and isinstance(orig, np.ndarray)
-        and orig.dtype.isnative
-        and np.shares_memory(arr, orig)
-        and not overlaps
-    )
-    if same:
-        return arr, lambda: orig if isinstance(out, np.ndarray) else result_array(arr)
-    work = np.empty(shape, dtype=dtype, order="C")
-    if copy_existing:
-        np.copyto(work, orig, casting="same_kind")
-    if isinstance(orig, np.ndarray) and orig.flags.writeable:
-
-        def finish():
-            np.copyto(orig, work)
-            return orig
-    else:
-
-        def finish():
-            return result_array(work)
-
-    return work, finish
+    target = check_out(out, shape, dtype, name, avoid=avoid)
+    return target, lambda: out_result(out, target)
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +195,7 @@ def iamax(x, *, workspace=None, dtype=None):
 def axpy(alpha, x, y, *, workspace=None, dtype=None):
     """``y <- alpha*x + y`` in place (returns the modified/new ``y``)."""
     dt, [xw, _] = _prepare_arrays(x, y, dtype=dtype, complex_scalars=(alpha,))
-    yw, finish = _mutable_vec(y, dt)
+    yw, finish = _mutable_vec(y, dt, "axpy", "y")
     ws = _ensure_workspace(workspace, dt)
     _capi.axpy(ws, dt.type(alpha), xw, yw)
     return finish()
@@ -246,7 +204,7 @@ def axpy(alpha, x, y, *, workspace=None, dtype=None):
 def axpby(alpha, x, beta, y, *, workspace=None, dtype=None):
     """``y <- alpha*x + beta*y`` in place."""
     dt, [xw, _] = _prepare_arrays(x, y, dtype=dtype, complex_scalars=(alpha, beta))
-    yw, finish = _mutable_vec(y, dt)
+    yw, finish = _mutable_vec(y, dt, "axpby", "y")
     ws = _ensure_workspace(workspace, dt)
     _capi.axpby(ws, dt.type(alpha), xw, dt.type(beta), yw)
     return finish()
@@ -255,7 +213,7 @@ def axpby(alpha, x, beta, y, *, workspace=None, dtype=None):
 def scal(alpha, x, *, workspace=None, dtype=None):
     """``x <- alpha*x`` in place."""
     dt, _ = _prepare_arrays(x, dtype=dtype, complex_scalars=(alpha,))
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "scal", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.scal(ws, dt.type(alpha), xw)
     return finish()
@@ -271,7 +229,7 @@ def copy(x, y=None, *, workspace=None, dtype=None):
         return result_array(out)
     dt, [xw, _] = _prepare_arrays(x, y, dtype=dtype)
     ws = _ensure_workspace(workspace, dt)
-    yw, finish = _mutable_vec(y, dt)
+    yw, finish = _mutable_vec(y, dt, "copy", "y")
     _capi.copy(ws, xw, yw)
     return finish()
 
@@ -279,8 +237,8 @@ def copy(x, y=None, *, workspace=None, dtype=None):
 def swap(x, y, *, workspace=None, dtype=None):
     """Swap the contents of vectors ``x`` and ``y`` in place."""
     dt, [xw0, yw0] = _prepare_arrays(x, y, dtype=dtype)
-    xw, fx = _mutable_vec(x, dt)
-    yw, fy = _mutable_vec(y, dt)
+    xw, fx = _mutable_vec(x, dt, "swap", "x")
+    yw, fy = _mutable_vec(y, dt, "swap", "y")
     ws = _ensure_workspace(workspace, dt)
     _capi.swap(ws, xw, yw)
     return fx(), fy()
@@ -289,8 +247,8 @@ def swap(x, y, *, workspace=None, dtype=None):
 def rot(x, y, c, s, *, workspace=None, dtype=None):
     """Apply a plane rotation ``(x, y) <- (c*x + s*y, c*y - conj(s)*x)``."""
     dt, _ = _prepare_arrays(x, y, dtype=dtype, complex_scalars=(s,))
-    xw, fx = _mutable_vec(x, dt)
-    yw, fy = _mutable_vec(y, dt)
+    xw, fx = _mutable_vec(x, dt, "rot", "x")
+    yw, fy = _mutable_vec(y, dt, "rot", "y")
     ws = _ensure_workspace(workspace, dt)
     _capi.rot(ws, xw, yw, c, dt.type(s))
     return fx(), fy()
@@ -305,11 +263,13 @@ def rotg(a, b, *, workspace=None, dtype=None):
 
 def rotm(x, y, param, *, workspace=None, dtype=None):
     """Apply a modified Givens rotation (real types only)."""
-    dt, _ = _prepare_arrays(np.asarray([0], dtype=dtype), dtype=dtype)
+    # The working dtype comes from x and y (not a float64 placeholder), so
+    # float32 vectors rotate in place in float32.
+    dt, _ = _prepare_arrays(x, y, dtype=dtype)
     if np.iscomplexobj(np.empty(0, dtype=dt)):
         raise TypeError("rotm is only defined for real types")
-    xw, fx = _mutable_vec(x, dt)
-    yw, fy = _mutable_vec(y, dt)
+    xw, fx = _mutable_vec(x, dt, "rotm", "x")
+    yw, fy = _mutable_vec(y, dt, "rotm", "y")
     ws = _ensure_workspace(workspace, dt)
     _capi.rotm(ws, xw, yw, param)
     return fx(), fy()
@@ -356,7 +316,7 @@ def gemv(
         yw = np.zeros(result_len, dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt)
+        yw, finish = _mutable_vec(y, dt, "gemv", "y")
     _capi.gemv(ws, aw, xw, yw, dt.type(alpha), dt.type(beta), op_a=op)
     return finish()
 
@@ -378,7 +338,7 @@ def gbmv(
         yw = np.zeros(result_len, dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt)
+        yw, finish = _mutable_vec(y, dt, "gbmv", "y")
     _capi.gbmv(
         ws,
         abw,
@@ -421,7 +381,7 @@ def symv(
         yw = np.zeros(xw.shape[0], dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt)
+        yw, finish = _mutable_vec(y, dt, "symv", "y")
     _capi.symv(
         ws,
         aw,
@@ -470,7 +430,7 @@ def sbmv(
         yw = np.zeros(xw.shape[0], dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt)
+        yw, finish = _mutable_vec(y, dt, "sbmv", "y")
     _capi.sbmv(
         ws,
         abw,
@@ -514,7 +474,7 @@ def spmv(
         yw = np.zeros(int(n), dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt)
+        yw, finish = _mutable_vec(y, dt, "spmv", "y")
     _capi.spmv(
         ws,
         apw,
@@ -533,7 +493,7 @@ def spmv(
 def trmv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Triangular matrix-vector product ``x <- op(A)*x`` in place."""
     dt, [aw, _] = _prepare_arrays(a, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "trmv", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.trmv(
         ws,
@@ -549,7 +509,7 @@ def trmv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
 def trsv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Triangular solve ``op(A)*x <- x`` in place."""
     dt, [aw, _] = _prepare_arrays(a, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "trsv", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.trsv(
         ws,
@@ -565,7 +525,7 @@ def trsv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
 def tbmv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Band triangular matrix-vector product in place."""
     dt, [abw, _] = _prepare_arrays(ab, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "tbmv", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.tbmv(
         ws,
@@ -582,7 +542,7 @@ def tbmv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def tbsv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Band triangular solve in place."""
     dt, [abw, _] = _prepare_arrays(ab, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "tbsv", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.tbsv(
         ws,
@@ -599,7 +559,7 @@ def tbsv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def tpmv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Packed triangular matrix-vector product in place."""
     dt, [apw, _] = _prepare_arrays(ap, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "tpmv", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.tpmv(
         ws,
@@ -616,7 +576,7 @@ def tpmv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def tpsv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Packed triangular solve in place."""
     dt, [apw, _] = _prepare_arrays(ap, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt)
+    xw, finish = _mutable_vec(x, dt, "tpsv", "x")
     ws = _ensure_workspace(workspace, dt)
     _capi.tpsv(
         ws,
@@ -633,7 +593,7 @@ def tpsv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def ger(a, x, y, *, alpha=1, conj_y=False, workspace=None, dtype=None):
     """Rank-1 update ``A <- A + alpha*x*y.T`` (or ``y.H`` if conj_y)."""
     dt, [aw0, xw, yw] = _prepare_arrays(a, x, y, dtype=dtype, complex_scalars=(alpha,))
-    aw, finish = _mutable_mat(a, dt)
+    aw, finish = _mutable_mat(a, dt, "ger", "a")
     ws = _ensure_workspace(workspace, dt)
     _capi.ger(ws, aw, xw, yw, dt.type(alpha), conj_y=bool(conj_y))
     return finish()
@@ -652,7 +612,7 @@ def gerc(a, x, y, **kwargs):
 def syr(a, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
     """Rank-1 symmetric/Hermitian update of one triangle of ``a``."""
     dt, [aw0, xw] = _prepare_arrays(a, x, dtype=dtype, complex_scalars=(alpha,))
-    aw, finish = _mutable_mat(a, dt)
+    aw, finish = _mutable_mat(a, dt, "syr", "a")
     ws = _ensure_workspace(workspace, dt)
     if hermitian and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
         raise ValueError("Hermitian rank-1 update requires a real alpha")
@@ -668,8 +628,9 @@ def her(a, x, **kwargs):
 
 
 def spr(ap, n, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
-    """Packed symmetric/Hermitian rank-1 update."""
+    """Packed symmetric/Hermitian rank-1 update of ``ap`` in place."""
     dt, [apw, xw] = _prepare_arrays(ap, x, dtype=dtype, complex_scalars=(alpha,))
+    check_inplace_dtype(ap, dt, "spr", "ap")
     ws = _ensure_workspace(workspace, dt)
     if hermitian and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
         raise ValueError("Hermitian rank-1 update requires a real alpha")
@@ -693,7 +654,7 @@ def herp(ap, n, x, **kwargs):
 def syr2(a, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
     """Rank-2 symmetric/Hermitian update of one triangle of ``a``."""
     dt, [aw0, xw, yw] = _prepare_arrays(a, x, y, dtype=dtype, complex_scalars=(alpha,))
-    aw, finish = _mutable_mat(a, dt)
+    aw, finish = _mutable_mat(a, dt, "syr2", "a")
     ws = _ensure_workspace(workspace, dt)
     _capi.syr2(
         ws,
@@ -715,8 +676,9 @@ def her2(a, x, y, **kwargs):
 def spr2(
     ap, n, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None
 ):
-    """Packed symmetric/Hermitian rank-2 update."""
+    """Packed symmetric/Hermitian rank-2 update of ``ap`` in place."""
     dt, [apw, xw, yw] = _prepare_arrays(ap, x, y, dtype=dtype, complex_scalars=(alpha,))
+    check_inplace_dtype(ap, dt, "spr2", "ap")
     ws = _ensure_workspace(workspace, dt)
     _capi.spr2(
         ws,
@@ -1113,8 +1075,7 @@ def _trmm_solve(
         work, finish = _matrix_out(
             out, xw.shape, dt, copy_existing=False, avoid=(to_numpy(a),)
         )
-        if not _same_view(work, xw):
-            np.copyto(work, xw)
+        _copy_x_into_out(work, xw, fn_name)
     fn = getattr(_capi, fn_name)
     fn(
         ws,
@@ -1259,8 +1220,7 @@ def _packed_tri(
         finish = lambda: result_array(work)
     else:
         work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False, avoid=(ap,))
-        if not _same_view(work, xw):
-            np.copyto(work, xw)
+        _copy_x_into_out(work, xw, fn_name)
     fn = getattr(_capi, fn_name)
     fn(
         ws,

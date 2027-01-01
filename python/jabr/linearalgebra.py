@@ -21,7 +21,7 @@ import numpy as np
 
 from . import blas, factorizations, linalg
 from ._array import asarray, ndarray, result_array, to_numpy
-from ._errors import DimensionMismatch, LinAlgError
+from ._errors import DimensionMismatch, InvalidArgument, LinAlgError
 from ._lib import _load_library
 from .factorizations import (
     CholeskyFactor,
@@ -294,26 +294,64 @@ def dot(x, y, out=None):
     return linalg.vdot(x, y, out=out)
 
 
+def _scale_inplace(X, alpha, name):
+    arr = to_numpy(X)
+    if isinstance(X, np.ndarray) and arr is not None and arr.flags.writeable:
+        dt = np.result_type(arr.dtype, alpha)
+        if dt != arr.dtype:
+            raise InvalidArgument(
+                f"{name}: scaling a {arr.dtype} array by {alpha!r} gives {dt}; the "
+                "array is updated in place and Jabr never narrows results. Pass "
+                f"X.astype({dt.name!r}) and use the returned array"
+            )
+        np.multiply(arr, alpha, out=arr)
+        return X
+    return result_array(np.asarray(arr) * alpha)
+
+
+def _trmm_inplace(T, X, side, name, threads, workspace, dtype):
+    if not isinstance(T, Triangular):
+        raise InvalidArgument(
+            f"{name}: an in-place product with a general (non-triangular) matrix "
+            "overwrites an operand it still reads, so it would need a hidden "
+            "temporary and Jabr never copies silently. Use X = A @ X (a new "
+            "result) or jabr.mul(C, A, B) with a separate C; a Triangular view "
+            "is multiplied in place"
+        )
+    return blas.trmm(
+        T.data,
+        X,
+        side=side,
+        uplo=T.uplo,
+        trans_a=T.op_flag,
+        diag="U" if T.unit_diagonal else "N",
+        out=X,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
+    )
+
+
 def lmul(A, B, *, threads=None, workspace=None, dtype=None):
-    """In-place left multiply/scale ``B <- A*B`` (Julia ``lmul!``)."""
+    """In-place left multiply/scale ``B <- A*B`` (Julia ``lmul!``).
+
+    ``A`` must be a scalar or a :class:`Triangular` view (multiplied in place
+    with TRMM); a general matrix raises, since the product would need a
+    temporary.
+    """
     if np.isscalar(A) or isinstance(A, np.generic):
-        arr = to_numpy(B)
-        if isinstance(B, np.ndarray) and arr is not None and arr.flags.writeable:
-            np.multiply(arr, A, out=arr, casting="unsafe")
-            return B
-        return result_array(np.asarray(arr) * A)
-    return mul(B, A, B, threads=threads, workspace=workspace, dtype=dtype)
+        return _scale_inplace(B, A, "lmul")
+    return _trmm_inplace(A, B, "L", "lmul", threads, workspace, dtype)
 
 
 def rmul(A, B, *, threads=None, workspace=None, dtype=None):
-    """In-place right multiply/scale ``A <- A*B`` (Julia ``rmul!``)."""
+    """In-place right multiply/scale ``A <- A*B`` (Julia ``rmul!``).
+
+    ``B`` must be a scalar or a :class:`Triangular` view (see :func:`lmul`).
+    """
     if np.isscalar(B) or isinstance(B, np.generic):
-        arr = to_numpy(A)
-        if isinstance(A, np.ndarray) and arr is not None and arr.flags.writeable:
-            np.multiply(arr, B, out=arr, casting="unsafe")
-            return A
-        return result_array(np.asarray(arr) * B)
-    return mul(A, A, B, threads=threads, workspace=workspace, dtype=dtype)
+        return _scale_inplace(A, B, "rmul")
+    return _trmm_inplace(B, A, "R", "rmul", threads, workspace, dtype)
 
 
 def transpose(A):

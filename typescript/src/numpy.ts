@@ -221,8 +221,12 @@ export class NumpyLinalgAPI {
       const lower = opts.lower ?? false;
       F = owner.cholesky(A, { uplo: lower ? "L" : "U", check, threads, ws });
     } else if (["sym", "symmetric", "her", "hermitian"].includes(String(assume).toLowerCase())) {
-      const lower = opts.lower ?? false;
-      F = owner.ldlt(A, { uplo: lower ? "L" : "U", check, threads, ws });
+      // "sym" is (complex) symmetric and "her" Hermitian, as in SciPy; a
+      // plain matrix would otherwise be factored as Hermitian either way.
+      const uplo = (opts.lower ?? false) ? "L" : "U";
+      const her = String(assume).toLowerCase().startsWith("her");
+      const S = her ? A.hermitian(uplo) : A.symmetric(uplo);
+      F = owner.ldlt(S, { uplo, check, threads, ws });
     } else {
       throw new InvalidArgument(
         `unsupported assume_a=${String(assume)}; use general, pos/spd, or sym/her`,
@@ -964,9 +968,9 @@ export class NumpyAPI {
           `matmul dimension mismatch: (${A.length},) @ (${B.rows},${B.cols})`,
         );
       }
-      result = owner.BLAS.gemv("T", alpha, B, A);
-      result = this._applyOut(result, out, beta, tag);
-      return result;
+      if (out !== undefined)
+        return owner.BLAS.gemv("T", alpha, B, A, beta, this._vecOut(out, tag, B.cols));
+      return owner.BLAS.gemv("T", alpha, B, A);
     }
     if (isMatrixLike(A) && isJabrVector(B)) {
       if (A.cols !== B.length) {
@@ -974,9 +978,9 @@ export class NumpyAPI {
           `matmul dimension mismatch: (${A.rows},${A.cols}) @ (${B.length},)`,
         );
       }
-      result = owner.BLAS.gemv("N", alpha, A, B);
-      result = this._applyOut(result, out, beta, tag);
-      return result;
+      if (out !== undefined)
+        return owner.BLAS.gemv("N", alpha, A, B, beta, this._vecOut(out, tag, A.rows));
+      return owner.BLAS.gemv("N", alpha, A, B);
     }
     if (isMatrixLike(A) && isMatrixLike(B)) {
       if (A.cols !== B.rows) {
@@ -984,10 +988,15 @@ export class NumpyAPI {
           `matmul dimension mismatch: (${A.rows},${A.cols}) @ (${B.rows},${B.cols})`,
         );
       }
+      if (out !== undefined) {
+        // out is written directly by GEMM: exact dtype, describable layout.
+        if (!isMatrixLike(out))
+          throw new InvalidArgument(`out must be a matrix of shape (${A.rows},${B.cols})`);
+        requireOutDtype(out.dtype, tag);
+        return owner.mulInto(out, A, B, alpha, beta, { threads, ws });
+      }
       result = owner.mul(A, B, { alpha, threads, ws });
-      result = rowMajorCopy(owner, result);
-      result = this._applyOut(result, out, beta, tag);
-      return result;
+      return rowMajorCopy(owner, result);
     }
     throw new InvalidArgument("matmul: unsupported operand shapes");
   }
@@ -1237,7 +1246,11 @@ export class NumpyAPI {
       let v: JabrVector;
       if (opts.dtype) v = owner._toVector(obj, opts.dtype);
       else v = owner._toVector(obj, undefined);
-      if (wantCopy && !Array.isArray(obj)) v = v.copy();
+      // A typed array of another element width than dtype was converted.
+      const converted = ArrayBuffer.isView(obj) && v.data !== (obj as any);
+      if (converted && forceNoCopy)
+        throw new InvalidArgument("asarray(copy=false): dtype conversion requires a copy");
+      if (wantCopy && !Array.isArray(obj) && !converted) v = v.copy();
       else if (wantCopy && Array.isArray(obj)) {
         // _toVector already allocated for nested arrays; no extra copy needed.
       }
@@ -1320,45 +1333,24 @@ export class NumpyAPI {
     return owner._toMatrix(a, undefined).dtype;
   }
 
-  private _applyOut(result: any, out: any, beta: ScalarValue, tag: Dtype): any {
-    if (out === undefined || out === null) return result;
-    if (isJabrVector(result)) {
-      if (!isJabrVector(out)) {
-        if (out instanceof Float32Array || out instanceof Float64Array) {
-          if (out.length !== result.length)
-            throw new DimensionMismatch(`out must have shape (${result.length},)`);
-          for (let i = 0; i < result.length; i++) out[i] = toComplex(result.get(i)).re;
-          return out;
-        }
-        throw new InvalidArgument(`out must be a vector of shape (${result.length},)`);
-      }
-      if (out.length !== result.length)
-        throw new DimensionMismatch(`out must have shape (${result.length},)`);
-      const outTag = out.dtype;
-      for (let i = 0; i < result.length; i++) {
-        let v: ScalarValue = convertValue(result.get(i), tag, outTag);
-        if (!isZeroScalarSafe(beta)) {
-          const old = convertValue(out.get(i), outTag, tag);
-          v = convertValue(
-            addScalar(tag, convertValue(v, outTag, tag), mulScalar(tag, beta, old)),
-            tag,
-            outTag,
-          );
-        }
-        out.set(i, v);
-      }
-      return out;
+  // A vector out= written directly by GEMV: a JabrVector (or a Float64Array /
+  // Float32Array wrapped without copying) of exactly the result dtype.
+  private _vecOut(out: any, tag: Dtype, length: number): JabrVector {
+    let v: any = out;
+    if (out instanceof Float64Array || out instanceof Float32Array) {
+      requireOutDtype(out instanceof Float64Array ? "f64" : "f32", tag);
+      v = this.owner._toVector(out, undefined);
     }
-    if (isMatrixLike(result)) {
-      this._writeOut(out, result, beta, tag);
-      return out;
-    }
-    return result;
+    if (!isJabrVector(v)) throw new InvalidArgument(`out must be a vector of shape (${length},)`);
+    requireOutDtype(v.dtype, tag);
+    if (v.length !== length) throw new DimensionMismatch(`out must have shape (${length},)`);
+    return v;
   }
 
   private _writeOut(out: any, result: any, beta: ScalarValue = 0, tag: Dtype = result.dtype): any {
     if (isJabrVector(result)) {
       if (isJabrVector(out)) {
+        requireOutDtype(out.dtype, result.dtype);
         if (out.length !== result.length)
           throw new DimensionMismatch(`out must have shape (${result.length},)`);
         for (let i = 0; i < result.length; i++) out.set(i, result.get(i));
@@ -1367,6 +1359,7 @@ export class NumpyAPI {
       throw new InvalidArgument("out shape does not match the vector result");
     }
     if (!isMatrixLike(out)) throw new InvalidArgument("out must be a Jabr matrix/vector");
+    requireOutDtype(out.dtype, result.dtype);
     if (out.rows !== result.rows || out.cols !== result.cols) {
       throw new DimensionMismatch(`out must have shape (${result.rows},${result.cols})`);
     }
@@ -1388,6 +1381,16 @@ export class NumpyAPI {
     }
     return out;
   }
+}
+
+// out= receives the result as computed: its dtype must match exactly (no
+// same_kind casting, which would narrow f64 into f32 or drop imaginary parts).
+function requireOutDtype(have: Dtype, want: Dtype): void {
+  if (have !== want)
+    throw new InvalidArgument(
+      `out has dtype ${have} but the result has dtype ${want}; Jabr never casts results. ` +
+        `Pass an out of dtype ${want} and convert explicitly afterwards if needed`,
+    );
 }
 
 function isZeroScalarSafe(v: any): boolean {

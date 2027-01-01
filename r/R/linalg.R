@@ -167,10 +167,16 @@ jabr_ldiv <- function(A, B, assume_a = "gen", lower = FALSE, check = TRUE,
     "sym", "symmetric", "herm", "hermitian",
     "ldlt"
   )) {
+    # "sym" is (complex) symmetric and "herm" Hermitian, as in SciPy; "ldlt"
+    # keeps the default (Hermitian for complex input).
     jabr_ldlt(A,
       uplo = if (isTRUE(lower)) "L" else "U",
-      hermitian = is.complex(A), check = check, threads = threads,
-      workspace = workspace
+      hermitian = if (assume_a %in% c("sym", "symmetric")) {
+        FALSE
+      } else {
+        is.complex(A)
+      },
+      check = check, threads = threads, workspace = workspace
     )
   } else {
     stop("assume_a must be 'gen', 'pos'/'spd', or 'sym'/'herm'",
