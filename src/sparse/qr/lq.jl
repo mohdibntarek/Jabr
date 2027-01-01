@@ -326,3 +326,41 @@ function Base.:\(
 )
     return _rect_solve(A, _promote_rhs(A.parent, b); parallel=parallel)
 end
+
+# `transpose(F)` solves `Aᵀ x = b`: the adjoint solve for a real factor, and
+# `x = conj(Aᴴ \ conj(b))` for a complex one.
+Base.transpose(F::LqFactor{<:Real}) = SparseAdjointFactor(F)
+Base.transpose(F::LqFactor) = SparseTransposeFactor(F)
+function _rect_solve(
+    A::SparseTransposeFactor{<:Any,<:LqFactor}, B::AbstractVecOrMat; parallel=:auto
+)
+    X = _rect_solve(SparseAdjointFactor(A.parent), conj(B); parallel=parallel)
+    return conj!(X)
+end
+function Base.:\(
+    A::SparseTransposeFactor{<:Any,<:LqFactor}, b::AbstractVecOrMat; parallel=:auto
+)
+    return _rect_solve(A, _promote_rhs(A.parent, b); parallel=parallel)
+end
+
+# `solve!(x, F', b)` / `solve!(x, transpose(F), b)`: `b` has `n` rows and the
+# least-squares solution `x` has `m`.
+function solve!(
+    x::AbstractVecOrMat,
+    A::_SparseAdjOrTrans{<:Any,<:LqFactor},
+    b::AbstractVecOrMat;
+    parallel=:auto,
+)
+    (x isa AbstractVector) == (b isa AbstractVector) || throw(
+        DimensionMismatch(
+            "the output and the right-hand side must both be vectors or both matrices"
+        ),
+    )
+    F = A.parent
+    size(x, 1) == F.m ||
+        throw(DimensionMismatch("output has $(size(x, 1)) rows; expected $(F.m)"))
+    size(x, 2) == size(b, 2) ||
+        throw(DimensionMismatch("output has $(size(x, 2)) columns; expected $(size(b, 2))"))
+    copyto!(x, _rect_solve(A, _promote_rhs(F, b); parallel=parallel))
+    return x
+end

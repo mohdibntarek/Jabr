@@ -1,5 +1,6 @@
 using LinearAlgebra
 using Random
+using SparseArrays: SparseArrays
 
 function _sparse_lap2(n::Int; T=Float64)
     N = n * n
@@ -586,4 +587,73 @@ end
     # KLU refactorization with a different size is a DimensionMismatch
     an = Jabr.klu_analyze(Jabr.SparseMatrixCSC(M))
     @test_throws DimensionMismatch Jabr.klu_factorize(an, Jabr.SparseMatrixCSC(rand(4, 4)))
+end
+
+@testset "sparse review round 9 regressions" begin
+    # the QR `Q` operator checks operand sizes (the identity-row-permutation
+    # path once read/wrote out of bounds under `@inbounds`) and the allocating
+    # products promote like LinearAlgebra's
+    C = ComplexF64[
+        complex(sin(i + 2j), cos(i * j)) * (mod(i + j, 3) != 0) for i in 1:8, j in 1:5
+    ]
+    for method in (:dense, :simplicial, :multifrontal)
+        F = Jabr.qr(Jabr.SparseMatrixCSC(C); method=method)
+        Q = F.Q
+        Qm = Matrix(Q)
+        for v in (ones(ComplexF64, 7), ones(ComplexF64, 9), ones(ComplexF64, 7, 2))
+            @test_throws DimensionMismatch Q * v
+            @test_throws DimensionMismatch Q' * v
+        end
+        @test_throws DimensionMismatch ones(2, 7) * Q
+        @test_throws DimensionMismatch ones(ComplexF64, 8) * Q  # an 8×1 matrix
+        @test Q * collect(1.0:8) ≈ Qm * collect(1.0:8)
+        @test Q' * collect(1:8) ≈ Qm' * collect(1:8)
+        @test transpose(collect(1.0:8)) * Q ≈ transpose(collect(1.0:8)) * Qm
+    end
+    Fr = Jabr.qr(Jabr.SparseMatrixCSC(real(C)); method=:dense)
+    @test Fr.Q * ComplexF64[1:8;] ≈ Matrix(Fr.Q) * ComplexF64[1:8;]
+    @test eltype(Fr.Q * collect(1:8)) == Float64
+
+    # `factorize` of a triangular sparse matrix solves (eltype was `Any`)
+    Lm = [2.0 0 0; 1 3 0; 0 1 4]
+    for M in (Lm, copy(Lm'))
+        Ft = Jabr.factorize(Jabr.SparseMatrixCSC(M))
+        @test Ft isa Jabr.SparseTriangular{Float64}
+        @test Ft \ [1.0, 2, 3] ≈ M \ [1.0, 2, 3]
+        @test Ft \ ComplexF64[1, 2im, 3] ≈ M \ ComplexF64[1, 2im, 3]
+    end
+
+    # LQ transpose solves and `solve!` with adjoint/transpose LQ factors
+    W = ComplexF64[
+        complex(cos(i + 3j), sin(i - j)) * (mod(i * j, 4) != 1) for i in 1:4, j in 1:7
+    ]
+    W[1:4, 1:4] += 4I
+    Fl = Jabr.lq(Jabr.SparseMatrixCSC(W))
+    c = ComplexF64[1:7;]
+    @test transpose(Fl) \ c ≈ transpose(W) \ c
+    @test transpose(Fl) \ [c c] ≈ transpose(W) \ [c c]
+    x = zeros(ComplexF64, 4)
+    @test Jabr.solve!(x, transpose(Fl), c) === x && x ≈ transpose(W) \ c
+    @test Jabr.solve!(x, Fl', c) ≈ W' \ c
+    @test Jabr.ldiv!(transpose(Fl), copy(c))[1:4] ≈ transpose(W) \ c
+    @test_throws DimensionMismatch Jabr.solve!(zeros(ComplexF64, 5), Fl', c)
+    Flr = Jabr.lq(Jabr.SparseMatrixCSC(real(W)))
+    @test transpose(Flr) \ real(c) ≈ transpose(real(W)) \ real(c)
+
+    # SparseArrays interop: O(nnz) conversion (stored zeros dropped, any index
+    # type), no silent dense factorization, and a clear error for raw arrays
+    # that can't be wrapped without a copy
+    S = SparseArrays.sparse([1, 2, 3, 1], [1, 2, 3, 3], [2.0, 0.0, 4.0, 1.0], 3, 3)
+    A = Jabr.SparseMatrixCSC(S)
+    @test Jabr.nnz(A) == 3 && Matrix(A) == Matrix(S)
+    @test Matrix(Jabr.SparseMatrixCSC(SparseArrays.SparseMatrixCSC{Float64,Int32}(S))) ==
+        Matrix(S)
+    @test_throws ArgumentError Jabr.lu(S)
+    @test_throws ArgumentError Jabr.factorize(S)
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(
+        SparseArrays.SparseMatrixCSC(2, 2, [1, 3, 3], [2, 1], [1.0, 2.0])
+    )
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(
+        2, 2, Int32[1, 2, 3], Int32[1, 2], [1.0, 2.0]
+    )
 end
