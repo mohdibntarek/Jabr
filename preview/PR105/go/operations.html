@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li class="active"><a href="operations.html" aria-current="page"><span class="n">04</span><span>Operations and BLAS</span></a><div class="sections"><a href="#workspaces-and-threads">Workspaces and threads</a><a href="#julia-linearalgebra-style-conveniences">Julia <code>LinearAlgebra</code>-style conveniences</a><a href="#explicit-blas">Explicit BLAS</a><a href="#permutations-packedband-inputs-and-layouts">Permutations, packed/band inputs and layouts</a><a href="#errors-and-status-codes">Errors and status codes</a><a href="#why-no-separate-blas-module">Why no separate BLAS module?</a></div></li>
-<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Factorizations</span></a></li>
 <li class="grp">Reference</li>
 <li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
@@ -315,7 +315,7 @@ C, err := ws.<span class="hl-type">Mul</span>(A, B)
 fmt.<span class="hl-type">Println</span>(C.<span class="hl-type">At</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), C.<span class="hl-type">At</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)) <span class="hl-comment">// 4 11</span></code></pre>
 <h2 id="julia-linearalgebra-style-conveniences">Julia <code>LinearAlgebra</code>-style conveniences</h2>
 <table><tr><th align="right">Method</th><th align="right">Operation</th></tr><tr><td align="right"><code>ws.Mul&#40;A, B&#41;</code></td><td align="right">Dense matrix product <code>A * B</code> &#40;GEMM&#41;.</td></tr><tr><td align="right"><code>ws.Solve&#40;A, B&#41;</code></td><td align="right">Solve <code>A * X &#61; B</code> for a matrix right-hand side using LU with partial pivoting.</td></tr><tr><td align="right"><code>ws.SolveVec&#40;A, b&#41;</code></td><td align="right">Solve <code>A * x &#61; b</code> for a vector right-hand side.</td></tr><tr><td align="right"><code>ws.Inv&#40;A&#41;</code></td><td align="right">Inverse of a square matrix via LU.</td></tr><tr><td align="right"><code>ws.Det&#40;A&#41;</code></td><td align="right">Determinant of a square matrix via LU.</td></tr><tr><td align="right"><code>ws.Norm&#40;x&#41;</code></td><td align="right">Euclidean vector norm &#40;<code>Nrm2</code>&#41;.</td></tr></table>
-<p><code>ws.Mul</code> accepts row- or column-major matrices and zero-copy transposes. It uses the Zig GEMM kernel for dense operands; structured and packed kernels are available through the explicit BLAS methods below. Factorizations are documented on the <a href="factorizations.html">Dense factorizations</a> page.</p>
+<p><code>ws.Mul</code> accepts row- or column-major matrices and zero-copy transposes. It uses the Zig GEMM kernel for dense operands; structured and packed kernels are available through the explicit BLAS methods below. Factorizations are documented on the <a href="factorizations.html">Factorizations</a> page.</p>
 <pre><code class="language-go">A, _ := jabr.<span class="hl-type">NewMatrixFromSlice</span>([]float64{<span class="hl-number">4</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">3</span>}, <span class="hl-number">2</span>, <span class="hl-number">2</span>)
 b := []float64{<span class="hl-number">1</span>, <span class="hl-number">2</span>}
 x, err := ws.<span class="hl-type">SolveVec</span>(A, b)
@@ -372,7 +372,7 @@ _, err := ws.<span class="hl-type">Cholesky</span>(A)
         fmt.<span class="hl-type">Println</span>(<span class="hl-string">&quot;bad pivot:&quot;</span>, je.<span class="hl-type">Info</span>) <span class="hl-comment">// 1-based</span>
     }
 }</code></pre>
-<p>Factorization options with checks disabled &#40;<code>NoCheck: true</code>&#41; return a partial factor and record the first bad pivot in <code>Info&#40;&#41;</code> instead of returning an error; see <a href="factorizations.html">Dense factorizations</a>.</p>
+<p>Factorization options with checks disabled &#40;<code>NoCheck: true</code>&#41; return a partial factor and record the first bad pivot in <code>Info&#40;&#41;</code> instead of returning an error; see <a href="factorizations.html">Factorizations</a>.</p>
 <h2 id="why-no-separate-blas-module">Why no separate BLAS module?</h2>
 <p>The Go wrapper exposes the BLAS operations as methods on <code>Workspace&#91;T&#93;</code> rather than a separate namespace. This keeps the scalar type <code>T</code> and the workspace lifetime explicit. For the NumPy-style wrappers over the same kernels, see <a href="numpy.html">NumPy-style API</a>.</p>
 </div>
@@ -382,7 +382,7 @@ _, err := ws.<span class="hl-type">Cholesky</span>(A)
 <footer class="foot">
 <nav class="pager" aria-label="Chapters">
 <a class="prev" href="matrices.html"><small>← Previous · 03</small><span>Matrices and vectors</span></a>
-<a class="next" href="factorizations.html"><small>Next · 05 →</small><span>Dense factorizations</span></a>
+<a class="next" href="factorizations.html"><small>Next · 05 →</small><span>Factorizations</span></a>
 </nav>
 <div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/go/operations.md">View this page's source on GitHub ↗</a></div>
 </footer>

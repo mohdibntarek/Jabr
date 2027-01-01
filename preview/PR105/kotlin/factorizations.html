@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dense factorizations — Jabr docs</title>
+<title>Factorizations — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#factor-objects">Factor objects</a><a href="#errors-and-singular-matrices">Errors and singular matrices</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#factor-objects">Factor objects</a><a href="#errors-and-singular-matrices">Errors and singular matrices</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Kotlin · Chapter 05</div>
-<div class="markdown"><h1 id="dense-factorizations-40kotlin41">Dense factorizations &#40;Kotlin&#41;</h1>
+<div class="markdown"><h1 id="factorizations-40kotlin41">Factorizations &#40;Kotlin&#41;</h1>
 <p><code>Workspace</code> constructors return factor objects with Julia-style accessors, solves, reconstruction and determinants. Pivots and permutations are <strong>0-based</strong>.</p>
 <h2 id="entry-points">Entry points</h2>
 <table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>/<code>L Lᴴ</code>&#41;</td></tr><tr><td align="right"><code>ws.ldlt&#40;a&#41;</code> / <code>ws.ldlt&#40;a, true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default; <code>true</code> selects unpivoted</td></tr><tr><td align="right"><code>ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws.qr&#40;a&#41;</code> / <code>ws.qr&#40;a, true&#41;</code></td><td align="right"><code>QRFactor</code>; <code>true</code> enables column pivoting</td></tr><tr><td align="right"><code>ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>ws.eigenSym&#40;a&#41;</code> / <code>ws.eigenSym&#40;a, true&#41;</code></td><td align="right"><code>SymEigenFactor</code>: real ascending eigenvalues of a symmetric matrix; reads the upper triangle unless <code>true</code> &#40;lower&#41;</td></tr><tr><td align="right"><code>ws.eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code>: complex eigenvalues/eigenvectors of a general square matrix</td></tr><tr><td align="right"><code>ws.svd&#40;a&#41;</code> / <code>ws.svd&#40;a, true&#41;</code></td><td align="right"><code>SVDFactor</code>: thin SVD by default; <code>true</code> makes <code>U</code> and <code>Vt</code> square</td></tr></table>
@@ -341,6 +341,26 @@ Workspace().use { ws -&gt;
 }</code></pre>
 <h2 id="errors-and-singular-matrices">Errors and singular matrices</h2>
 <p><code>FactorizationException</code>-style failures are surfaced as <code>JabrException</code> with <code>isSingular&#40;&#41;</code>, <code>isNotPositiveDefinite&#40;&#41;</code> or &#40;for eigen/SVD iterations&#41; <code>isNoConvergence&#40;&#41;</code> set. <code>ws.solve&#40;a, b&#41;</code> uses LU with partial pivoting and throws on dimension errors or singular input; check <code>factor.success&#40;&#41;</code>/<code>info&#40;&#41;</code> for the exact first failing pivot.</p>
+<h2 id="sparse-factorizations">Sparse factorizations</h2>
+<p>Kotlin uses the Java classes directly: <code>SparseCholeskyFactor</code>, <code>SparseLDLTFactor</code>, <code>SparseLUFactor</code> and <code>SparseQRFactor</code> &#40;also <code>ws.sparseCholesky&#40;a&#91;, check&#93;&#41;</code>, <code>ws.sparseLdlt&#40;a&#41;</code>, <code>ws.sparseLu&#40;a&#41;</code>, <code>ws.sparseQr&#40;a&#41;</code>&#41; factor a double-precision <code>SparseMatrix</code> once into an opaque native handle and then solve any number of right-hand sides.</p>
+<p><strong>Input.</strong> <code>SparseMatrix&#40;rows, cols, colptr, rowval, values&#41;</code> &#40;<code>IntArray</code>, <code>IntArray</code>, <code>DoubleArray</code>&#41; copies and validates 0-based CSC arrays: <code>colptr</code> has <code>cols &#43; 1</code> entries starting at 0 and ending at <code>values.size</code>, and every row index is in <code>&#91;0, rows&#41;</code>. Row indices may be unsorted within a column; the copies are sorted &#40;values permuted along&#41;, so the caller&#39;s arrays are never modified. A duplicate row index within a column throws <code>IllegalArgumentException</code>: entries are never summed. <code>SparseMatrix.fromDense&#40;a&#41;</code> keeps the nonzeros of a <code>Matrix</code>.</p>
+<table><tr><th align="right">Call</th><th align="right">Factorization</th><th align="right">Input</th></tr><tr><td align="right"><code>SparseCholeskyFactor&#40;a&#91;, check&#93;&#41;</code></td><td align="right"><code>A &#61; L Lᵀ</code></td><td align="right">square symmetric positive definite; reads only the lower triangle &#40;diagonal included&#41;, so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws <code>JabrException</code> &#40;status 4&#41;</td></tr><tr><td align="right"><code>SparseLDLTFactor&#40;a&#41;</code></td><td align="right"><code>A &#61; L D Lᵀ</code>, unpivoted</td><td align="right">square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws with <code>isSingular&#40;&#41;</code> even for a nonsingular indefinite matrix</td></tr><tr><td align="right"><code>SparseLUFactor&#40;a&#41;</code></td><td align="right"><code>A &#61; P L U</code></td><td align="right">square, partial pivoting</td></tr><tr><td align="right"><code>SparseQRFactor&#40;a&#41;</code></td><td align="right">Householder QR</td><td align="right"><code>rows&#40;&#41; &gt;&#61; cols&#40;&#41;</code>; tall systems are solved in the least-squares sense &#40;not rank revealing&#41;</td></tr></table>
+<p>Factors are <code>AutoCloseable</code> &#40;use <code>use &#123; &#125;</code>&#41;; a <code>Cleaner</code> frees unclosed handles, and solving a closed factor throws. <code>solve&#40;DoubleArray&#41;</code> and <code>solve&#40;Matrix&#41;</code> &#40;column by column&#41; support repeated solves; <code>success&#40;&#41;</code> and <code>info&#40;&#41;</code> describe the factor. Failures throw <code>JabrException</code>. With <code>check &#61; false</code>, Cholesky replaces non-positive pivots instead of failing: <code>info&#40;&#41;</code> is the 1-based column of the first such pivot and <code>success&#40;&#41;</code> is <code>false</code>; such a factor does not represent <code>A</code> and its solves are meaningless.</p>
+<pre><code class="language-kotlin">// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+val a = SparseMatrix(3, 3, intArrayOf(0, 2, 4, 5), intArrayOf(0, 1, 1, 2, 2),
+    doubleArrayOf(4.0, 1.0, 4.0, 1.0, 4.0))
+SparseCholeskyFactor(a).use { chol -&gt;
+    println(chol.solve(doubleArrayOf(1.0, 2.0, 3.0)).contentToString()) // [0.1786, 0.2857, 0.6786]
+}
+
+val t = SparseMatrix(4, 2, intArrayOf(0, 4, 7), intArrayOf(0, 1, 2, 3, 1, 2, 3),
+    doubleArrayOf(1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0))
+SparseQRFactor(t).use { qr -&gt;
+    println(qr.solve(doubleArrayOf(1.0, 2.0, 2.0, 4.0)).contentToString()) // least squares: [0.9, 0.9]
+}
+
+val d = SparseMatrix(2, 2, intArrayOf(0, 1, 2), intArrayOf(0, 1), doubleArrayOf(1.0, -1.0))
+SparseCholeskyFactor(d, false).use { u -&gt; println(&quot;${u.info()} ${u.success()}&quot;) } // 2 false</code></pre>
 <p>Next: <a href="numpy.html">NumPy-style API</a>.</p>
 </div>
 
