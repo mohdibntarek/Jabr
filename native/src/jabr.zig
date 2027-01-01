@@ -5822,7 +5822,7 @@ pub fn Blas3(comptime Real: type) type {
             }
         }
 
-/// Complex `trmmRightDiagDense`: the dense triangle is stored as split
+        /// Complex `trmmRightDiagDense`: the dense triangle is stored as split
         /// real/imaginary planes so each row product runs on real vectors
         /// (4 FMAs per complex multiply-add), then the row is re-interleaved.
         fn trmmRightDiagDenseCplx(
