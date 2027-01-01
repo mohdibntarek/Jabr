@@ -360,7 +360,7 @@ npm install .</code></pre>
 });</code></pre>
 <p>The checked-in <code>typescript/jabr.wasm</code> and native build artifacts are rebuilt with the repository&#39;s build script:</p>
 <pre><code class="language-sh">npm install              <span class="hl-comment"># installs dev tools and optional koffi</span>
-npm run build            <span class="hl-comment"># zig build wasi + zig build lib + TS bundles (uses Zig if present)</span>
+npm run build            <span class="hl-comment"># zig build wasi + zig build lib + TS bundles (pinned Zig, downloaded once)</span>
 npm run build:js         <span class="hl-comment"># only regenerate dist/ declarations and ESM/CJS bundles</span>
 npm run build:wasm       <span class="hl-comment"># zig build wasi (default -Dtypes=all; copy to typescript/jabr.wasm)</span>
 npm run build:zig -- <span class="hl-flag">--types</span>=f32,f64   <span class="hl-comment"># rebuild WASM and native lib for selected types</span>
@@ -372,6 +372,7 @@ jabr-build <span class="hl-flag">--wasi-only</span>            <span class="hl-c
 jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-comment"># only native/zig-out/lib/libjabr.*</span>
 jabr-build <span class="hl-flag">--types</span> f64 <span class="hl-flag">--force</span>    <span class="hl-comment"># libjabr with exactly f64</span></code></pre>
 <p>Without <code>--force</code>, the native library also keeps the types its existing build recorded, so a narrower <code>--types</code> never drops types other bindings sharing <code>native/zig-out</code> rely on.</p>
+<p>Every native build &#40;automatic, <code>jabr-build</code>, <code>npm run build</code>&#41; holds the lock file <code>native/zig-out/.jabr-build.lock</code>, which all Jabr bindings share, so concurrent builds from any language run one at a time &#40;a waiting process prints <code>jabr: waiting for another build in ...</code>&#41;. Worker threads in one process also take <code>.jabr-build-threads.lock</code> there. Node has no file-lock API, so building the native library needs Koffi, as the native backend does.</p>
 <p>Environment variables mirror the Julia and Python workflows:</p>
 <ul>
 <li><p><code>JABR_TYPES</code> — comma-separated scalar tags or <code>all</code> &#40;build default: <code>all</code>; every scalar type exported by the Zig C ABI&#41;</p>

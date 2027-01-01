@@ -315,7 +315,7 @@ cmake <span class="hl-flag">--build</span> build <span class="hl-flag">-j</span>
 ctest <span class="hl-flag">--test-dir</span> build <span class="hl-flag">--output-on-failure</span></code></pre>
 <p>The CMake target <code>jabr::jabr</code> is an INTERFACE library that carries the include path, C&#43;&#43;17 requirement and <code>dl</code> linkage on Linux/BSD. The tests and example can be disabled with <code>-DJABR_BUILD_TESTS&#61;OFF</code> / <code>-DJABR_BUILD_EXAMPLES&#61;OFF</code>. In your own CMake project, link <code>jabr::jabr</code> &#40;or add <code>cpp/include</code> to the include path and link <code>dl</code> on Linux/BSD&#41;.</p>
 <h2 id="automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</h2>
-<p>The header dynamically loads <code>libjabr</code> &#40;<code>dlopen</code>/<code>RTLD_NOW</code> on POSIX, <code>LoadLibraryA</code> on Windows&#41;, so no architecture-specific library name or link flag is baked in. On first use:</p>
+<p>The header dynamically loads <code>libjabr</code> &#40;<code>dlopen</code>/<code>RTLD_NOW</code> on POSIX, <code>LoadLibraryW</code> on Windows&#41;, so no architecture-specific library name or link flag is baked in. On first use:</p>
 <ol>
 <li><p><code>JABR_LIB</code> &#40;a shared library or a directory containing one&#41; is used if set.</p>
 </li>
