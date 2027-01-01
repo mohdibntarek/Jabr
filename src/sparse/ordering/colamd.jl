@@ -13,27 +13,27 @@
 # AᴴA (Liu 1990).
 
 """
-    colamd(A; dense = 10.0, aggressive = true, variant = :faithful) -> perm
+    colamd(A; dense = 10.0) -> perm
 
 Column ordering for sparse QR / LU (`A[:,perm]`): direct matrix-based COLAMD
 approximate minimum degree on the column intersection graph of `A` (the
 pattern of `AᴴA`), without building that graph. Reduces the fill in the `R`
-factor of the QR factorization.
+factor of the QR factorization. `dense` is the dense-row threshold: rows with
+more than `max(16, dense·√n)` entries are ignored by the ordering (`dense < 0`
+keeps every row). There is a single algorithm variant (no aggressive-absorption
+switch, unlike `amd`).
 """
-function colamd(
-    A::SparseMatrixCSC; dense::Real=10.0, aggressive::Bool=true, variant::Symbol=:faithful
-)
-    tag = (:colamd, Float64(dense), aggressive, variant)
+function colamd(A::SparseMatrixCSC; dense::Real=10.0)
+    isnan(dense) && throw(ArgumentError("colamd: dense must not be NaN"))
+    tag = (:colamd, Float64(dense))
     hit = _cache_get(_COLAMD_CACHE, A, tag)
     hit !== nothing && return copy(hit::Vector{Int})
-    val = _colamd_uncached(A; dense=dense, aggressive=aggressive, variant=variant)
+    val = _colamd_uncached(A; dense=dense)
     _cache_put!(_COLAMD_CACHE, A, tag, val)
     return val
 end
 
-function _colamd_uncached(
-    A::SparseMatrixCSC; dense::Real=10.0, aggressive::Bool=true, variant::Symbol=:faithful
-)
+function _colamd_uncached(A::SparseMatrixCSC; dense::Real=10.0)
     n = A.n
     nat = collect(1:n)
 

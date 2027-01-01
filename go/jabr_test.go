@@ -1321,11 +1321,53 @@ func TestSparseInvalidInput(t *testing.T) {
 	if _, err := NewSparseCSC(2, 2, []int{1, 2, 4}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
 		t.Fatal("expected bad colptr[0] error")
 	}
-	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{1, 0, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
-		t.Fatal("expected unsorted rows error")
+	// Unsorted rows are sorted on a copy (values permuted along) and solve.
+	uRows, uVals := []int{1, 0, 1, 0}, []float64{1, 4, 3, 1}
+	uns, err := NewSparseCSC(2, 2, []int{0, 2, 4}, uRows, uVals)
+	if err != nil {
+		t.Fatalf("unsorted NewSparseCSC: %v", err)
 	}
-	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 0, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
-		t.Fatal("expected duplicate row error")
+	if uRows[0] != 1 || uVals[0] != 1 {
+		t.Fatal("NewSparseCSC modified the caller's slices")
+	}
+	if uns.RowVal[0] != 0 || uns.Values[0] != 4 || uns.Values[3] != 3 {
+		t.Fatalf("unsorted column not sorted with values: %v %v", uns.RowVal, uns.Values)
+	}
+	ulu, err := ws.SparseLU(uns)
+	if err != nil {
+		t.Fatalf("SparseLU(unsorted): %v", err)
+	}
+	ux, err := ulu.SolveVec([]float64{5, 4})
+	if err != nil {
+		t.Fatalf("SparseLU(unsorted).SolveVec: %v", err)
+	}
+	checkSparseResidual(t, uns, ux, []float64{5, 4})
+	ulu.Close()
+	if _, err := WrapSparseCSC(2, 2, []int{0, 2, 4}, uRows, uVals); err == nil {
+		t.Fatal("expected WrapSparseCSC to reject unsorted rows")
+	}
+	for _, rows := range [][]int{{0, 0, 0, 1}, {1, 0, 1, 1}} {
+		if _, err := NewSparseCSC(2, 2, []int{0, 3, 4}, rows, []float64{4, 1, 1, 4}); err == nil {
+			t.Fatalf("expected duplicate row error for %v", rows)
+		}
+	}
+	// Lower-only input matches the full matrix; upper-only is rejected.
+	lower, _ := NewSparseCSC(2, 2, []int{0, 2, 3}, []int{0, 1, 1}, []float64{4, 1, 3})
+	full, _ := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 3})
+	lch, err := ws.SparseCholesky(lower)
+	if err != nil {
+		t.Fatalf("SparseCholesky(lower): %v", err)
+	}
+	lx, err := lch.SolveVec([]float64{5, 4})
+	if err != nil {
+		t.Fatalf("SparseCholesky(lower).SolveVec: %v", err)
+	}
+	checkSparseResidual(t, full, lx, []float64{5, 4})
+	lch.Close()
+	upper, _ := NewSparseCSC(2, 2, []int{0, 1, 3}, []int{0, 0, 1}, []float64{4, 1, 3})
+	var uerr *Error
+	if _, err := ws.SparseCholesky(upper); !errors.As(err, &uerr) || uerr.Status != StatusInvalidArgument {
+		t.Fatalf("expected invalid argument for upper-only input, got %v", err)
 	}
 	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 2, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
 		t.Fatal("expected out-of-range row error")
@@ -1382,8 +1424,9 @@ func TestSparseInvalidInput(t *testing.T) {
 		t.Fatalf("expected not positive definite error, got %v", err)
 	}
 	unchecked, err := ws.SparseCholeskyWith(indef, SparseCholeskyOptions{NoCheck: true})
-	if err != nil || !unchecked.Success() {
-		t.Fatalf("no-check Cholesky failed: %v", err)
+	// The first non-positive pivot (1-based column 2) is reported in Info.
+	if err != nil || unchecked.Success() || unchecked.Info() != 2 {
+		t.Fatalf("no-check Cholesky: err=%v info=%d", err, unchecked.Info())
 	}
 	unchecked.Close()
 

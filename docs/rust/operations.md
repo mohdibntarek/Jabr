@@ -49,7 +49,7 @@ assert_eq!((c.at(0, 0), c.at(1, 1)), (4.0, 11.0));
 
 `mul` uses the dense GEMM kernel; structured and packed operations are
 available through the explicit BLAS methods below. Factorizations are
-documented on the [Dense factorizations](factorizations.md) page.
+documented on the [Factorizations](factorizations.md) page.
 
 ```rust
 let a = Matrix::from_slice(&[4.0, 1.0, 1.0, 3.0], 2, 2)?;
@@ -190,4 +190,4 @@ assert_eq!(err.info, 1);
 
 Factorization options with `no_check: true` return a partial factor with
 `success() == false` and `info()` set to the first bad pivot instead of
-returning an error; see [Dense factorizations](factorizations.md).
+returning an error; see [Factorizations](factorizations.md).

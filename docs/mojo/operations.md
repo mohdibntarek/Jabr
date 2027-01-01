@@ -49,6 +49,4 @@ Dimension mismatches, invalid arguments and native failures raise Mojo
 `Error`. `mojo/run.py` handles library discovery/building and linker flags;
 set `JABR_LIB` to point at a prebuilt shared library.
 
-Next: [Dense factorizations](factorizations.md).
-
 Next: [Factorizations](factorizations.md).

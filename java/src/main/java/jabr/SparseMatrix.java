@@ -12,9 +12,11 @@ public final class SparseMatrix {
 
     /**
      * Creates a CSC matrix from validated 0-based arrays.
-     * {@code colptr} has {@code cols + 1} entries, {@code rowval} and
-     * {@code values} have equal length, and row indices are strictly ascending
-     * within each column.
+     * {@code colptr} has {@code cols + 1} entries and {@code rowval} and
+     * {@code values} have equal length. The arrays are copied; row indices may
+     * be unsorted within a column (the copy is sorted, values permuted along),
+     * but a duplicate row index within a column throws
+     * {@link IllegalArgumentException} (duplicates are never summed).
      */
     public SparseMatrix(int rows, int cols, int[] colptr, int[] rowval, double[] values) {
         if (rows < 0 || cols < 0) {
@@ -43,17 +45,11 @@ public final class SparseMatrix {
                 throw new IllegalArgumentException("colptr must be nondecreasing and bounded by nnz");
             }
             prev = ce;
-            int last = -1;
             for (int p = cs; p < ce; ++p) {
                 int r = rowval[p];
                 if (r < 0 || r >= rows) {
                     throw new IllegalArgumentException("row index out of range");
                 }
-                if (r <= last) {
-                    throw new IllegalArgumentException(
-                            "row indices must be sorted ascending in each column");
-                }
-                last = r;
             }
         }
         this.rows = rows;
@@ -61,6 +57,40 @@ public final class SparseMatrix {
         this.colptr = colptr.clone();
         this.rowval = rowval.clone();
         this.values = values.clone();
+        sortColumns(this.colptr, this.rowval, this.values, cols);
+    }
+
+    /**
+     * Sorts each column of the (copied) arrays by row index, permuting the
+     * values along, and rejects duplicate row indices within a column.
+     */
+    private static void sortColumns(int[] colptr, int[] rowval, double[] values, int cols) {
+        for (int j = 0; j < cols; ++j) {
+            int cs = colptr[j];
+            int ce = colptr[j + 1];
+            boolean sorted = true;
+            for (int p = cs + 1; p < ce && sorted; ++p) {
+                sorted = rowval[p - 1] < rowval[p];
+            }
+            if (sorted) continue;
+            Integer[] order = new Integer[ce - cs];
+            for (int k = 0; k < order.length; ++k) order[k] = cs + k;
+            Arrays.sort(order, (a, b) -> Integer.compare(rowval[a], rowval[b]));
+            int[] r = new int[order.length];
+            double[] v = new double[order.length];
+            for (int k = 0; k < order.length; ++k) {
+                r[k] = rowval[order[k]];
+                v[k] = values[order[k]];
+            }
+            for (int k = 1; k < r.length; ++k) {
+                if (r[k] == r[k - 1]) {
+                    throw new IllegalArgumentException("duplicate row index " + r[k]
+                            + " in column " + j + " (duplicates are not summed)");
+                }
+            }
+            System.arraycopy(r, 0, rowval, cs, r.length);
+            System.arraycopy(v, 0, values, cs, v.length);
+        }
     }
 
     /** Builds a sparse CSC matrix from a dense matrix, dropping explicit zeros. */

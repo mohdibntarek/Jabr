@@ -19,7 +19,9 @@ namespace jabr {
 /// A double-precision (or generic scalar) sparse matrix in 0-based CSC
 /// format: `rowval`/`nzval` hold `nnz` entries, sorted by strictly ascending
 /// row index within each column, and `colptr` has `cols + 1` entries starting
-/// at 0 and ending at `nnz`.
+/// at 0 and ending at `nnz`. The CSC constructor copies its inputs and sorts
+/// unsorted columns (values permuted along); a duplicate row index within a
+/// column throws `InvalidArgument` (only `from_triplets` sums duplicates).
 template <typename T> class SparseMatrix {
   public:
     using Scalar = T;
@@ -30,6 +32,7 @@ template <typename T> class SparseMatrix {
     SparseMatrix(Index rows, Index cols, const std::vector<std::size_t>& colptr,
                  const std::vector<std::size_t>& rowval, const std::vector<T>& nzval)
         : rows_(rows), cols_(cols), colptr_(colptr), rowval_(rowval), nzval_(nzval) {
+        sort_columns();
         validate();
     }
 
@@ -154,6 +157,40 @@ template <typename T> class SparseMatrix {
     }
 
   private:
+    // Sorts each column's row indices (permuting values along) when the column
+    // structure is well formed; malformed input is left for validate().
+    void sort_columns() {
+        const std::size_t nnz = rowval_.size();
+        if (cols_ < 0 || colptr_.size() != static_cast<std::size_t>(cols_) + 1 ||
+            nzval_.size() != nnz)
+            return;
+        std::vector<std::size_t> perm;
+        std::vector<std::size_t> rows;
+        std::vector<T> vals;
+        for (std::size_t j = 0; j + 1 < colptr_.size(); ++j) {
+            const std::size_t cs = colptr_[j];
+            const std::size_t ce = colptr_[j + 1];
+            if (ce < cs || ce > nnz)
+                return;
+            if (std::is_sorted(rowval_.begin() + cs, rowval_.begin() + ce))
+                continue;
+            perm.resize(ce - cs);
+            for (std::size_t k = 0; k < perm.size(); ++k)
+                perm[k] = cs + k;
+            std::stable_sort(perm.begin(), perm.end(), [this](std::size_t a, std::size_t b) {
+                return rowval_[a] < rowval_[b];
+            });
+            rows.clear();
+            vals.clear();
+            for (std::size_t p : perm) {
+                rows.push_back(rowval_[p]);
+                vals.push_back(nzval_[p]);
+            }
+            std::copy(rows.begin(), rows.end(), rowval_.begin() + cs);
+            std::copy(vals.begin(), vals.end(), nzval_.begin() + cs);
+        }
+    }
+
     void validate() const {
         if (rows_ < 0 || cols_ < 0)
             throw Error("SparseMatrix", Status::InvalidArgument, 0, "negative matrix dimensions");
@@ -182,7 +219,10 @@ template <typename T> class SparseMatrix {
                 if (r >= static_cast<std::size_t>(rows_))
                     throw Error("SparseMatrix", Status::InvalidArgument, 0,
                                 "row index out of range");
-                if (!first && r <= last_row)
+                if (!first && r == last_row)
+                    throw Error("SparseMatrix", Status::InvalidArgument, 0,
+                                "duplicate row index within a column");
+                if (!first && r < last_row)
                     throw Error("SparseMatrix", Status::InvalidArgument, 0,
                                 "row indices must be sorted strictly ascending within each column");
                 last_row = r;
@@ -319,7 +359,8 @@ template <typename T> class SparseFactorBase {
 
 } // namespace detail
 
-/// Sparse Cholesky factorization A = L*L^H (lower factor, no pivoting).
+/// Sparse Cholesky factorization A = L*L^H (lower factor, no pivoting). Only the
+/// lower triangle (diagonal included) of A is read; strictly-upper entries are ignored.
 template <typename T> class SparseCholeskyFactor : public detail::SparseFactorBase<T> {
     using Base = detail::SparseFactorBase<T>;
 
@@ -342,7 +383,8 @@ template <typename T> class SparseCholeskyFactor : public detail::SparseFactorBa
     }
 };
 
-/// Sparse LDL^T factorization of a symmetric/Hermitian matrix.
+/// Sparse LDL^T factorization of a symmetric/Hermitian matrix. Only the lower
+/// triangle (diagonal included) of A is read; strictly-upper entries are ignored.
 template <typename T> class SparseLDLTFactor : public detail::SparseFactorBase<T> {
     using Base = detail::SparseFactorBase<T>;
 

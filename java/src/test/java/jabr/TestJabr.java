@@ -190,13 +190,42 @@ public final class TestJabr {
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("colptr"), "sparse bad colptr message");
             }
+            // Unsorted rows are sorted on a copy (values permuted along).
+            int[] unsortedRows = {1, 0, 2, 1, 0, 1, 2};
+            SparseMatrix unsortedS = new SparseMatrix(3, 3, new int[] {0, 2, 5, 7},
+                    unsortedRows, new double[] {1, 4, 1, 4, 1, 1, 4});
+            check(unsortedRows[0] == 1 && unsortedS.rowval()[0] == 0
+                    && unsortedS.values()[0] == 4.0 && unsortedS.get(1, 1) == 4.0,
+                    "sparse unsorted rows sorted");
+            try (SparseLUFactor ulu = new SparseLUFactor(unsortedS)) {
+                double[] ux = ulu.solve(new double[] {1, 2, 3});
+                Matrix ud = unsortedS.toDense();
+                for (int i = 0; i < 3; ++i) {
+                    double r = -(i + 1);
+                    for (int j = 0; j < 3; ++j) r += ud.get(i, j) * ux[j];
+                    check(Math.abs(r) < 1e-12, "sparse unsorted solve");
+                }
+            }
             try {
-                new SparseMatrix(3, 3, new int[] {0, 2, 5, 7},
-                        new int[] {1, 0, 0, 1, 2, 1, 2},
-                        new double[] {4, 1, 1, 4, 1, 1, 4});
-                check(false, "sparse unsorted rowval should throw");
+                new SparseMatrix(2, 1, new int[] {0, 3}, new int[] {1, 0, 1},
+                        new double[] {1, 1, 1});
+                check(false, "sparse duplicate rowval should throw");
             } catch (IllegalArgumentException e) {
-                check(e.getMessage().contains("sorted"), "sparse unsorted message");
+                check(e.getMessage().contains("duplicate"), "sparse duplicate message");
+            }
+            // Lower-only equals the full matrix; upper-only is rejected.
+            try (SparseCholeskyFactor lc = new SparseCholeskyFactor(new SparseMatrix(2, 2,
+                    new int[] {0, 2, 3}, new int[] {0, 1, 1}, new double[] {4, 1, 3}))) {
+                double[] lx = lc.solve(new double[] {5, 4});
+                check(Math.abs(4 * lx[0] + lx[1] - 5) < 1e-12
+                        && Math.abs(lx[0] + 3 * lx[1] - 4) < 1e-12, "sparse cholesky lower-only");
+            }
+            try {
+                new SparseCholeskyFactor(new SparseMatrix(2, 2, new int[] {0, 1, 3},
+                        new int[] {0, 0, 1}, new double[] {4, 1, 3}));
+                check(false, "sparse cholesky upper-only should throw");
+            } catch (JabrException e) {
+                check(e.status == 4, "sparse cholesky upper-only status");
             }
             try {
                 new SparseMatrix(3, 3, new int[] {0, 2, 5, 5},
@@ -300,6 +329,9 @@ public final class TestJabr {
                 check(false, "sparse cholesky non-PD should throw");
             } catch (JabrException e) {
                 check(e.status == 6 && e.isNotPositiveDefinite(), "sparse cholesky non-PD status");
+            }
+            try (SparseCholeskyFactor uc = new SparseCholeskyFactor(indefinite, false)) {
+                check(!uc.success() && uc.info() == 2, "sparse unchecked cholesky info");
             }
             SparseMatrix rect = new SparseMatrix(2, 3, new int[] {0, 1, 2, 3},
                     new int[] {0, 1, 0}, new double[] {1, 1, 1});

@@ -1,4 +1,4 @@
-# Dense factorizations
+# Factorizations
 
 The C++ wrapper provides dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
@@ -222,3 +222,58 @@ per-thread default workspace and the default checked behavior.
 | Eigenvalues of a symmetric/Hermitian matrix | `eigen_sym` (real, ascending). |
 | Eigenvalues of a general square matrix | `eigen` (complex). |
 | Singular values, rank, pseudo-inverse or 2-norm condition number | `svd`/`svdvals`, or `jabr::linalg::matrix_rank`/`pinv`/`cond`. |
+
+## Sparse factorizations
+
+`SparseCholeskyFactor<T>`, `SparseLDLTFactor<T>`, `SparseLUFactor<T>` and
+`SparseQRFactor<T>` (from `<jabr/sparse.hpp>`, included by `<jabr/jabr.hpp>`)
+factor a `SparseMatrix<T>` once into an opaque native handle and then solve any
+number of right-hand sides. `T` is `float`, `double`, `std::complex<float>` or
+`std::complex<double>` (aliases `SparseMatrixF32`, `SparseMatrixF64`,
+`SparseMatrixC32`, `SparseMatrixC64`).
+
+**Input.** `SparseMatrix<T>(rows, cols, colptr, rowval, nzval)` copies and
+validates 0-based CSC vectors (`std::vector<std::size_t>` indices): `colptr`
+has `cols + 1` entries starting at 0 and ending at `nzval.size()`, and every
+row index is in `[0, rows)`. Row indices may be unsorted within a column; the
+copy is sorted (values permuted along). A duplicate row index within a column
+throws `Error` with `Status::InvalidArgument`: entries are never summed.
+`SparseMatrix<T>::from_triplets(rows, cols, entries)` (tuples or separate
+row/column/value vectors) accepts entries in any order and does sum
+duplicates; `from_dense(A)` keeps the nonzeros of a dense matrix.
+
+| Class | Factorization | Input |
+|---|---|---|
+| `SparseCholeskyFactor<T>(A, check = true)` | `A = L L^H` | square Hermitian positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws `Status::InvalidArgument` |
+| `SparseLDLTFactor<T>(A)` | `A = L D L^H`, unpivoted | square symmetric/Hermitian, lower triangle as for Cholesky; no 2x2 or symmetric pivoting, so a zero pivot throws `Status::Singular` even for a nonsingular indefinite matrix |
+| `SparseLUFactor<T>(A)` | `A = P L U` | square, partial pivoting |
+| `SparseQRFactor<T>(A)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Factors are move-only RAII owners: the destructor frees the handle, `close()`
+frees it early and `valid()` reports whether it is still open (solving a
+closed factor throws). `solve(const Vector<T>&)` and `solve(const Matrix<T>&)`
+(column by column) support repeated solves, plus `success()`, `info()`,
+`rows()` and `cols()`. Failures throw `jabr::Error` with
+`Status::NotPositiveDefinite`, `Status::Singular`, `Status::DimensionMismatch`
+or `Status::InvalidArgument`. With `check = false`, Cholesky replaces
+non-positive pivots instead of failing: `info()` is the 1-based column of the
+first such pivot and `success()` is false; such a factor does not represent
+`A` and its solves are meaningless.
+
+```cpp
+#include <jabr/jabr.hpp>
+using namespace jabr;
+
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+SparseMatrixF64 A(3, 3, {0, 2, 4, 5}, {0, 1, 1, 2, 2}, {4, 1, 4, 1, 4});
+SparseCholeskyFactor<double> chol(A);
+VectorF64 x = chol.solve(VectorF64{1, 2, 3}); // [0.1786, 0.2857, 0.6786]
+
+SparseMatrixF64 T(4, 2, {0, 4, 7}, {0, 1, 2, 3, 1, 2, 3}, {1, 1, 1, 1, 1, 2, 3});
+SparseQRFactor<double> qr(T);
+VectorF64 ls = qr.solve(VectorF64{1, 2, 2, 4}); // least squares: [0.9, 0.9]
+
+SparseMatrixF64 D(2, 2, {0, 1, 2}, {0, 1}, {1, -1});
+SparseCholeskyFactor<double> u(D, /*check=*/false);
+// u.info() == 2, u.success() == false
+```

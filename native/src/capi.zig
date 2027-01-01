@@ -649,12 +649,14 @@ fn Api(comptime T: type) type {
                     allocator.destroy(h);
                     return sparseCode(e);
                 };
+                ip.* = f.info;
                 h.* = .{ .cholesky = f };
             } else {
                 const f = sparse_mod.choleskyFactor(T, .zero, allocator, v, check != 0) catch |e| {
                     allocator.destroy(h);
                     return sparseCode(e);
                 };
+                ip.* = f.info;
                 h.* = .{ .cholesky = f };
             }
             op.* = h;

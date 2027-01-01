@@ -934,6 +934,45 @@ check("sparse complex factorizations", {
   }
 })
 
+check("sparse CSC rules: unsorted sorted, duplicates rejected", {
+  rv <- c(1, 0, 2, 1, 0, 1, 2)
+  vals <- c(1, 4, 1, 4, 1, 1, 4)
+  uns <- list(
+    colptr = c(0, 2, 5, 7), rowval = rv, values = vals,
+    nrow = 3L, ncol = 3L
+  )
+  Fu <- jabr_sparse_cholesky(uns)
+  ok <- max(abs(A_sp %*% solve(Fu, b_sp) - b_sp)) < 1e-9 &&
+    identical(uns$rowval, c(1, 0, 2, 1, 0, 1, 2))
+  Fu$free()
+  dup <- list(
+    colptr = c(0, 2, 3), rowval = c(0, 0, 1), values = c(2, 2, 5),
+    nrow = 2L, ncol = 2L
+  )
+  ok && inherits(try(jabr_sparse_lu(dup), silent = TRUE), "try-error")
+})
+
+check("sparse lower-only, upper-only and unchecked Cholesky info", {
+  lower <- A_sp
+  lower[upper.tri(lower)] <- 0
+  upper <- A_sp
+  upper[lower.tri(upper)] <- 0
+  Fl <- jabr_sparse_cholesky(dense_to_csc(lower))
+  ok <- max(abs(A_sp %*% solve(Fl, b_sp) - b_sp)) < 1e-9
+  Fl$free()
+  ok <- ok && inherits(
+    try(jabr_sparse_cholesky(dense_to_csc(upper)), silent = TRUE), "try-error"
+  )
+  S <- matrix(c(4, 1, 0, 1, -3, 1, 0, 1, 2), 3, 3)
+  Fi <- jabr_sparse_cholesky(dense_to_csc(S), check = FALSE)
+  ok <- ok && Fi$info == 2L && !Fi$issuccess
+  Fi$free()
+  Fd <- jabr_sparse_ldlt(dense_to_csc(S))
+  ok <- ok && max(abs(S %*% solve(Fd, b_sp) - b_sp)) < 1e-9
+  Fd$free()
+  ok
+})
+
 check("sparse invalid inputs and finalizer cleanup", {
   bad_row <- list(
     colptr = c(0, 1, 2), rowval = c(0, 2),

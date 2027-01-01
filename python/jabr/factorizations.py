@@ -1410,7 +1410,11 @@ class _SparseFactorBase(_FactorBase):
 
 
 class SparseCholeskyFactor(_SparseFactorBase):
-    """Sparse Cholesky factorization ``A = L @ L.H`` from CSC input."""
+    """Sparse Cholesky factorization ``A = L @ L.H`` from CSC input.
+
+    Only the lower triangle (diagonal included) of ``a`` is read;
+    strictly-upper entries are ignored.
+    """
 
     kind = "sparse_cholesky"
 
@@ -1432,7 +1436,11 @@ class SparseCholeskyFactor(_SparseFactorBase):
 
 
 class SparseLDLTFactor(_SparseFactorBase):
-    """Sparse unpivoted LDLT factorization ``A = L D L.H`` from CSC input."""
+    """Sparse unpivoted LDLT factorization ``A = L D L.H`` from CSC input.
+
+    Only the lower triangle (diagonal included) of ``a`` is read;
+    strictly-upper entries are ignored.
+    """
 
     kind = "sparse_ldlt"
 

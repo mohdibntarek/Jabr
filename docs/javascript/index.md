@@ -107,7 +107,7 @@ one call at a time.
   workspaces and the Julia `LinearAlgebra` helpers.
 - [NumPy-style API](numpy.md): arrays, `matmul`/`dot`, `numpy.linalg`, and
   Julia-vs-NumPy naming.
-- [BLAS](blas.md) and [dense factorizations](factorizations.md): explicit BLAS
+- [BLAS](blas.md) and [factorizations](factorizations.md): explicit BLAS
   levels 1–3, Cholesky, LDLᵀ, LU, QR and LQ factors, and eigen/SVD.
 - [Full example](examples.md): one complete runnable program.
 - [TypeScript quick start](../typescript/index.md): the same API with

@@ -4,7 +4,10 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import static java.lang.foreign.ValueLayout.*;
 
-/** Sparse LDL^T factorization of a symmetric CSC matrix. */
+/**
+ * Sparse LDL^T factorization of a symmetric CSC matrix. Only the lower triangle (diagonal
+ * included) is read; strictly-upper entries are ignored.
+ */
 public final class SparseLDLTFactor extends SparseFactor {
     private record Created(MemorySegment handle, int info) {}
 

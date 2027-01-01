@@ -2536,7 +2536,11 @@ fn processPanel(
                         if (sh.front != null and Q.len >= m * w) {
                             const fc = sh.front.?;
                             fc.lock.lockUncancelable(frontIo());
-                            if (Front.gemmNt(fc.ws, Q, Sv, m, 0, m, 0, m, pac, m, 0, Doff, m, 0, w, -1, sh.blas_threads, sh.blas_min_panel)) |_| {
+                            // `gemmNt` accumulates `Sv += alpha·pac·Doffᵀ`
+                            // (beta = 1) into reused scratch: clear it and
+                            // use alpha = +1 so `scatter` subtracts L·D·Lᵀ.
+                            @memset(Sv, 0);
+                            if (Front.gemmNt(fc.ws, Q, Sv, m, 0, m, 0, m, pac, m, 0, Doff, m, 0, w, 1, sh.blas_threads, sh.blas_min_panel)) |_| {
                                 schur_done = true;
                             } else |_| {}
                             fc.lock.unlock(frontIo());

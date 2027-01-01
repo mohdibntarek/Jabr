@@ -27,7 +27,6 @@ include("lu/gilbert_peierls.jl")
 include("lu/dense.jl")
 include("lu/right_looking.jl")
 include("lu/multifrontal.jl")
-include("lu/symmetric_pattern.jl")
 include("lu/supernodal.jl")
 include("lu/supernodal_compressed.jl")
 include("lu/btf.jl")
@@ -755,8 +754,11 @@ the 1-based permutation `p[new] = old` actually used.
   `Matrix`) explicitly.
 
 # `parallel`
-- `:auto` (default) — level-scheduled multithreading when `Threads.nthreads() > 1`,
-  and the thread-aware `:auto` method selection above (supernodal backends only).
+- `:auto` (default) — multithreading when `Threads.nthreads() > 1`, and the
+  thread-aware `:auto` method selection above (supernodal backends only; the
+  `:ngpeyton`, `:blocked` and `:baspacho` Cholesky level loops currently run
+  their supernodes serially, so the threads are used by the `:mtl5` kernels
+  and the dense fronts).
 - `:none` / `false` — serial: the serial-optimal `:auto` method selection plus
   single-threaded computation (the BLAS thread count is dropped to 1 during the
   supernodal factorization, so the dense-BLAS-3 blocks do not oversubscribe).
@@ -1448,9 +1450,9 @@ Magnitude threshold (relative to the pivot) for dropping entries of `L`
 - `:within` — confine pivoting to each supernode's diagonal block.
 
 # `parallel`
-- `:auto` — factor the independent BTF diagonal blocks of `:klu` and the
-  independent same-level supernodes of `:multifrontal` in parallel when
-  `Threads.nthreads() > 1`.
+- `:auto` — factor the independent same-level supernodes of `:multifrontal`
+  in parallel when `Threads.nthreads() > 1`. (The independent BTF diagonal
+  blocks of `:klu` are currently still factored one after another.)
 - `:none` / `false` — serial.
 - `true` — force the parallel path.
 
@@ -1668,6 +1670,17 @@ function lu_factorize(
     ordering=nothing,
     perm=nothing,
 )
+    # Validate `pivot` for every method (only the frontal backends consume it)
+    # so a misspelled strategy is never silently ignored.
+    (pivot === :full || pivot === :within) ||
+        throw(ArgumentError("unknown pivoting strategy :$pivot (use :full or :within)"))
+    an === nothing ||
+        length(an.q) == size(A, 2) ||
+        throw(
+            DimensionMismatch(
+                "LU analysis is for $(length(an.q)) columns; got a $(size(A, 1))×$(size(A, 2)) matrix",
+            ),
+        )
     blas = _resolve_blas(blas)
     if method == :dense
         n = size(A, 1)

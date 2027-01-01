@@ -146,7 +146,13 @@ function _baspacho_factorize(
     dwork = ser_ldlt ? Vector{T}(undef, maxw) : T[]
     workbuf = ser_ldlt ? _acquire_scratch(T, :chol_work, maxm * maxw) : T[]
     work = if (ser_ldlt && maxm > 0 && maxw > 0)
-        unsafe_wrap(Array, pointer(workbuf), (maxm, maxw))
+        # Alias pooled scratch only for isbits scalars; boxed ones (BigFloat)
+        # would bypass the GC write barrier.
+        if isbitstype(T)
+            unsafe_wrap(Array, pointer(workbuf), (maxm, maxw))
+        else
+            Matrix{T}(undef, maxm, maxw)
+        end
     else
         Matrix{T}(undef, 0, 0)
     end

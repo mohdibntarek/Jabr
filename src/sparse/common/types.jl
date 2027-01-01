@@ -778,7 +778,10 @@ function _alloc_scratch!(
     arena::_SparseScratchArena, ::Type{T}, dims::NTuple{N,Int}
 ) where {T,N}
     len = prod(dims)
-    len == 0 && return Array{T}(undef, dims)::Array{T,N}
+    # The arena is raw bytes the GC does not scan: boxed (non-isbits) scalars
+    # such as `BigFloat` stored there would be collected while still in use
+    # (use-after-free), so they always get a regular, GC-tracked array.
+    (len == 0 || !isbitstype(T)) && return Array{T}(undef, dims)::Array{T,N}
     bytes = Base.checked_mul(len, sizeof(T))
     align = max(Base.datatype_alignment(T), 16)
     need = bytes + align

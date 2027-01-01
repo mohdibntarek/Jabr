@@ -13,7 +13,7 @@
 function _sparse_diagonal(A::SparseMatrixCSC)
     T = eltype(A)
     d = fill!(Vector{T}(undef, A.n), zero(T))
-    @inbounds for j in 1:A.n
+    @inbounds for j in 1:(A.n)
         for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             if A.rowval[p] == j
                 d[j] = A.nzval[p]
@@ -142,24 +142,27 @@ end
 
 # --- factorization dispatch --------------------------------------------------
 
-function factorize(A::SparseMatrixCSC)
+# Keyword arguments are forwarded to the selected factorization (`ldlt`, `lu`
+# or `qr`); triangular/diagonal inputs take no factorization options, so
+# keywords for them throw rather than being silently ignored.
+function factorize(A::SparseMatrixCSC; kwargs...)
     m, n = size(A)
     if m == n
-        if istril(A)
-            if istriu(A)
-                return Diagonal(_sparse_diagonal(A))
-            end
-            return SparseTriangular(A, false)
-        end
-        if istriu(A)
-            return SparseTriangular(A, true)
+        if istril(A) || istriu(A)
+            isempty(kwargs) || throw(
+                ArgumentError(
+                    "factorize: keyword arguments are not supported for a triangular or diagonal sparse matrix",
+                ),
+            )
+            istril(A) && istriu(A) && return Diagonal(_sparse_diagonal(A))
+            return SparseTriangular(A, istriu(A))
         end
         if ishermitian(A)
-            return ldlt(A; method=:bunch_kaufman)
+            return ldlt(A; merge((method=:bunch_kaufman,), kwargs)...)
         end
-        return lu(A)
+        return lu(A; kwargs...)
     end
-    return qr(A)
+    return qr(A; kwargs...)
 end
 
 # --- `\` and `ldiv!` on the raw matrix types ---------------------------------

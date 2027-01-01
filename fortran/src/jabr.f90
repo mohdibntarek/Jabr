@@ -289,8 +289,10 @@ module jabr
   end type svd_factor
 
   ! Compressed sparse column matrix using the C ABI layout: `colptr` has
-  ! `cols + 1` entries starting at 0, and `rowval` holds 0-based row indices
-  ! sorted ascending within each column.
+  ! `cols + 1` entries starting at 0, and `rowval` holds 0-based row indices.
+  ! Rows may be unsorted within a column (the factor constructors sort a
+  ! private copy, values permuted along); a duplicate row index within a
+  ! column is rejected (status JABR_INVALID_ARGUMENT), never summed.
   type :: sparse_csc
     integer :: rows = 0
     integer :: cols = 0
@@ -2569,12 +2571,88 @@ contains
     call sparse_factor_construct(a, 4, .false., f)
   end function jabr_sparse_qr
 
+  ! Copies `a` into `s` with each column's rows sorted ascending (values
+  ! permuted along) when some column of a structurally valid `a` is unsorted;
+  ! `need` reports whether the copy was made. `a` itself is never modified.
+  ! Duplicate rows (and malformed structure) are left for libjabr to reject.
+  subroutine sparse_sorted_copy(a, s, need)
+    type(sparse_csc), intent(in) :: a
+    type(sparse_csc), intent(out) :: s
+    logical, intent(out) :: need
+    integer :: j, p, cs, ce
+
+    need = .false.
+    if (.not. valid_sparse_csc(a) .or. a%nnz == 0) return
+    do j = 1, a%cols
+      cs = int(a%colptr(j))
+      ce = int(a%colptr(j + 1))
+      if (cs < 0 .or. ce < cs .or. ce > a%nnz) then
+        need = .false.
+        return
+      end if
+      do p = cs + 2, ce
+        if (a%rowval(p) < a%rowval(p - 1)) need = .true.
+      end do
+    end do
+    if (.not. need) return
+    s = a
+    do j = 1, a%cols
+      cs = int(a%colptr(j))
+      ce = int(a%colptr(j + 1))
+      if (ce - cs > 1) call sparse_heapsort(s%rowval(cs + 1:ce), s%data(cs + 1:ce))
+    end do
+  end subroutine sparse_sorted_copy
+
+  ! In-place heapsort of `r` ascending, applying the same moves to `v`.
+  subroutine sparse_heapsort(r, v)
+    integer(c_size_t), intent(inout) :: r(:)
+    real(c_double), intent(inout) :: v(:)
+    integer :: n, i, last
+
+    n = size(r)
+    do i = n / 2, 1, -1
+      call sift(i, n)
+    end do
+    do last = n, 2, -1
+      call swap(1, last)
+      call sift(1, last - 1)
+    end do
+  contains
+    subroutine sift(start, hi)
+      integer, intent(in) :: start, hi
+      integer :: root, child
+      root = start
+      do while (2 * root <= hi)
+        child = 2 * root
+        if (child < hi) then
+          if (r(child) < r(child + 1)) child = child + 1
+        end if
+        if (r(root) >= r(child)) return
+        call swap(root, child)
+        root = child
+      end do
+    end subroutine sift
+    subroutine swap(a, b)
+      integer, intent(in) :: a, b
+      integer(c_size_t) :: tr
+      real(c_double) :: tv
+      tr = r(a)
+      r(a) = r(b)
+      r(b) = tr
+      tv = v(a)
+      v(a) = v(b)
+      v(b) = tv
+    end subroutine swap
+  end subroutine sparse_heapsort
+
   subroutine sparse_factor_construct(a, kind, check, f)
     type(sparse_csc), target, intent(in) :: a
     integer, intent(in) :: kind
     logical, intent(in) :: check
     type(sparse_factor), intent(out) :: f
     type(c_jabr_sparse_csc) :: desc
+    type(sparse_csc), target :: sorted
+    logical :: need_sort
     type(c_ptr) :: handle
     integer(c_size_t) :: info
     integer(c_int) :: st
@@ -2589,7 +2667,12 @@ contains
       f%raw_status = JABR_DIMENSION_MISMATCH
       return
     end if
-    call sparse_csc_desc(a, desc)
+    call sparse_sorted_copy(a, sorted, need_sort)
+    if (need_sort) then
+      call sparse_csc_desc(sorted, desc)
+    else
+      call sparse_csc_desc(a, desc)
+    end if
     handle = c_null_ptr
     info = 0
     select case (kind)
@@ -2684,7 +2767,8 @@ contains
 
   logical function sparse_success(self) result(ok)
     class(sparse_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK .and. c_associated(self%handle)
+    ok = self%raw_status == JABR_OK .and. c_associated(self%handle) .and. &
+         self%info_count == 0
   end function sparse_success
 
   integer function sparse_info(self) result(n)

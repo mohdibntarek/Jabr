@@ -140,7 +140,7 @@ ok, _ := jabr.HasType("c64")
    conjugate operations, vectors and scalar types.
 2. [Operations and BLAS](operations.md): workspaces, `Mul`/`Solve`/`Inv`,
    explicit BLAS levels 1–3, options, threads and errors.
-3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+3. [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
    eigen and SVD factors, solves, reconstruction, determinants and status handling.
 4. [NumPy-style API](numpy.md): package-level array, product, norm,
    factorization, `Eig`/`Eigh`/`SVD`, `Cond`/`MatrixRank`/`Pinv` and

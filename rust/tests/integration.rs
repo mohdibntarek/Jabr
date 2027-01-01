@@ -854,7 +854,9 @@ fn sparse_cholesky_and_ldlt() {
     let unchecked = ws
         .sparse_cholesky_with(&indef, SparseCholeskyOptions { no_check: true })
         .unwrap();
-    assert!(unchecked.success());
+    // The first non-positive pivot (1-based column 2) is reported in info.
+    assert!(!unchecked.success());
+    assert_eq!(unchecked.info(), 2);
 }
 
 #[test]
@@ -994,24 +996,43 @@ fn sparse_invalid_inputs_and_errors() {
         vec![4.0, 1.0, 1.0, 4.0]
     )
     .is_err());
-    let err = SparseMatrix::from_csc(
+    // Unsorted rows are sorted with their values and solve correctly.
+    let uns = SparseMatrix::from_csc(
         2,
         2,
         vec![0, 2, 4],
-        vec![1, 0, 0, 1],
-        vec![4.0, 1.0, 1.0, 4.0],
+        vec![1, 0, 1, 0],
+        vec![1.0, 4.0, 3.0, 1.0],
     )
-    .unwrap_err();
-    assert_eq!(err.status, jabr::Status::InvalidArgument);
-    // Duplicate row index in a column.
-    assert!(SparseMatrix::from_csc(
-        2,
-        2,
-        vec![0, 2, 4],
-        vec![0, 0, 0, 1],
-        vec![4.0, 1.0, 1.0, 4.0]
-    )
-    .is_err());
+    .unwrap();
+    assert_eq!(uns.rowval(), &[0, 1, 0, 1]);
+    assert_eq!(uns.values(), &[4.0, 1.0, 1.0, 3.0]);
+    let x = ws.sparse_lu(&uns).unwrap().solve_vec(&[5.0, 4.0]).unwrap();
+    check_sparse_residual(&uns, &x, &[5.0, 4.0]);
+    // Duplicate row index in a column (sorted or not) is rejected.
+    for rows in [vec![0, 0, 0, 1], vec![1, 0, 1, 1]] {
+        let err = SparseMatrix::from_csc(2, 2, vec![0, 3, 4], rows, vec![4.0, 1.0, 1.0, 4.0])
+            .unwrap_err();
+        assert_eq!(err.status, jabr::Status::InvalidArgument);
+    }
+    // Lower-only input matches the full matrix; upper-only is rejected.
+    let lower =
+        SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (1, 0, 1.0), (1, 1, 3.0)]).unwrap();
+    let full =
+        SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 3.0)])
+            .unwrap();
+    let xl = ws
+        .sparse_cholesky(&lower)
+        .unwrap()
+        .solve_vec(&[5.0, 4.0])
+        .unwrap();
+    check_sparse_residual(&full, &xl, &[5.0, 4.0]);
+    let upper =
+        SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (0, 1, 1.0), (1, 1, 3.0)]).unwrap();
+    assert_eq!(
+        ws.sparse_cholesky(&upper).unwrap_err().status,
+        jabr::Status::InvalidArgument
+    );
     // Row index out of range.
     assert!(SparseMatrix::from_csc(
         2,

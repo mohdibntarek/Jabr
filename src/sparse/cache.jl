@@ -137,7 +137,7 @@ end
 const _SYMBOLIC_CACHE = _PatternCache{Tuple{Int,Bool,Float64}}(6)
 const _ORDER_CACHE = _PatternCache{Tuple{Symbol,Symbol}}(8)
 const _AMD_CACHE = _PatternCache{Tuple{Symbol,Float64,Bool,Symbol}}(8)
-const _COLAMD_CACHE = _PatternCache{Tuple{Symbol,Float64,Bool,Symbol}}(8)
+const _COLAMD_CACHE = _PatternCache{Tuple{Symbol,Float64}}(8)
 const _LU_ANALYSIS_CACHE = _PatternCache{Tuple{Symbol,Symbol}}(8)
 const _KLU_ANALYSIS_CACHE = _PatternCache{Tuple{Symbol,Symbol}}(4)
 const _BLOCKED_ANALYSIS_CACHE = _PatternCache{Tuple{Symbol,Int}}(4)
@@ -224,6 +224,13 @@ function _permute_sym_cached(
     A::SparseMatrixCSC{T}, p::Vector{Int}, ip::Vector{Int}
 ) where {T}
     n = A.n
+    # The gather below runs `@inbounds`: a permutation from an analysis of a
+    # different-size matrix must throw, not read out of bounds.
+    (A.m == n && length(p) == n && length(ip) == n) || throw(
+        DimensionMismatch(
+            "symmetric permutation of length $(length(p)) does not match the $(A.m)×$n matrix; re-analyze for the new matrix",
+        ),
+    )
     ident = true
     @inbounds for j in 1:n
         if p[j] != j

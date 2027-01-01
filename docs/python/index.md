@@ -85,7 +85,7 @@ The rest of the guide covers:
 2. [Operations and BLAS](operations.md): NumPy-style functions and operators,
    in-place `mul`/`ldiv`/`rdiv`, more norm variants, explicit BLAS levels 1–3,
    band and packed routines.
-3. [Dense factorizations](factorizations.md): `CholeskyFactor`, `LDLTFactor`,
+3. [Factorizations](factorizations.md): `CholeskyFactor`, `LDLTFactor`,
    `LUFactor`, `QRFactor`, `LQFactor`, `TriangularFactor`, transposed solves,
    `bunchkaufman`/`factorize`/`logdet`/`logabsdet`, eigen/SVD decompositions
    (`EigenFactor`, `SVDFactor`, `eig`/`eigh`/`svd`, ...), and NumPy/SciPy

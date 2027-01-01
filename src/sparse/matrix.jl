@@ -19,16 +19,35 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
     function SparseMatrixCSC{T}(
         m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
     ) where {T}
-        @assert m >= 0 && n >= 0
-        @assert length(colptr) == n + 1
-        @assert length(rowval) == length(nzval)
-        @assert colptr[1] == 1 && colptr[end] == length(rowval) + 1
+        (m >= 0 && n >= 0) ||
+            throw(ArgumentError("SparseMatrixCSC: negative dimensions ($m, $n)"))
+        length(colptr) == n + 1 || throw(
+            ArgumentError("SparseMatrixCSC: colptr must have length n + 1 = $(n + 1)")
+        )
+        length(rowval) == length(nzval) ||
+            throw(ArgumentError("SparseMatrixCSC: rowval and nzval lengths differ"))
+        (colptr[1] == 1 && colptr[end] == length(rowval) + 1) || throw(
+            ArgumentError(
+                "SparseMatrixCSC: colptr must start at 1 and end at length(rowval) + 1"
+            ),
+        )
+        @inbounds for j in 1:n
+            colptr[j] <= colptr[j + 1] ||
+                throw(ArgumentError("SparseMatrixCSC: colptr must be nondecreasing"))
+        end
+        @inbounds for r in rowval
+            1 <= r <= m ||
+                throw(ArgumentError("SparseMatrixCSC: row index $r out of range 1:$m"))
+        end
         # Enforce the sorted-per-column invariant (some producers, e.g. the
         # left/right-looking LU backends, emit columns in arbitrary order; the
         # binary-search `getindex` depends on ascending `rowval`). Use the
         # adaptive column sorter (insertion for short columns, counting/radix
         # fallback for long ones) so producer columns cannot trigger an O(len²)
-        # insertion-sort superlinear path.
+        # insertion-sort superlinear path. The caller's arrays are never
+        # reordered: the first unsorted column triggers a private copy of
+        # `rowval`/`nzval`, which the matrix then owns (sorted inputs stay
+        # aliased, as with SparseArrays).
         scratch = nothing
         @inbounds for j in 1:n
             c0 = colptr[j]
@@ -36,8 +55,22 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
             if c0 < c1 && !issorted(view(rowval, c0:c1))
                 if scratch === nothing
                     scratch = _ColumnSortScratch{T}()
+                    rowval = copy(rowval)
+                    nzval = copy(nzval)
                 end
                 _sort_column!(rowval, nzval, c0, c1, scratch)
+            end
+        end
+        # Duplicate (row, column) entries are rejected, never merged: every
+        # kernel assumes strictly increasing rows per column. Only the triplet
+        # constructor `SparseMatrixCSC(I, J, V, m, n)` sums repeated entries.
+        @inbounds for j in 1:n
+            for p in (colptr[j] + 1):(colptr[j + 1] - 1)
+                rowval[p] == rowval[p - 1] && throw(
+                    ArgumentError(
+                        "SparseMatrixCSC: duplicate entry at row $(rowval[p]), column $j",
+                    ),
+                )
             end
         end
         return new{T}(m, n, false, :full, colptr, rowval, nzval)
@@ -351,6 +384,15 @@ function _csc_from_coo(
     m::Int, n::Int, I::Vector{Int}, J::Vector{Int}, V::Vector{T}
 ) where {T}
     k = length(I)
+    (m >= 0 && n >= 0) ||
+        throw(ArgumentError("SparseMatrixCSC: negative dimensions ($m, $n)"))
+    @inbounds for t in 1:k
+        (1 <= I[t] <= m && 1 <= J[t] <= n) || throw(
+            ArgumentError(
+                "SparseMatrixCSC: entry ($(I[t]), $(J[t])) out of bounds for a $m×$n matrix",
+            ),
+        )
+    end
     colptr = fill!(Vector{Int}(undef, n + 1), zero(Int))
     @inbounds for j in J
         colptr[j + 1] += 1
@@ -407,6 +449,30 @@ function _csc_from_coo(
     newcolptr[n + 1] = length(newrow) + 1
 
     return SparseMatrixCSC(m, n, newcolptr, newrow, newval)
+end
+
+# Pattern-only CSC (unit values) from column arrays that may repeat a row
+# within a column (e.g. a symmetrized or condensed graph): repeated rows are
+# removed with a stamp array in O(nnz) before construction, since a CSC never
+# stores duplicates. `rowval` is compacted in place.
+function _csc_pattern_dedup(m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int})
+    mark = zeros(Int, m)
+    newptr = Vector{Int}(undef, n + 1)
+    newptr[1] = 1
+    w = 0
+    @inbounds for j in 1:n
+        for p in colptr[j]:(colptr[j + 1] - 1)
+            r = rowval[p]
+            if mark[r] != j
+                mark[r] = j
+                w += 1
+                rowval[w] = r
+            end
+        end
+        newptr[j + 1] = w + 1
+    end
+    resize!(rowval, w)
+    return SparseMatrixCSC(m, n, newptr, rowval, ones(Float64, w))
 end
 
 @inline function _csc_sorted(
@@ -526,7 +592,7 @@ function Base.getindex(A::SparseMatrixCSC, ::Colon, j::Integer)
     A.dense && return if A.triangular === :full
         A.nzval[((Int(j) - 1) * A.m + 1):(Int(j) * A.m)]
     else
-        [_getindex(A, i, Int(j)) for i in 1:A.m]
+        [_getindex(A, i, Int(j)) for i in 1:(A.m)]
     end
     c0 = A.colptr[j]
     c1 = A.colptr[j + 1] - 1
@@ -540,7 +606,7 @@ end
 function Base.getindex(A::SparseMatrixCSC, i::Integer, ::Colon)
     @boundscheck checkbounds(A, i, 1)
     out = fill!(Vector{eltype(A)}(undef, A.n), zero(eltype(A)))
-    for j in 1:A.n
+    for j in 1:(A.n)
         out[j] = _getindex(A, Int(i), j)
     end
     return out
@@ -627,14 +693,14 @@ function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none)::Matrix{T} where {T}
             Md = fill!(Matrix{T}(undef, A.m, A.n), zero(T))
             if A.triangular === :lower
                 k = 0
-                @inbounds for j in 1:A.n
+                @inbounds for j in 1:(A.n)
                     cnt = A.m - j + 1
                     copyto!(Md, (j - 1) * A.m + j, A.nzval, k + 1, cnt)
                     k += cnt
                 end
             else # :upper
                 k = 0
-                @inbounds for j in 1:A.n
+                @inbounds for j in 1:(A.n)
                     cnt = min(j, A.m)
                     copyto!(Md, (j - 1) * A.m + 1, A.nzval, k + 1, cnt)
                     k += cnt
@@ -650,7 +716,7 @@ function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none)::Matrix{T} where {T}
     end
     M = fill!(Matrix{T}(undef, A.m, A.n), zero(T))
     enabled = _resolve_parallel(parallel)
-    _parfor(1:A.n, enabled; min_elems=1) do j
+    _parfor(1:(A.n), enabled; min_elems=1) do j
         @inbounds for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             M[A.rowval[p], j] = A.nzval[p]
         end
@@ -670,7 +736,7 @@ function _tril(A::SparseMatrixCSC{T}, k::Int) where {T}
     I = Int[]
     J = Int[]
     V = T[]
-    @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
         i = A.rowval[p]
         i >= j - k || continue
         push!(I, i)
@@ -688,7 +754,7 @@ function _triu(A::SparseMatrixCSC{T}, k::Int) where {T}
     I = Int[]
     J = Int[]
     V = T[]
-    @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
         i = A.rowval[p]
         i <= j - k || continue
         push!(I, i)
@@ -813,7 +879,7 @@ function _mul_csc!(
             return mul!(y, reshape(A.nzval, A.m, A.n), x, α, one(eltype(y)))
         return mul!(y, Matrix(A), x, α, one(eltype(y))) # COV_EXCL_LINE
     end
-    @inbounds for j in 1:A.n
+    @inbounds for j in 1:(A.n)
         xj = x[j]
         iszero(xj) && continue
         αxj = α * xj
@@ -853,12 +919,12 @@ function _sp_addsub(A::SparseMatrixCSC, B::SparseMatrixCSC, sgn)
     J = Int[]
     V = T[]
     sizehint!.((I, J, V), nnz(A) + nnz(B))
-    @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
         push!(I, A.rowval[p])
         push!(J, j)
         push!(V, A.nzval[p])
     end
-    @inbounds for j in 1:B.n, p in B.colptr[j]:(B.colptr[j + 1] - 1)
+    @inbounds for j in 1:(B.n), p in B.colptr[j]:(B.colptr[j + 1] - 1)
         push!(I, B.rowval[p])
         push!(J, j)
         push!(V, sgn(B.nzval[p]))
@@ -912,7 +978,7 @@ end
 
 # Column-wise merge of two sorted sparse columns, treating missing entries as 0.
 function _sparse_values_equal(A::SparseMatrixCSC, B::SparseMatrixCSC)
-    @inbounds for j in 1:A.n
+    @inbounds for j in 1:(A.n)
         pa = A.colptr[j]
         pb = B.colptr[j]
         ea = A.colptr[j + 1]
@@ -941,7 +1007,7 @@ end
 function istril(A::SparseMatrixCSC, k::Integer=0)
     kk = Int(k)
     A.dense && return _dense_istril(Matrix(A), kk)
-    @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
         A.rowval[p] >= j - kk || return false
     end
     return true
@@ -950,7 +1016,7 @@ end
 function istriu(A::SparseMatrixCSC, k::Integer=0)
     kk = Int(k)
     A.dense && return _dense_istriu(Matrix(A), kk)
-    @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
         A.rowval[p] <= j + kk || return false
     end
     return true

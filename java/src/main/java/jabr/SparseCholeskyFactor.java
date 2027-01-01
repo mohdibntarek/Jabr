@@ -4,7 +4,10 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import static java.lang.foreign.ValueLayout.*;
 
-/** Sparse Cholesky factorization of a symmetric positive definite CSC matrix. */
+/**
+ * Sparse Cholesky factorization of a symmetric positive definite CSC matrix. Only the lower
+ * triangle (diagonal included) is read; strictly-upper entries are ignored.
+ */
 public final class SparseCholeskyFactor extends SparseFactor {
     private record Created(MemorySegment handle, int info) {}
 

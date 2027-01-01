@@ -534,8 +534,17 @@ function supernodal_qr(
             end
 
             # --- assemble dense frontal ---
-            F = unsafe_wrap(Array, pointer(frontbuf) + front_off[s] * sizeof(T), (nr, nc))
-            if enabled && Threads.nthreads() > 1 && nr * nc >= (1 << 20)
+            # Boxed (non-isbits) scalars such as `BigFloat` must not be aliased
+            # through `unsafe_wrap`: element pointers are not `sizeof(T)` apart
+            # and stores would bypass the GC write barrier of `frontbuf`.
+            F = if isbitstype(T)
+                unsafe_wrap(Array, pointer(frontbuf) + front_off[s] * sizeof(T), (nr, nc))
+            else
+                Matrix{T}(undef, nr, nc)
+            end
+            if !isbitstype(T)
+                fill!(F, zero(T))
+            elseif enabled && Threads.nthreads() > 1 && nr * nc >= (1 << 20)
                 _qr_zero_front_par!(frontbuf, front_off[s], nr * nc)
             elseif T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
                 ccall(

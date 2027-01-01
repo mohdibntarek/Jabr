@@ -1,4 +1,4 @@
-# Dense factorizations (Mojo)
+# Factorizations (Mojo)
 
 `Workspace` methods return factor structs with Julia-style accessors, solves,
 reconstruction and determinants. Pivots and permutations are **0-based**.
@@ -68,6 +68,58 @@ methods raise Mojo `Error` on invalid dimensions or failed solves; check
 
 The eigen/SVD routines raise an `Error` when the iteration fails to converge;
 test for that case with `is_no_convergence(e)` (exported from `jabr`).
-Next: [NumPy-style API](numpy.md).
 
-Next: [Numpy](numpy.md).
+## Sparse factorizations
+
+`sparse_cholesky(a, check=True)`, `sparse_ldlt(a)`, `sparse_lu(a)` and
+`sparse_qr(a)` (also `ws.sparse_cholesky`, `ws.sparse_ldlt`, `ws.sparse_lu`,
+`ws.sparse_qr`) factor a double-precision `SparseCSC` once into an opaque
+native handle (`SparseFactor`) and then solve any number of right-hand sides.
+
+**Input.** `SparseCSC(rows, cols, colptr^, rowval^, data^)` holds 0-based CSC
+arrays (`List[UInt]`, `List[UInt]`, `List[Float64]`; `nnz` is
+`len(data)`): `colptr` has `cols + 1` entries starting at 0 and ending at
+`nnz`, and every row index is in `[0, rows)`. Row indices may be unsorted
+within a column: the factor functions sort a private copy (values permuted
+along) and never modify `a`. A duplicate row index within a column raises;
+entries are never summed. `sparse_from_dense(m)` builds a `SparseCSC` from the
+nonzeros of a dense `Matrix`.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `sparse_cholesky(a, check=True)` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage raises |
+| `sparse_ldlt(a)` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot raises (singular) even for a nonsingular indefinite matrix |
+| `sparse_lu(a)` | `A = P L U` | square, partial pivoting |
+| `sparse_qr(a)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+`f.solve_vec(b)` and `f.solve_mat(B)` (column by column) support repeated
+solves; `f.success()` and `f.info()` describe the factor. The handle is freed
+when the factor is destroyed or earlier with `f.free()`; solving a freed factor
+raises. Failures raise an `Error` with the native status message. With
+`check=False`, Cholesky replaces non-positive pivots instead of failing:
+`f.info()` is the 1-based column of the first such pivot and `f.success()` is
+`False`; such a factor does not represent `A` and its solves are meaningless.
+
+```mojo
+from jabr import SparseCSC, array, sparse_cholesky, sparse_from_dense, sparse_qr
+
+# Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+var colptr = List[UInt]()
+for p in [0, 2, 4, 5]:
+    colptr.append(UInt(p))
+var rowval = List[UInt]()
+for r in [0, 1, 1, 2, 2]:
+    rowval.append(UInt(r))
+var a = SparseCSC(3, 3, colptr^, rowval^, List[Float64]([4.0, 1.0, 4.0, 1.0, 4.0]))
+var chol = sparse_cholesky(a)
+print(chol.solve_vec(List[Float64]([1.0, 2.0, 3.0])))  # [0.1786, 0.2857, 0.6786]
+
+var t = sparse_from_dense(array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]))
+var qr = sparse_qr(t)
+print(qr.solve_vec(List[Float64]([1.0, 2.0, 2.0, 4.0])))  # least squares: [0.9, 0.9]
+
+var u = sparse_cholesky(sparse_from_dense(array([[1.0, 0.0], [0.0, -1.0]])), check=False)
+print(u.info(), u.success())  # 2 False
+```
+
+Next: [NumPy-style API](numpy.md).

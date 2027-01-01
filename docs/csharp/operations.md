@@ -46,4 +46,4 @@ Options are default-valued parameters: `alpha`, `beta`, `Op.N`/`T`/`J`/`C`,
 triangle/side/unit flags and `threads`. Invalid dimensions/options throw
 `JabrException`; check `Status` and `Info` for the ABI status.
 
-Next: [Dense factorizations](factorizations.md).
+Next: [Factorizations](factorizations.md).

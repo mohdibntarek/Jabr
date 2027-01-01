@@ -580,7 +580,13 @@ function _supernodal_lu_faer(
             end
 
             # 2. Assemble L panel f (nr × w) from A.
-            f = unsafe_wrap(Array, pointer(fbuf), (nr, w))
+            # Non-isbits scalars (e.g. `BigFloat`) cannot be aliased through
+            # `unsafe_wrap` (stores would bypass the GC write barrier).
+            f = if isbitstype(T)
+                unsafe_wrap(Array, pointer(fbuf), (nr, w))
+            else
+                Matrix{T}(undef, nr, w)
+            end
             for jc in 1:w
                 @simd for i in 1:nr
                     f[i, jc] = zero(T)

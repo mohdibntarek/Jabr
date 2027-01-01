@@ -229,16 +229,27 @@ fn hermitianFromLower(comptime T: type, comptime base: IndexBase, allocator: std
     const cp = try allocator.alloc(usize, n + 1);
     errdefer allocator.free(cp);
     @memset(cp, 0);
+    var has_upper = false;
+    var has_lower = false;
     for (0..n) |c| {
         var p = colStart(base, mat.colptr, c);
         const pe = colEnd(base, mat.colptr, c);
         while (p < pe) : (p += 1) {
             const r = decodeIndex(base, mat.rowval[p]);
-            if (r < c) continue;
+            if (r < c) {
+                has_upper = true;
+                continue;
+            }
             cp[c + 1] += 1;
-            if (r > c) cp[r + 1] += 1;
+            if (r > c) {
+                has_lower = true;
+                cp[r + 1] += 1;
+            }
         }
     }
+    // Only the lower triangle is read; an upper-only input would silently
+    // factor its diagonal.
+    if (has_upper and !has_lower) return error.InvalidArgument;
     for (1..n + 1) |i| cp[i] += cp[i - 1];
     const nnz = cp[n];
     const rv = try allocator.alloc(usize, nnz);
@@ -286,6 +297,9 @@ pub fn CholeskyFactor(comptime T: type, comptime base: IndexBase) type {
         Li: []usize,
         Lx: []T,
         p: []usize,
+        /// `check = false` only: 1-based column of the first non-positive
+        /// pivot (replaced by `sqrt(abs(d))`); 0 when every pivot was positive.
+        info: usize = 0,
 
         pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
             allocator.free(self.Lp);
@@ -356,6 +370,7 @@ pub fn choleskyFactor(
     defer allocator.free(x);
     @memset(x, ops.zero());
 
+    var info: usize = 0;
     var k: usize = 0;
     while (k < n) : (k += 1) {
         var p = colStart(base, mat.colptr, k);
@@ -385,6 +400,7 @@ pub fn choleskyFactor(
         } else if (check) {
             return error.NotPositiveDefinite;
         } else {
+            if (info == 0) info = k + 1;
             d = Rops.sqrtVal(Rops.absVal(r_val));
         }
         const df = ops.fromReal(d);
@@ -405,7 +421,7 @@ pub fn choleskyFactor(
     const Li_out = try encodeIndexArray(allocator, sym.Li, base);
     errdefer allocator.free(Li_out);
     const p_out = try allocIdentityPerm(allocator, n, base);
-    return .{ .n = n, .Lp = Lp_out, .Li = Li_out, .Lx = Lx, .p = p_out };
+    return .{ .n = n, .Lp = Lp_out, .Li = Li_out, .Lx = Lx, .p = p_out, .info = info };
 }
 
 fn encodePointerArray(allocator: std.mem.Allocator, src: []const usize, comptime base: IndexBase) ![]usize {

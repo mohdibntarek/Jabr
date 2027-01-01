@@ -547,6 +547,11 @@ for (const target of ["frontend", "backend"]) {
     );
     assert.deepEqual(Array.from(unsorted.rowval), rowval);
     assert.deepEqual(unsorted.toArray(), spdA.toArray());
+    // Duplicate row indices within a column are rejected, never summed.
+    assert.throws(
+      () => new SparseMatrixCSC(2, 2, [0, 2, 3], [1, 1, 0], [1, 2, 3]),
+      InvalidArgument,
+    );
     const oneBased = new SparseMatrixCSC(3, 3, [1, 3, 6, 8], [1, 2, 1, 2, 3, 2, 3], values, {
       oneBased: true,
     });
@@ -600,8 +605,17 @@ for (const target of ["frontend", "backend"]) {
     const bad = jabr.sparse(2, 2, [0, 1, 2], [0, 1], [-1, 1]);
     assert.throws(() => jabr.sparseCholesky(bad), PosDefError);
     const badF = jabr.sparseCholesky(bad, { check: false });
-    assert.equal(typeof badF.info, "number");
+    assert.equal(badF.info, 1);
+    assert.equal(badF.issuccess, false);
     badF.free();
+
+    // Lower-triangle-only input equals the full matrix; upper-only is rejected.
+    const lowerS = jabr.sparse(2, 2, [0, 2, 3], [0, 1, 1], [4, 1, 3]);
+    const FLo = jabr.sparseCholesky(lowerS);
+    closeArray(FLo.solve([5, 4]).toArray(), [1, 1]);
+    FLo.free();
+    const upperS = jabr.sparse(2, 2, [0, 1, 3], [0, 0, 1], [4, 1, 3]);
+    assert.throws(() => jabr.sparseCholesky(upperS), InvalidArgument);
 
     // Nonsymmetric LU.
     const luDense = jabr.rowMajor([

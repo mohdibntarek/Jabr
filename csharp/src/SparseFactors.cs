@@ -124,7 +124,8 @@ public abstract class SparseFactor : IDisposable
     }
 }
 
-/// <summary>Sparse Cholesky factorization A = L*L^T.</summary>
+/// <summary>Sparse Cholesky factorization A = L*L^T. Only the lower triangle (diagonal
+/// included) of A is read; strictly-upper entries are ignored.</summary>
 public sealed class SparseCholeskyFactor : SparseFactor
 {
     public SparseCholeskyFactor(SparseMatrix a, bool check = true)
@@ -164,7 +165,8 @@ public sealed class SparseCholeskyFactor : SparseFactor
     }
 }
 
-/// <summary>Sparse LDL^T factorization of a symmetric matrix.</summary>
+/// <summary>Sparse LDL^T factorization of a symmetric matrix. Only the lower triangle
+/// (diagonal included) of A is read; strictly-upper entries are ignored.</summary>
 public sealed class SparseLDLTFactor : SparseFactor
 {
     public SparseLDLTFactor(SparseMatrix a)

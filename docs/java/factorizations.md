@@ -1,4 +1,4 @@
-# Dense factorizations (Java)
+# Factorizations (Java)
 
 ## Entry points
 
@@ -75,5 +75,61 @@ for the first bad pivot. Eigen input must be square (status 2), and a
 non-converging eigen or SVD iteration throws with `isNoConvergence()`
 (status 7). Asking for vectors from a values-only result throws
 `JabrException`.
+
+## Sparse factorizations
+
+`SparseCholeskyFactor`, `SparseLDLTFactor`, `SparseLUFactor` and
+`SparseQRFactor` (also `ws.sparseCholesky(a[, check])`, `ws.sparseLdlt(a)`,
+`ws.sparseLu(a)`, `ws.sparseQr(a)`) factor a double-precision `SparseMatrix`
+once into an opaque native handle and then solve any number of right-hand
+sides.
+
+**Input.** `new SparseMatrix(rows, cols, colptr, rowval, values)` copies and
+validates 0-based CSC arrays: `colptr` has `cols + 1` entries starting at 0 and
+ending at `values.length`, and every row index is in `[0, rows)`. Row indices
+may be unsorted within a column; the copies are sorted (values permuted along),
+so the caller's arrays are never modified. A duplicate row index within a
+column throws `IllegalArgumentException`: entries are never summed.
+`SparseMatrix.fromDense(a)` keeps the nonzeros of a `Matrix` or `double[][]`.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `new SparseCholeskyFactor(a[, check])` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws `JabrException` (status 4) |
+| `new SparseLDLTFactor(a)` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws with `isSingular()` even for a nonsingular indefinite matrix |
+| `new SparseLUFactor(a)` | `A = P L U` | square, partial pivoting |
+| `new SparseQRFactor(a)` | Householder QR | `rows() >= cols()`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Factors are `AutoCloseable`: `close()` (alias `destroy()`) frees the handle, a
+`Cleaner` frees it otherwise, and solving a closed factor throws.
+`solve(double[])`, `solve(Matrix)` and `solve(double[][])` (column by column)
+support repeated solves; `success()`, `info()`, `rows()` and `cols()` describe
+the factor. Failures throw `JabrException` (`isNotPositiveDefinite()`,
+`isSingular()`, status 2 for dimension errors, 4 for invalid input). With
+`check = false`, Cholesky replaces non-positive pivots instead of failing:
+`info()` is the 1-based column of the first such pivot and `success()` is
+`false`; such a factor does not represent `A` and its solves are meaningless.
+
+```java
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+SparseMatrix a = new SparseMatrix(3, 3, new int[] {0, 2, 4, 5},
+    new int[] {0, 1, 1, 2, 2}, new double[] {4, 1, 4, 1, 4});
+try (SparseCholeskyFactor chol = new SparseCholeskyFactor(a)) {
+    double[] x = chol.solve(new double[] {1, 2, 3}); // [0.1786, 0.2857, 0.6786]
+    System.out.println(java.util.Arrays.toString(x));
+}
+
+SparseMatrix t = new SparseMatrix(4, 2, new int[] {0, 4, 7},
+    new int[] {0, 1, 2, 3, 1, 2, 3}, new double[] {1, 1, 1, 1, 1, 2, 3});
+try (SparseQRFactor qr = new SparseQRFactor(t)) {
+    double[] ls = qr.solve(new double[] {1, 2, 2, 4}); // least squares: [0.9, 0.9]
+    System.out.println(java.util.Arrays.toString(ls));
+}
+
+SparseMatrix d = new SparseMatrix(2, 2, new int[] {0, 1, 2}, new int[] {0, 1},
+    new double[] {1, -1});
+try (SparseCholeskyFactor u = new SparseCholeskyFactor(d, false)) {
+    System.out.println(u.info() + " " + u.success()); // 2 false
+}
+```
 
 Next: [NumPy-style API](numpy.md).

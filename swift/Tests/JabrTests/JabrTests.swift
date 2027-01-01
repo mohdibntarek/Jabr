@@ -360,6 +360,34 @@ final class JabrTests: XCTestCase {
             XCTAssertEqual((error as? JabrError)?.status, 2)
         }
 
+        // Unsorted rows are stored sorted (values permuted along) and solve.
+        // (A duplicate row index is a precondition failure, so it is not
+        // exercised here.)
+        let unsorted = SparseMatrix(rows: 2, cols: 2,
+                                    colptr: [0, 2, 4],
+                                    rowval: [1, 0, 1, 0],
+                                    values: [1.0, 4.0, 3.0, 1.0])
+        XCTAssertEqual(unsorted.rowval, [0, 1, 0, 1])
+        XCTAssertEqual(unsorted.values, [4.0, 1.0, 1.0, 3.0])
+        let ux = try SparseLUFactor(unsorted).solve([5.0, 4.0])
+        XCTAssertEqual(4.0 * ux[0] + ux[1], 5.0, accuracy: 1e-12)
+        XCTAssertEqual(ux[0] + 3.0 * ux[1], 4.0, accuracy: 1e-12)
+        // Lower-only input equals the full matrix; upper-only is rejected.
+        let lower = SparseMatrix(rows: 2, cols: 2, colptr: [0, 2, 3],
+                                 rowval: [0, 1, 1], values: [4.0, 1.0, 3.0])
+        let lx = try SparseCholeskyFactor(lower).solve([5.0, 4.0])
+        XCTAssertEqual(4.0 * lx[0] + lx[1], 5.0, accuracy: 1e-12)
+        XCTAssertEqual(lx[0] + 3.0 * lx[1], 4.0, accuracy: 1e-12)
+        let upper = SparseMatrix(rows: 2, cols: 2, colptr: [0, 1, 3],
+                                 rowval: [0, 0, 1], values: [4.0, 1.0, 3.0])
+        XCTAssertThrowsError(try SparseCholeskyFactor(upper)) { error in
+            XCTAssertEqual((error as? JabrError)?.status, 4)
+        }
+        // Unchecked Cholesky of an indefinite matrix reports the bad column.
+        let unchecked = try SparseCholeskyFactor(indefinite, check: false)
+        XCTAssertFalse(unchecked.success)
+        XCTAssertEqual(unchecked.info, 2)
+
         chol.destroy()
         XCTAssertThrowsError(try chol.solve(rhs))
         ldlt.destroy()

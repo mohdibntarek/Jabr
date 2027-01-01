@@ -35,7 +35,7 @@ result uses the layout of the first operand and the promoted dtype. Dense
 products call the Zig GEMM kernel; symmetric/Hermitian operands use SYMM/HEMM;
 triangular operands use TRMM; triangular solves use TRSM. Dense square `\`
 factorizes with LU (and returns a vector when the right-hand side is a
-vector); complex and real factorizations live in [Dense factorizations](factorizations.md).
+vector); complex and real factorizations live in [Factorizations](factorizations.md).
 Operations accept nested arrays/typed arrays for vectors where noted;
 matrices should be created with `rowMajor`/`colMajor`/`zeros`/`eye` (or
 exports) and attached to the `Jabr` instance for method calls.

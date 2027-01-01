@@ -5,7 +5,7 @@ functional API over the Zig `libjabr` kernels. Plain R matrices and vectors
 are inputs and results; see [Matrices and vectors](matrices.md) for storage,
 types and coercion rules. Explicit BLAS levels 1–3 are covered in
 [BLAS calls](blas.md), factor objects in
-[Dense factorizations](factorizations.md), and the NumPy-style compatibility
+[Factorizations](factorizations.md), and the NumPy-style compatibility
 namespace in [NumPy-style API](numpy.md).
 
 ## Functional API
@@ -49,7 +49,7 @@ stopifnot(abs(jabr_det(M) - 11) < 1e-12)
 `jabr_ldiv` accepts the factor objects returned by `jabr_cholesky`,
 `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`, `jabr_lq` and
 `jabr_factorize`; `jabr_det`, `jabr_logabsdet` and `jabr_logdet` also accept
-factors. See [Dense factorizations](factorizations.md) for constructors,
+factors. See [Factorizations](factorizations.md) for constructors,
 fields, solves, reconstruction and error handling.
 
 ## Threads, workspaces and library information
@@ -98,7 +98,7 @@ R errors are raised with `stop()` for dimension mismatches, invalid options,
 missing/unsupported types, real-only operations on complex data, and checked
 factorization failures. With `check = FALSE`, partial factors are returned
 with `issuccess = FALSE` and the 1-based failing pivot in `info`. See
-[Dense factorizations](factorizations.md#errors-and-partial-factors) for
+[Factorizations](factorizations.md#errors-and-partial-factors) for
 examples and [BLAS calls](blas.md) for the explicit BLAS surface.
 
 ## Building the Zig library

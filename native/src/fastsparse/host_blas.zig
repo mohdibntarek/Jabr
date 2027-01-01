@@ -1,5 +1,10 @@
 //! Host-BLAS thread-count policy for the native dense/front kernels.
 //!
+//! In libjabr this policy is inert: no host BLAS/LAPACK is ever resolved
+//! (`loadFn`/`resolveControl` return null and `gateOn` is false), so every
+//! guard is a no-op and the sparse factorizations run entirely on the native
+//! blas3 kernels. The description below documents the retained design.
+//!
 //! Julia's OpenBLAS backend is configured from the process environment
 //! (`OPENBLAS_NUM_THREADS`), and the C ABI has no per-call thread count.  When
 //! a caller requests 4/8 native threads the ambient host BLAS is therefore
