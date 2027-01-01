@@ -4569,8 +4569,10 @@ async function pinnedZig(nativeDir: string): Promise<string | undefined> {
     }
     const chunks: string[] = [];
     // Decoded by the stream, so a character split across chunks stays whole.
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (c: string) => chunks.push(c));
+    // A spawn that fails early (e.g. EMFILE) may leave no stdout stream; the
+    // 'error' event then reports it.
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (c: string) => chunks.push(c));
     child.on("error", (err: any) =>
       reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`)),
     );
@@ -4735,8 +4737,8 @@ async function runZigBuild(
           return;
         }
         let tail = "";
-        child.stderr.setEncoding("utf8");
-        child.stderr.on("data", (c: string) => {
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", (c: string) => {
           tail = (tail + c).slice(-8000);
         });
         // Settled by the first of the two: Node emits 'close' after a spawn

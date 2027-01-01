@@ -224,9 +224,11 @@ end
 # (reset by `_init!`, so a path found while precompiling is not reused).
 const _PINNED_ZIG = Ref{Union{Nothing,Tuple{String,String}}}(nothing)
 
-# The settings that decide what fetch-zig.sh / fetch-zig.ps1 provides.
+# The settings that decide what fetch-zig.sh / fetch-zig.ps1 provides (where
+# its cache is included, so that pointing it elsewhere fetches again).
 function _zig_download_settings()
-    return join((get(ENV, k, "") for k in ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR")), " ")
+    keys = ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR", "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA")
+    return join(("$k=$(repr(get(ENV, k, "")))" for k in keys), " ")
 end
 
 # Whether `ENV["JABR_ZIG_DOWNLOAD"]` allows downloading the pinned Zig. Read
@@ -243,22 +245,42 @@ function _zig_download_enabled()
     )
 end
 
-# `zig` on PATH, as an absolute path. Running a bare `zig` (or `Sys.which`)
-# would also look in the current directory on Windows, which may hold a
-# planted zig.exe; relative PATH entries (an empty one means the current
-# directory) are skipped for the same reason.
-function _zig_on_path()
-    name = Sys.iswindows() ? "zig.exe" : "zig"
+# A bare command (`zig`) on PATH, as an absolute path, or `nothing`. Running a
+# bare name (or `Sys.which`) would also look in the current directory on
+# Windows, which may hold a planted zig.exe; relative PATH entries (an empty
+# one means the current directory) are skipped for the same reason.
+function _on_path(command::AbstractString)
+    # As CreateProcess does, a name without an extension means name.exe.
+    name = Sys.iswindows() && !occursin('.', command) ? command * ".exe" : command
     for dir in split(get(ENV, "PATH", ""), Sys.iswindows() ? ';' : ':')
-        d = Sys.iswindows() ? strip(strip(dir), '"') : dir
+        d = Sys.iswindows() ? replace(strip(dir), '"' => "") : dir
         (isempty(d) || !isabspath(d)) && continue
         p = joinpath(d, name)
         isfile(p) && (Sys.iswindows() || Sys.isexecutable(p)) && return String(p)
     end
-    return error(
+    return nothing
+end
+
+function _zig_on_path()
+    zig = _on_path("zig")
+    zig === nothing && error(
         "Jabr.Zig: ENV[\"JABR_ZIG_DOWNLOAD\"] turns off downloading the pinned Zig, and no " *
         "`zig` is on PATH; install Zig 0.17+ or set ENV[\"JABR_ZIG\"]",
     )
+    return zig
+end
+
+# `ENV["JABR_ZIG"]` as an absolute path: builds run inside native/, where a
+# relative path would name another file, and a bare name is looked up like
+# the default `zig`.
+function _requested_zig(requested::AbstractString)
+    occursin(Sys.iswindows() ? r"[\\/]" : r"/", requested) &&
+        return abspath(String(requested))
+    zig = _on_path(requested)
+    zig === nothing && error(
+        "Jabr.Zig: the requested Zig `$requested` (ENV[\"JABR_ZIG\"]) was not found on PATH",
+    )
+    return zig
 end
 
 # fetch-zig.sh / fetch-zig.ps1 could not provide the pinned Zig.
@@ -275,7 +297,7 @@ Base.showerror(io::IO, e::_ZigFetchError) = print(io, e.msg)
 # uses `zig` on PATH instead. The script's messages go to stderr.
 function _zig_executable()
     requested = strip(get(ENV, "JABR_ZIG", ""))
-    isempty(requested) || return String(requested)
+    isempty(requested) || return _requested_zig(requested)
     _zig_download_enabled() || return _zig_on_path()
     settings = _zig_download_settings()
     cached = _PINNED_ZIG[]
@@ -316,15 +338,33 @@ function _zig_executable()
     # No stdin: Windows PowerShell can wait forever on one that stays open.
     # Downloads are on (checked above), so any nonzero status, 3 included,
     # is a failure.
-    proc = run(pipeline(ignorestatus(cmd); stdin=devnull, stdout=out, stderr=stderr))
+    errpipe = Pipe()
+    proc = run(
+        pipeline(ignorestatus(cmd); stdin=devnull, stdout=out, stderr=errpipe); wait=false
+    )
+    close(errpipe.in)
+    # The script's messages are shown as they come (a download takes a while)
+    # and kept for the error, which a recorded failure repeats on later loads.
+    msgs = IOBuffer()
+    for line in eachline(errpipe; keep=true)
+        print(stderr, line)
+        write(msgs, line)
+    end
+    wait(proc)
+    detail = strip(String(take!(msgs)))
+    # Killed (interrupted, out of memory): an error, but not recorded as a
+    # failed fetch, so the next load tries again.
+    proc.termsignal != 0 &&
+        error("Jabr.Zig: fetching the pinned Zig was killed by signal $(proc.termsignal)")
     lines = split(strip(String(take!(out))), r"\r?\n"; keepempty=false)
     path = isempty(lines) ? "" : String(strip(last(lines)))
-    if proc.exitcode != 0 || isempty(path)
+    if !success(proc) || isempty(path)
         throw(
             _ZigFetchError(
-                "Jabr.Zig: getting the pinned Zig failed (see the fetch-zig messages above); " *
-                "set ENV[\"JABR_ZIG\"] to an installed Zig 0.17+, or " *
-                "ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" to use `zig` on PATH",
+                "Jabr.Zig: getting the pinned Zig failed" *
+                (isempty(detail) ? "" : ":\n" * detail) *
+                "\nSet ENV[\"JABR_ZIG\"] to an installed Zig 0.17+, or " *
+                "ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" to use `zig` on PATH.",
             ),
         )
     end

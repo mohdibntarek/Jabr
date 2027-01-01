@@ -316,7 +316,9 @@ def build_library(types=None, zig=None, force=True, verbose=True):
         Scalar type tags (``"all"`` or e.g. ``"f32,f64,c32,c64"``).  Defaults
         to ``JABR_TYPES`` or ``all``.
     zig:
-        Zig executable path/name.  Defaults to ``JABR_ZIG`` or ``zig``.
+        Zig executable path/name.  Defaults to ``JABR_ZIG``, else the pinned
+        Zig release (downloaded once; ``zig`` on PATH with
+        ``JABR_ZIG_DOWNLOAD=0``).
     force:
         Rebuild even when the marker/sources look fresh, with exactly
         ``types`` (dropping any other recorded types).
@@ -421,7 +423,10 @@ def main(argv=None):
         help="comma-separated scalar tags or 'all' (default: JABR_TYPES or all)",
     )
     parser.add_argument(
-        "--zig", default=None, help="Zig executable (default: JABR_ZIG or zig)"
+        "--zig",
+        default=None,
+        help="Zig executable (default: JABR_ZIG, else the pinned Zig release, "
+        "downloaded once; zig on PATH with JABR_ZIG_DOWNLOAD=0)",
     )
     parser.add_argument(
         "--force",

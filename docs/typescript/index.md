@@ -89,9 +89,9 @@ const native = await loadJabr({
 
 `target: "auto"` (the default) uses the WASI module in browsers/workers and
 tries the native library in server runtimes, falling back to WASI only when
-no library exists and none can be built because there is no Zig (with
-`JABR_ZIG_DOWNLOAD=0` and no `zig` on `PATH`) or Koffi is not installed (a
-`NativeUnavailable` error). A native library that is found but reports a
+no library exists and none can be built (no Jabr `native/` tree is found, or
+there is no Zig: `JABR_ZIG_DOWNLOAD=0` and no `zig` on `PATH`) or Koffi is not
+installed (a `NativeUnavailable` error). A native library that is found but reports a
 different C ABI version raises a `JabrError` instead of falling back, as does
 any other error, such as an invalid `JABR_*` setting, a library that fails to
 load, a failed build, or a failed download of the pinned Zig (for example

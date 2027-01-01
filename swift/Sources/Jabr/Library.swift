@@ -255,13 +255,22 @@ internal enum Loader {
         let separator: Character = ":"
         let names = [zig]
         #endif
+        #if os(Windows)
+        // Windows variable names are case-insensitive (it is usually "Path").
+        let path = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
+        #else
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        // Like the shell: an empty entry is the current directory, and Windows
-        // entries may be quoted ("C:\\Program Files\\zig").
+        #endif
+        // Like the shell on POSIX: an empty entry is the current directory.
+        // On Windows only absolute entries are searched (never the current
+        // directory, which may hold a planted zig.exe), and entries may be
+        // quoted ("C:\\Program Files\\zig").
         for entry in path.split(separator: separator, omittingEmptySubsequences: false) {
             var dir = String(entry)
             #if os(Windows)
-            dir = dir.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            dir = dir.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            let rest = dir.dropFirst()
+            guard dir.hasPrefix("\\\\") || rest.hasPrefix(":\\") || rest.hasPrefix(":/") else { continue }
             #endif
             if dir.isEmpty { dir = "." }
             for name in names {
@@ -298,7 +307,8 @@ internal enum Loader {
         let script = tools.appendingPathComponent("fetch-zig.ps1")
         // By its full path: a bare name could resolve to a planted
         // powershell.exe in the current directory.
-        guard let root = ProcessInfo.processInfo.environment["SystemRoot"], !root.isEmpty else {
+        // Windows variable names are case-insensitive.
+        guard let root = ProcessInfo.processInfo.environment.first(where: { $0.key.uppercased() == "SYSTEMROOT" })?.value, !root.isEmpty else {
             throw JabrError(message: "SystemRoot is not set, so PowerShell (which runs \(script.path)) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")
         }
         process.executableURL = URL(fileURLWithPath: root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")

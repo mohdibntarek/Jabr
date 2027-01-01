@@ -27,6 +27,7 @@
 #else
 #include <dlfcn.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace jabr {
@@ -307,8 +308,17 @@ inline std::filesystem::path find_native_dir() {
         // A blank value counts as unset, as in the other loaders.
         if (!trim(env).empty()) {
             std::filesystem::path p(trim(env));
-            if (is_native_dir(p))
-                return p;
+            if (is_native_dir(p)) {
+                // Absolute: the build runs `cd` in a shell, where a relative
+                // directory would be looked up on CDPATH.
+                std::error_code aec;
+                auto abs = std::filesystem::absolute(p, aec);
+                if (aec)
+                    throw Error("load", Status::InvalidArgument, 0,
+                                "cannot resolve JABR_NATIVE_DIR=" + p.string() +
+                                    " to an absolute path: " + aec.message());
+                return abs;
+            }
             // An explicit override is never silently replaced by another tree.
             throw Error("load", Status::InvalidArgument, 0,
                         "JABR_NATIVE_DIR=" + p.string() +
@@ -575,19 +585,23 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     std::wstring wide(static_cast<std::size_t>(wide_len), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()),
                         wide.data(), wide_len);
-    BOOL lossy = FALSE;
-    const int ansi_len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len,
-                                             nullptr, 0, nullptr, &lossy);
-    if (ansi_len <= 0 || lossy)
-        throw Error("load", Status::InvalidArgument, 0,
-                    "the pinned Zig's path " + path +
-                        " cannot be written in this system's code page, which the C++ binding "
-                        "runs Zig through; set JABR_CACHE_DIR to a directory with a plainer "
-                        "name, or JABR_ZIG to an installed Zig 0.17+");
-    std::string ansi(static_cast<std::size_t>(ansi_len), '\0');
-    WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, ansi.data(), ansi_len,
-                        nullptr, nullptr);
-    const std::string zig = ansi;
+    // With the system-wide UTF-8 setting the code page is UTF-8 already (and
+    // WideCharToMultiByte rejects the flags below for it).
+    std::string zig = path;
+    if (GetACP() != CP_UTF8) {
+        BOOL lossy = FALSE;
+        const int ansi_len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(),
+                                                 wide_len, nullptr, 0, nullptr, &lossy);
+        if (ansi_len <= 0 || lossy)
+            throw Error("load", Status::InvalidArgument, 0,
+                        "the pinned Zig's path " + path +
+                            " cannot be written in this system's code page, which the C++ "
+                            "binding runs Zig through; set JABR_CACHE_DIR to a directory with a "
+                            "plainer name, or JABR_ZIG to an installed Zig 0.17+");
+        zig.assign(static_cast<std::size_t>(ansi_len), '\0');
+        WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, zig.data(),
+                            ansi_len, nullptr, nullptr);
+    }
 #else
     const std::string zig = path;
 #endif
@@ -599,6 +613,42 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     return zig;
 }
 
+// A bare command name (`zig`, or JABR_ZIG without a separator) looked up in
+// the absolute PATH entries only, as an absolute path; "" when not found. The
+// shell would also look in native/ (cmd.exe always, sh for a "." or empty
+// entry), and cmd.exe would try other PATHEXT extensions such as .bat.
+inline std::string command_on_path(std::string name) {
+#ifdef _WIN32
+    const char sep = ';';
+    // As CreateProcess does, a name without an extension means name.exe.
+    if (!std::filesystem::path(name).has_extension())
+        name += ".exe";
+#else
+    const char sep = ':';
+#endif
+    std::stringstream ss(env_string("PATH"));
+    std::string dir;
+    while (std::getline(ss, dir, sep)) {
+#ifdef _WIN32
+        dir = trim(dir);
+        dir.erase(std::remove(dir.begin(), dir.end(), '"'), dir.end());
+#endif
+        if (dir.empty() || !std::filesystem::path(dir).is_absolute())
+            continue;
+        const auto candidate = std::filesystem::path(dir) / name;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(candidate, ec))
+            continue;
+#ifndef _WIN32
+        // As the shell does, a file this user may not execute is skipped.
+        if (access(candidate.c_str(), X_OK) != 0)
+            continue;
+#endif
+        return candidate.string();
+    }
+    return "";
+}
+
 inline std::filesystem::path build_native(const std::filesystem::path& native,
                                           const std::string& spec) {
     std::string zig = trim(env_string("JABR_ZIG"));
@@ -607,11 +657,22 @@ inline std::filesystem::path build_native(const std::filesystem::path& native,
         // By default the pinned Zig release, so the build uses the Zig
         // version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
         zig = pinned_zig(native);
-        if (zig.empty())
-            zig = "zig";
+        if (zig.empty()) {
+            zig = command_on_path("zig");
+            if (zig.empty())
+                throw Error("load", Status::InvalidArgument, 0,
+                            "JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig "
+                            "is on PATH; install Zig 0.17+ or set JABR_ZIG");
+        }
+    } else if (zig.find_first_of("/\\") == std::string::npos) {
+        const std::string found = command_on_path(zig);
+        if (found.empty())
+            throw RequestedZigError("the requested Zig " + zig +
+                                    " (JABR_ZIG) was not found on PATH");
+        zig = found;
     }
     // Zig runs after a cd into native/, so a relative path (one with a
-    // separator; a bare name is looked up on PATH) is made absolute first.
+    // separator) is made absolute first.
     if (requested && zig.find_first_of("/\\") != std::string::npos) {
         std::error_code ec;
         auto abs = std::filesystem::absolute(zig, ec);

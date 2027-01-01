@@ -58,7 +58,7 @@ try {
 
 const { loadJabr } = await import("../dist/index.js");
 try {
-  await loadJabr({ target: "backend" });
+  (await loadJabr({ target: "backend" })).close();
 } catch (err) {
   process.stderr.write(`[jabr] building the native libjabr failed: ${err?.message ?? err}\n`);
   process.stderr.write("[jabr] Set JABR_AUTO_BUILD=0 to install without building it.\n");

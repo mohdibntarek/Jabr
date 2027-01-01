@@ -246,13 +246,15 @@ internal static class Loader
         return path;
     }
 
-    // `zig` on PATH, as an absolute path. Process.Start would also look a
-    // bare name up in the application's and the current directory (and, on
-    // Windows, the system directories), which may hold a planted zig; relative
-    // PATH entries are skipped for the same reason.
-    private static string ZigOnPath()
+    // A bare command (`zig`) on PATH, as an absolute path, or null.
+    // Process.Start would also look a bare name up in the application's and
+    // the current directory (and, on Windows, the system directories), which
+    // may hold a planted zig; relative PATH entries are skipped for the same
+    // reason.
+    private static string? OnPath(string command)
     {
-        var name = OperatingSystem.IsWindows() ? "zig.exe" : "zig";
+        // As CreateProcess does, a name without an extension means name.exe.
+        var name = OperatingSystem.IsWindows() && !command.Contains('.') ? command + ".exe" : command;
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var dir in path.Split(System.IO.Path.PathSeparator))
         {
@@ -269,8 +271,7 @@ internal static class Loader
                 continue;
             return candidate;
         }
-        throw new JabrException(
-            "JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig is on PATH; install Zig 0.17+ or set JABR_ZIG");
+        return null;
     }
 
     private static string BuildNative(string nativeDir, string spec)
@@ -279,9 +280,19 @@ internal static class Loader
         var requested = !string.IsNullOrWhiteSpace(zig);
         // By default the pinned Zig release, so the build uses the Zig version
         // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
-        zig = requested ? zig!.Trim() : PinnedZig(nativeDir) ?? ZigOnPath();
-        // Zig runs inside native/, so a relative path (one with a separator; a
-        // bare name is looked up on PATH) is made absolute here first.
+        zig = requested
+            ? zig!.Trim()
+            : PinnedZig(nativeDir) ?? OnPath("zig") ?? throw new JabrException(
+                "JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig is on PATH; install Zig 0.17+ or set JABR_ZIG");
+        // A bare JABR_ZIG name is looked up like the default zig (not in the
+        // current directory).
+        if (requested && zig.IndexOfAny(new[] { '/', '\\' }) < 0)
+            zig = OnPath(zig) ?? throw new JabrException($"the requested Zig {zig} (JABR_ZIG) was not found on PATH")
+            {
+                RequestedZig = true,
+            };
+        // Zig runs inside native/, so a relative path (one with a separator)
+        // is made absolute here first.
         if (requested && zig.IndexOfAny(new[] { '/', '\\' }) >= 0)
         {
             try

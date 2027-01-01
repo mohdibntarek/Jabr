@@ -280,13 +280,14 @@ final class Loader {
     }
 
     /**
-     * {@code zig} on PATH, as an absolute path. On Windows, starting a bare name would also look in
+     * A bare command ({@code zig}) on PATH, as an absolute path, or null. On Windows, starting a bare name would also look in
      * the JDK's and the current directory, which may hold a planted zig.exe; relative PATH entries
      * (an empty one means the current directory) are skipped for the same reason.
      */
-    private static String zigOnPath() {
+    private static String onPath(String command) {
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
-        String name = windows ? "zig.exe" : "zig";
+        // As CreateProcess does, a name without an extension means name.exe.
+        String name = windows && command.indexOf('.') < 0 ? command + ".exe" : command;
         String path = System.getenv("PATH");
         if (path != null) {
             for (String dir : path.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
@@ -303,8 +304,7 @@ final class Loader {
                 if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString();
             }
         }
-        throw new JabrException("JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig is on PATH; "
-                + "install Zig 0.17+ or set JABR_ZIG");
+        return null;
     }
 
     private static String buildNative(Path nativeDir, String spec) {
@@ -315,10 +315,21 @@ final class Loader {
             // By default the pinned Zig release, so the build uses the Zig version Jabr is
             // tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
             String pinned = pinnedZig(nativeDir);
-            zig = pinned != null ? pinned : zigOnPath();
+            zig = pinned != null ? pinned : onPath("zig");
+            if (zig == null) {
+                throw new JabrException("JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig is on "
+                        + "PATH; install Zig 0.17+ or set JABR_ZIG");
+            }
+        } else if (zig.indexOf('/') < 0 && zig.indexOf('\\') < 0) {
+            // A bare name, looked up like the default zig (not in the current directory).
+            String found = onPath(zig);
+            if (found == null) {
+                throw new RequestedZigException("the requested Zig " + zig + " (JABR_ZIG) was not found on PATH", null);
+            }
+            zig = found;
         }
-        // Zig runs inside native/, so a relative path (one with a separator; a
-        // bare name is looked up on PATH) is made absolute here first.
+        // Zig runs inside native/, so a relative path (one with a separator)
+        // is made absolute here first.
         if (requested && (zig.indexOf('/') >= 0 || zig.indexOf('\\') >= 0)) {
             try {
                 zig = Paths.get(zig).toAbsolutePath().toString();

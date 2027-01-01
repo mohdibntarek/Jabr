@@ -196,4 +196,8 @@ try {
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
+# Also when another process installed it first: the same checks as for a
+# cached copy.
+Assert-Trusted $dest
+Assert-Trusted $zig
 Write-Path $zig

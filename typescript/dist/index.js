@@ -9532,8 +9532,8 @@ async function pinnedZig(nativeDir) {
       return;
     }
     const chunks = [];
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (c) => chunks.push(c));
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (c) => chunks.push(c));
     child.on(
       "error",
       (err) => reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`))
@@ -9655,8 +9655,8 @@ async function runZigBuild(requestedZig, nativeDir, types) {
           return;
         }
         let tail = "";
-        child.stderr.setEncoding("utf8");
-        child.stderr.on("data", (c) => {
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", (c) => {
           tail = (tail + c).slice(-8e3);
         });
         child.on("error", (error) => resolve({ error, status: null, stderr: tail }));

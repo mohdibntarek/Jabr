@@ -418,6 +418,33 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 
+/// A bare command name looked up in the absolute PATH entries only (with
+/// .exe/.com appended when it has no extension), for Windows.
+fn windows_path_lookup(name: &OsStr) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    let exts: &[&str] = if Path::new(name).extension().is_some() {
+        &[""]
+    } else {
+        &[".exe", ".com"]
+    };
+    // split_paths drops the quotes around an entry such as
+    // "C:\Program Files\zig".
+    for dir in env::split_paths(&path) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        for ext in exts {
+            let mut file = name.to_os_string();
+            file.push(ext);
+            let p = dir.join(&file);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 fn build_lib(
     native: &Path,
     prefix: &Path,
@@ -425,6 +452,14 @@ fn build_lib(
     target: &str,
     zig_target: &ZigTarget,
 ) -> Result<(), String> {
+    // Without -Dtarget a cross build would put a host library in the cross
+    // prefix, which then fails to link far from the cause. Checked before a
+    // Zig is downloaded for a build that cannot run.
+    if zig_target.unmapped {
+        return Err(format!(
+            "no Zig target is known for the Rust target {target}; set JABR_ZIG_TARGET to the Zig target triple (and JABR_ZIG_CPU if needed), or JABR_LIB to a libjabr built for {target}"
+        ));
+    }
     let requested = env_path("JABR_ZIG");
     // By default the pinned Zig release, so the build uses the Zig version
     // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
@@ -445,18 +480,32 @@ fn build_lib(
             zig_path.display()
         );
     }
+    // On Windows, Command::new also searches the build script's own directory
+    // and the system directories, and takes a relative PATH entry relative to
+    // the current directory; only absolute PATH entries are searched here, as
+    // in the other bindings.
+    let zig_path = if cfg!(windows) && zig_path.components().count() == 1 {
+        match windows_path_lookup(zig_path.as_os_str()) {
+            Some(p) => p,
+            None if requested.is_some() => panic!(
+                "the requested Zig {} (JABR_ZIG) was not found on PATH",
+                zig_path.display()
+            ),
+            None => {
+                return Err(format!(
+                    "{} was not found on PATH (JABR_ZIG_DOWNLOAD=0 turns off the pinned Zig download); install Zig 0.17+ or set JABR_ZIG, or set JABR_LIB to an existing libjabr library",
+                    zig_path.display()
+                ))
+            }
+        }
+    } else {
+        zig_path
+    };
     let zig = zig_path.display().to_string();
     let mut cmd = Command::new(&zig_path);
     cmd.current_dir(native);
     cmd.arg("build").arg("lib").arg(format!("-Dtypes={spec}"));
     cmd.arg("--prefix").arg(prefix);
-    // Without -Dtarget a cross build would put a host library in the cross
-    // prefix, which then fails to link far from the cause.
-    if zig_target.unmapped {
-        return Err(format!(
-            "no Zig target is known for the Rust target {target}; set JABR_ZIG_TARGET to the Zig target triple (and JABR_ZIG_CPU if needed), or JABR_LIB to a libjabr built for {target}"
-        ));
-    }
     if let Some(zt) = zig_target.target.as_ref() {
         cmd.arg(format!("-Dtarget={zt}"));
     }

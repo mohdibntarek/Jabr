@@ -104,15 +104,30 @@ me=$(id -u)
 # find -H: a symlink given as the path (e.g. a ~/.cache linked to another
 # disk) is judged by the directory it points to, not by the link itself
 # (whose mode is 777 on Linux).
+# A find that fails (e.g. a minimal find without -H or -perm) prints
+# nothing, which must not read as "trusted".
+matches() { # path, find tests: prints the path if it matches; fails if find fails
+  m_path=$1
+  shift
+  find -H "$m_path" -maxdepth 0 "$@" 2>/dev/null
+}
 unsafe() { # path: prints why it cannot be trusted, if it cannot
   if [ ! -e "$1" ]; then
     echo "it does not exist"
+    return
+  fi
   # Owned by this user or root (a system-wide cache root installed).
-  elif [ -n "$(find -H "$1" -maxdepth 0 ! -user "$me" ! -user 0 2>/dev/null)" ]; then
+  u_other=$(matches "$1" ! -user "$me" ! -user 0) &&
+    u_world=$(matches "$1" -perm -002) &&
+    u_group=$(matches "$1" -perm -020 ! -group "$(id -g)") || {
+    echo "its owner and permissions could not be checked (find failed)"
+    return
+  }
+  if [ -n "$u_other" ]; then
     echo "it is owned by another user"
-  elif [ -n "$(find -H "$1" -maxdepth 0 -perm -002 2>/dev/null)" ]; then
+  elif [ -n "$u_world" ]; then
     echo "other users can write to it"
-  elif [ -n "$(find -H "$1" -maxdepth 0 -perm -020 ! -group "$(id -g)" 2>/dev/null)" ]; then
+  elif [ -n "$u_group" ]; then
     # Group-writable is fine only for this user's own (usually private)
     # primary group.
     echo "a group other users belong to can write to it"
@@ -125,9 +140,12 @@ check_trusted() { # path
 # The cache's parent too, unless it is a sticky directory such as /tmp
 # (where other users cannot rename or replace the cache).
 parent=$(dirname -- "$cache")
-if [ -e "$parent" ] && [ -z "$(find -H "$parent" -maxdepth 0 -perm -1000 2>/dev/null)" ]; then
-  check_trusted "$parent"
-fi
+check_parent() {
+  if [ -e "$parent" ] && [ -z "$(matches "$parent" -perm -1000)" ]; then
+    check_trusted "$parent"
+  fi
+}
+check_parent
 
 if [ -x "$zig" ]; then
   check_trusted "$cache"
@@ -156,6 +174,8 @@ done
 [ -n "$hasher" ] || fail "no SHA-256 tool (sha256sum, shasum, sha256 or openssl) to verify the Zig download"
 
 (umask 077 && mkdir -p "$cache") || fail "cannot create $cache"
+# Again: mkdir -p may just have created the parent (or someone else may have).
+check_parent
 check_trusted "$cache"
 work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot create a temporary directory in $cache"
 lock="$dest.lock"
@@ -246,4 +266,8 @@ fi
 rmdir "$lock" 2>/dev/null
 locked=0
 [ -x "$zig" ] || fail "could not install Zig into $dest"
+# Also when another process installed it first: the same checks as for a
+# cached copy.
+check_trusted "$dest"
+check_trusted "$zig"
 printf '%s\n' "$zig"
