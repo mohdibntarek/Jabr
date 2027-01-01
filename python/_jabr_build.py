@@ -136,18 +136,41 @@ def _is_native_dir(native: Path) -> bool:
     )
 
 
+def _path_lookup(name: str):
+    """A bare command name looked up in the absolute PATH entries only: never
+    the current directory (which Windows, and shutil.which there, search
+    first) or a relative PATH entry, where a planted zig could hide. On
+    Windows a name without a runnable extension also finds .exe/.com."""
+    win = sys.platform.startswith("win")
+    # A versioned name such as zig-0.17 still means zig-0.17.exe: only a
+    # runnable extension is taken as given.
+    runnable = os.path.splitext(name)[1].lower() in (".exe", ".com", ".bat", ".cmd")
+    exts = (".exe", ".com") if win and not runnable else ("",)
+    for entry in (os.environ.get("PATH") or "").split(os.pathsep):
+        # Windows allows quotes around an entry such as "C:\Program Files\zig".
+        entry = entry.strip('"') if win else entry
+        if not entry or not os.path.isabs(entry):
+            continue
+        for ext in exts:
+            p = os.path.join(entry, name + ext)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    return None
+
+
 def _resolve_zig(zig: str):
-    """The absolute path of the Zig executable, or None. Zig runs from inside
-    native/, so a relative path is resolved here, against the caller's
-    directory. On Windows a path without .exe also finds zig.exe (as a shell
-    would; shutil.which only does this for paths from Python 3.12)."""
+    """The absolute path of the Zig executable, or None. A bare name is looked
+    up on PATH (absolute entries only). Zig runs from inside native/, so a
+    relative path is resolved here, against the caller's directory. On
+    Windows a path without .exe also finds zig.exe, as a shell would."""
+    if os.sep not in zig and not (os.altsep and os.altsep in zig):
+        return _path_lookup(zig)
     names = [zig]
     if sys.platform.startswith("win") and not zig.lower().endswith(".exe"):
         names.append(zig + ".exe")
     for name in names:
-        found = shutil.which(name)
-        if found is not None and Path(found).is_file():
-            return os.path.abspath(found)
+        if os.path.isfile(name) and os.access(name, os.X_OK):
+            return os.path.abspath(name)
     return None
 
 
@@ -193,7 +216,12 @@ def _fetch_zig(native: Path):
             "set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to "
             "use `zig` on PATH"
         )
-    return lines[-1].strip()
+    path = lines[-1].strip()
+    # fetch-zig always prints an absolute path; anything else is not run
+    # (from inside native/).
+    if not os.path.isabs(path):
+        raise RuntimeError(f"{script} printed {path!r}, not an absolute Zig path")
+    return path
 
 
 def _build_lib(project_dir: Path, types: str):

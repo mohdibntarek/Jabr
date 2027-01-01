@@ -56,12 +56,13 @@ flag is baked in. On first use:
 2. Otherwise the header finds the repository's `native/` directory from the
    header's compile-time path (or the working directory/`JABR_NATIVE_DIR`),
    checks `native/zig-out/lib/libjabr.*`, and compares its mtime against
-   `native/src/**/*.zig`, `build.zig` and `jabr.h`. A fresh existing library is
-   reused even if it was built manually without a marker; if `JABR_TYPES` is
-   set explicitly, the marker must match.
+   `native/src/**/*.zig`, `build.zig` and `jabr.h`. An existing library is
+   reused while it is not older than those sources and its types record
+   (`native/zig-out/lib/libjabr.types`, written by `zig build lib`) lists
+   every type in `JABR_TYPES`; otherwise it is rebuilt.
 3. If missing or stale it runs `zig build lib -Dtypes=<types>` in `native/`
    with `JABR_ZIG` (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`) and `JABR_TYPES` (default `all`, matching
-   the Zig C ABI), then writes the marker. Zig builds for the host OS/CPU, so
+   the Zig C ABI), keeping every type the existing library had. Zig builds for the host OS/CPU, so
    the same header works on x86-64, aarch64, RISC-V and other Zig targets.
 
 Environment controls parallel the Julia and Python wrappers:

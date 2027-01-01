@@ -343,7 +343,11 @@ else()
       if(NOT EXISTS "${_jabr_fetch}")
         message(FATAL_ERROR "${_jabr_fetch}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary")
       endif()
+      # fetch-zig.ps1 prints the path as UTF-8 (a user profile path may not
+      # be ASCII); CMake before 3.31 would decode it with the console code
+      # page. (ENCODING is ignored outside Windows.)
       execute_process(COMMAND ${_jabr_fetch_cmd}
+        ENCODING UTF-8
         OUTPUT_VARIABLE _jabr_fetch_out
         RESULT_VARIABLE _jabr_fetch_rc
         OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -359,6 +363,10 @@ else()
         string(REGEX REPLACE "^.*[\r\n]" "" zig_exe "${_jabr_fetch_out}")
         string(STRIP "${zig_exe}" zig_exe)
         file(TO_CMAKE_PATH "${zig_exe}" zig_exe)
+        # fetch-zig always prints an absolute path; anything else is not run.
+        if(NOT IS_ABSOLUTE "${zig_exe}")
+          message(FATAL_ERROR "${_jabr_fetch} printed \"${zig_exe}\", not an absolute Zig path")
+        endif()
       elseif(NOT _jabr_fetch_rc MATCHES "^[0-9]+$")
         # It did not start at all (no sh or powershell), so it printed nothing.
         message(FATAL_ERROR "could not run ${_jabr_fetch_cmd}: ${_jabr_fetch_rc}; set JABR_ZIG to an installed Zig 0.17+")

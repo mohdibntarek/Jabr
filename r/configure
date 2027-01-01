@@ -82,6 +82,25 @@ covers() {
   return 0
 }
 
+# A bare command name looked up in the absolute PATH entries only, never a
+# relative entry (such as "." or an empty one, the current directory), where
+# a planted zig could hide. (On Windows the MSYS shell also finds name.exe.)
+path_lookup() (
+  set -f
+  IFS=:
+  for d in $PATH; do
+    case "$d" in
+      /*)
+        if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then
+          printf '%s\n' "$d/$1"
+          exit 0
+        fi
+        ;;
+    esac
+  done
+  exit 1
+)
+
 pkgdir=$(pwd)
 src=""
 native_env="$JABR_NATIVE_DIR"
@@ -226,7 +245,10 @@ else
     # or reported, never silently swapped for the `zig` on PATH.
     zigreq="${JABR_ZIG:-${ZIG:-}}"
     if [ -n "$zigreq" ]; then
-      zigbin=$(command -v "$zigreq" 2>/dev/null || true)
+      case "$zigreq" in
+        */* | *\\*) zigbin=$(command -v "$zigreq" 2>/dev/null || true) ;;
+        *) zigbin=$(path_lookup "$zigreq" || true) ;;
+      esac
       if [ -z "$zigbin" ] || [ ! -x "$zigbin" ] || [ -d "$zigbin" ]; then
         build_error="the requested Zig '$zigreq' (JABR_ZIG/ZIG) was not found or is not executable"
       else
@@ -272,7 +294,7 @@ else
       fi
       zigbin=$(printf '%s\n' "$zigbin" | tail -n 1 | tr -d '\r')
       if [ "$fetch_status" -eq 3 ]; then
-        zigbin=$(command -v zig 2>/dev/null || true)
+        zigbin=$(path_lookup zig || true)
         no_zig="JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and no zig is on PATH (install Zig 0.17+ or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)"
       elif [ -n "$fetch_missing" ]; then
         build_error=$fetch_missing

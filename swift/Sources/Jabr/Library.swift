@@ -261,18 +261,19 @@ internal enum Loader {
         #else
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         #endif
-        // Like the shell on POSIX: an empty entry is the current directory.
-        // On Windows only absolute entries are searched (never the current
-        // directory, which may hold a planted zig.exe), and entries may be
-        // quoted ("C:\\Program Files\\zig").
+        // Only absolute entries are searched, never the current directory
+        // (an empty or relative entry), which may hold a planted zig, as in
+        // the other bindings. Windows entries may be quoted
+        // ("C:\\Program Files\\zig").
         for entry in path.split(separator: separator, omittingEmptySubsequences: false) {
-            var dir = String(entry)
             #if os(Windows)
-            dir = dir.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            let dir = String(entry).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             let rest = dir.dropFirst()
             guard dir.hasPrefix("\\\\") || rest.hasPrefix(":\\") || rest.hasPrefix(":/") else { continue }
+            #else
+            let dir = String(entry)
+            guard dir.hasPrefix("/") else { continue }
             #endif
-            if dir.isEmpty { dir = "." }
             for name in names {
                 let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name)
                 // isExecutableFile is also true for a searchable directory
@@ -323,6 +324,8 @@ internal enum Loader {
         }
         let pipe = Pipe()
         process.standardOutput = pipe
+        // No stdin: Windows PowerShell can wait forever on one that stays open.
+        process.standardInput = FileHandle.nullDevice
         do {
             try process.run()
         } catch {

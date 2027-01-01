@@ -4558,7 +4558,8 @@ async function pinnedZig(nativeDir: string): Promise<string | undefined> {
         powershellPath((globalThis as any).process?.env ?? {}),
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
       ]
-    : ["sh", [script]];
+    : // /bin/sh, not `sh` looked up on a PATH that may hold "." or an empty entry.
+      ["/bin/sh", [script]];
   const res = await new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
     let child: any;
     try {
@@ -4589,31 +4590,49 @@ async function pinnedZig(nativeDir: string): Promise<string | undefined> {
         "installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH",
     );
   }
-  // fetch-zig always prints an absolute path; anything else is not run.
-  if (!pm.isAbsolute(found)) {
-    throw new JabrError(`${script} printed ${JSON.stringify(found)}, not an absolute Zig path`);
+  // fetch-zig always prints an absolute path to a file; anything else is not
+  // run (Zig runs inside native/, where a relative path names another file).
+  let isFile = false;
+  try {
+    isFile = pm.isAbsolute(found) && fs.statSync(found).isFile();
+  } catch {
+    isFile = false;
+  }
+  if (!isFile) {
+    throw new JabrError(
+      `${script} printed ${JSON.stringify(found)}, which is not an absolute path to a file`,
+    );
   }
   return found;
 }
 
 /**
- * On Windows, a bare command name looked up on PATH only (absolute entries),
- * or undefined when none has it. Otherwise the runtime may look in the current
- * directory first (Node's libuv does), which may hold a planted zig.exe.
+ * A bare command name looked up in the absolute PATH entries only, or
+ * undefined when none has it. Left to the runtime, an empty or relative entry
+ * (and on Windows the current directory itself, as Node's libuv does) could
+ * find a planted zig in the current directory. On Windows a name without an
+ * extension also finds name.exe / name.com, and entries may be quoted.
  */
-async function windowsPathLookup(name: string): Promise<string | undefined> {
+async function pathLookup(name: string): Promise<string | undefined> {
   const fs = await importNodeFs();
   const pm = await importNodePath();
-  if (!fs || !pm?.win32) return undefined;
+  if (!fs || !pm?.win32 || !pm?.posix) return undefined;
+  const win = detectOs() === "win32";
   const env = (globalThis as any).process?.env ?? {};
-  const exts = /\.[^.]+$/.test(name) ? [""] : [".exe", ".com"];
-  for (const raw of String(env.PATH ?? env.Path ?? "").split(";")) {
-    const dir = raw.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir || !pm.win32.isAbsolute(dir)) continue;
+  // On Windows a versioned name such as zig-0.17 still means zig-0.17.exe:
+  // only a runnable extension is taken as given.
+  const exts = win && !/\.(exe|com|bat|cmd)$/i.test(name) ? [".exe", ".com"] : [""];
+  const raw = String(env.PATH ?? (win ? env.Path : undefined) ?? "");
+  for (const entry of raw.split(win ? ";" : ":")) {
+    const dir = win ? entry.trim().replace(/^"(.*)"$/, "$1") : entry;
+    const paths = win ? pm.win32 : pm.posix;
+    if (!dir || !paths.isAbsolute(dir)) continue;
     for (const ext of exts) {
-      const p = pm.win32.join(dir, name + ext);
+      const p = paths.join(dir, name + ext);
       try {
-        if (fs.statSync(p).isFile()) return p;
+        if (!fs.statSync(p).isFile()) continue;
+        if (!win) fs.accessSync(p, fs.constants.X_OK);
+        return p;
       } catch {
         // not here
       }
@@ -4685,8 +4704,10 @@ async function runZigBuild(
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
   };
-  if (detectOs() === "win32" && !/[\\/]/.test(zig)) {
-    const onPath = await windowsPathLookup(zig);
+  // A bare name (the default `zig` or e.g. JABR_ZIG=zig) is looked up here,
+  // in the absolute PATH entries only.
+  if (!/[\\/]/.test(zig)) {
+    const onPath = await pathLookup(zig);
     if (!onPath) {
       notInstalled(Object.assign(new Error(`${zig} was not found on PATH`), { code: "ENOENT" }));
     }

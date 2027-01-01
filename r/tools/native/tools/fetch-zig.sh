@@ -242,6 +242,12 @@ if ! (cd "$work/x" && tar -xJf "../$archive") 2>/dev/null; then
 fi
 top="$work/x/${archive%.tar.xz}"
 [ -x "$top/zig" ] || fail "$archive did not contain ${archive%.tar.xz}/zig"
+# Run as root (e.g. in a container), tar gives the files the archive's owner,
+# another user, which the trust checks (rightly) reject; -h: a link itself,
+# never what it points to.
+if [ "$me" = 0 ]; then
+  chown -R -h 0:0 "$top" || fail "could not make root the owner of the unpacked Zig"
+fi
 # Install under a lock (mkdir is atomic), so concurrent fetches never
 # remove a copy another process has just installed and may be running.
 # Another process may have finished first; either copy is the same release.

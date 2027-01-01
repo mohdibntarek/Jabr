@@ -446,15 +446,17 @@ inline bool lib_usable(const std::filesystem::path& native, const std::filesyste
 // Quotes one argument for the shell popen runs (sh, or cmd.exe on Windows).
 inline std::string shell_quote(const std::string& s) {
 #ifdef _WIN32
-    // cmd.exe has no escape for '"' inside quotes, still expands %VAR% there,
-    // and ends the command at a line break, so such an argument could run
-    // other commands; it is refused instead ('"' and line breaks cannot be
-    // in a Windows path; a directory with '%' needs JABR_LIB or JABR_ZIG).
+    // cmd.exe has no escape for '"' inside quotes, still expands %VAR% there
+    // (and !VAR! when delayed expansion is on in the registry), and ends the
+    // command at a line break, so such an argument could name another file
+    // or run other commands; it is refused instead ('"' and line breaks
+    // cannot be in a Windows path; a directory with '%' or '!' needs
+    // JABR_LIB, JABR_CACHE_DIR or JABR_ZIG).
     for (char c : s) {
-        if (c == '"' || c == '%' || c == '\n' || c == '\r')
+        if (c == '"' || c == '%' || c == '!' || c == '\n' || c == '\r')
             throw Error("load", Status::InvalidArgument, 0,
                         "cannot pass " + s +
-                            " to cmd.exe safely (it contains '\"', '%' or a line break)");
+                            " to cmd.exe safely (it contains '\"', '%', '!' or a line break)");
     }
     return "\"" + s + "\"";
 #else
@@ -478,6 +480,17 @@ struct CommandResult {
 inline CommandResult run_shell(const std::string& command) {
     std::string out;
 #ifdef _WIN32
+    // _popen runs %ComSpec%; unset, it looks a bare cmd.exe up in the current
+    // directory first, which may hold a planted one.
+    const std::string comspec = env_string("ComSpec");
+    std::error_code cec;
+    if (comspec.empty() || !std::filesystem::path(comspec).is_absolute() ||
+        !std::filesystem::is_regular_file(comspec, cec))
+        throw Error("load", Status::InvalidArgument, 0,
+                    "ComSpec=\"" + comspec +
+                        "\" is not the absolute path of cmd.exe, which the C++ binding runs "
+                        "Zig through; set it (normally C:\\Windows\\System32\\cmd.exe) or "
+                        "JABR_LIB");
     FILE* pipe = _popen(command.c_str(), "r");
 #else
     FILE* pipe = popen(command.c_str(), "r");
@@ -617,14 +630,23 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
 // the absolute PATH entries only, as an absolute path; "" when not found. The
 // shell would also look in native/ (cmd.exe always, sh for a "." or empty
 // entry), and cmd.exe would try other PATHEXT extensions such as .bat.
-inline std::string command_on_path(std::string name) {
+inline std::string command_on_path(const std::string& name) {
 #ifdef _WIN32
     const char sep = ';';
-    // As CreateProcess does, a name without an extension means name.exe.
-    if (!std::filesystem::path(name).has_extension())
-        name += ".exe";
+    // name.exe, as cmd.exe finds it (also for a name such as zig-0.17, whose
+    // ".17" is no program extension); a name ending in a program extension
+    // is also tried as given.
+    std::string ext = std::filesystem::path(name).extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::vector<std::string> names;
+    if (ext != ".exe")
+        names.push_back(name + ".exe");
+    if (ext == ".exe" || ext == ".com" || ext == ".bat" || ext == ".cmd")
+        names.push_back(name);
 #else
     const char sep = ':';
+    const std::vector<std::string> names = {name};
 #endif
     std::stringstream ss(env_string("PATH"));
     std::string dir;
@@ -635,16 +657,18 @@ inline std::string command_on_path(std::string name) {
 #endif
         if (dir.empty() || !std::filesystem::path(dir).is_absolute())
             continue;
-        const auto candidate = std::filesystem::path(dir) / name;
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(candidate, ec))
-            continue;
+        for (const auto& n : names) {
+            const auto candidate = std::filesystem::path(dir) / n;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(candidate, ec))
+                continue;
 #ifndef _WIN32
-        // As the shell does, a file this user may not execute is skipped.
-        if (access(candidate.c_str(), X_OK) != 0)
-            continue;
+            // As the shell does, a file this user may not execute is skipped.
+            if (access(candidate.c_str(), X_OK) != 0)
+                continue;
 #endif
-        return candidate.string();
+            return candidate.string();
+        }
     }
     return "";
 }

@@ -225,10 +225,13 @@ end
 const _PINNED_ZIG = Ref{Union{Nothing,Tuple{String,String}}}(nothing)
 
 # The settings that decide what fetch-zig.sh / fetch-zig.ps1 provides (where
-# its cache is included, so that pointing it elsewhere fetches again).
+# its cache is included, so that pointing it elsewhere fetches again, and the
+# pinned release, so that a changed pin does too).
 function _zig_download_settings()
     keys = ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR", "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA")
-    return join(("$k=$(repr(get(ENV, k, "")))" for k in keys), " ")
+    pins = joinpath(_NATIVE_DIR, "tools", "zig-pins.txt")
+    pins_crc = isfile(pins) ? string(crc32c(read(pins)); base=16) : "missing"
+    return join(("$k=$(repr(get(ENV, k, "")))" for k in keys), " ") * " pins=$pins_crc"
 end
 
 # Whether `ENV["JABR_ZIG_DOWNLOAD"]` allows downloading the pinned Zig. Read
@@ -250,13 +253,25 @@ end
 # Windows, which may hold a planted zig.exe; relative PATH entries (an empty
 # one means the current directory) are skipped for the same reason.
 function _on_path(command::AbstractString)
-    # As CreateProcess does, a name without an extension means name.exe.
-    name = Sys.iswindows() && !occursin('.', command) ? command * ".exe" : command
+    # On Windows name.exe, as a shell finds it (also for a name such as
+    # zig-0.17, whose ".17" is no program extension); a name ending in a
+    # program extension is also tried as given.
+    names = if Sys.iswindows()
+        ext = lowercase(splitext(command)[2])
+        [
+            (ext == ".exe" ? String[] : [command * ".exe"]);
+            (ext in (".exe", ".com", ".bat", ".cmd") ? [String(command)] : String[])
+        ]
+    else
+        [String(command)]
+    end
     for dir in split(get(ENV, "PATH", ""), Sys.iswindows() ? ';' : ':')
         d = Sys.iswindows() ? replace(strip(dir), '"' => "") : dir
         (isempty(d) || !isabspath(d)) && continue
-        p = joinpath(d, name)
-        isfile(p) && (Sys.iswindows() || Sys.isexecutable(p)) && return String(p)
+        for name in names
+            p = joinpath(d, name)
+            isfile(p) && (Sys.iswindows() || Sys.isexecutable(p)) && return String(p)
+        end
     end
     return nothing
 end

@@ -11,20 +11,25 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-// On Windows, a bare command name looked up on PATH only (absolute entries),
-// or null when none has it: Node (libuv) would otherwise look in the current
-// directory first, which may hold a planted zig.exe. Elsewhere the name is
-// returned as is (the OS searches PATH).
+// A bare command name looked up in the absolute PATH entries only, or null
+// when none has it. Left to the OS, an empty or relative entry (and on
+// Windows the current directory itself, as Node's libuv does) could find a
+// planted zig in the current directory. On Windows a name without an
+// extension also finds name.exe / name.com, and entries may be quoted.
 function commandPath(name) {
-  if (process.platform !== "win32" || /[\\/]/.test(name)) return name;
-  const exts = /\.[^.]+$/.test(name) ? [""] : [".exe", ".com"];
-  for (const raw of String(process.env.PATH ?? "").split(";")) {
-    const dir = raw.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir || !path.win32.isAbsolute(dir)) continue;
+  const win = process.platform === "win32";
+  // On Windows a versioned name such as zig-0.17 still means zig-0.17.exe:
+  // only a runnable extension is taken as given.
+  const exts = win && !/\.(exe|com|bat|cmd)$/i.test(name) ? [".exe", ".com"] : [""];
+  for (const raw of String(process.env.PATH ?? "").split(win ? ";" : ":")) {
+    const dir = win ? raw.trim().replace(/^"(.*)"$/, "$1") : raw;
+    if (!dir || !path.isAbsolute(dir)) continue;
     for (const ext of exts) {
-      const p = path.win32.join(dir, name + ext);
+      const p = path.join(dir, name + ext);
       try {
-        if (fs.statSync(p).isFile()) return p;
+        if (!fs.statSync(p).isFile()) continue;
+        if (!win) fs.accessSync(p, fs.constants.X_OK);
+        return p;
       } catch {
         // not here
       }
@@ -76,7 +81,8 @@ export function pinnedZig(nativeDir) {
           encoding: "utf8",
         },
       )
-    : spawnSync("sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+    : // /bin/sh, not `sh` looked up on a PATH that may hold "." or an empty entry.
+      spawnSync("/bin/sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
   if (res.error) throw new Error(`could not run ${script}: ${res.error.message}`);
   if (res.status === 3) return null;
   const lines = String(res.stdout || "")
@@ -89,9 +95,18 @@ export function pinnedZig(nativeDir) {
         "or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH",
     );
   }
-  // fetch-zig always prints an absolute path; anything else is not run.
-  if (!path.isAbsolute(found)) {
-    throw new Error(`${script} printed ${JSON.stringify(found)}, not an absolute Zig path`);
+  // fetch-zig always prints an absolute path to a file; anything else is not
+  // run (Zig runs inside native/, where a relative path names another file).
+  let isFile = false;
+  try {
+    isFile = path.isAbsolute(found) && fs.statSync(found).isFile();
+  } catch {
+    isFile = false;
+  }
+  if (!isFile) {
+    throw new Error(
+      `${script} printed ${JSON.stringify(found)}, which is not an absolute path to a file`,
+    );
   }
   return found;
 }
@@ -129,8 +144,9 @@ export function findZig(requested, nativeDir) {
   }
   const zig = commandPath("zig");
   if (!zig) return null;
+  // A zig that is on PATH but cannot run is a broken setup, not "no Zig".
   const v = zigVersion(zig);
-  if (v.error) return null;
+  if (v.error) throw new Error(`${zig} (on PATH) could not be run: ${v.error}`);
   if (supported(v.version)) return { zig, version: v.version };
   process.stderr.write(
     `[jabr] found zig version ${v.version} on PATH, but Zig 0.17+ is required.\n`,

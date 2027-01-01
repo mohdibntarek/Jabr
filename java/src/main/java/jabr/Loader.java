@@ -150,7 +150,8 @@ final class Loader {
     private static String findLib(Path dir) {
         for (String name : libNames()) {
             Path p = dir.resolve(name);
-            if (Files.isRegularFile(p)) return p.toString();
+            // Absolute, so the loader never searches its own paths for it.
+            if (Files.isRegularFile(p)) return p.toAbsolutePath().normalize().toString();
         }
         return null;
     }
@@ -286,22 +287,33 @@ final class Loader {
      */
     private static String onPath(String command) {
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
-        // As CreateProcess does, a name without an extension means name.exe.
-        String name = windows && command.indexOf('.') < 0 ? command + ".exe" : command;
+        // On Windows name.exe, as a shell finds it (also for a name such as zig-0.17, whose ".17"
+        // is no program extension); a name ending in a program extension is also tried as given.
+        List<String> names = new ArrayList<>();
+        if (windows) {
+            int dot = command.lastIndexOf('.');
+            String ext = dot < 0 ? "" : command.substring(dot).toLowerCase(Locale.ROOT);
+            if (!ext.equals(".exe")) names.add(command + ".exe");
+            if (List.of(".exe", ".com", ".bat", ".cmd").contains(ext)) names.add(command);
+        } else {
+            names.add(command);
+        }
         String path = System.getenv("PATH");
         if (path != null) {
             for (String dir : path.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
                 String d = windows ? dir.trim().replace("\"", "") : dir;
                 if (d.isEmpty()) continue;
-                Path candidate;
-                try {
-                    Path base = Path.of(d);
-                    if (!base.isAbsolute()) continue;
-                    candidate = base.resolve(name);
-                } catch (java.nio.file.InvalidPathException e) {
-                    continue;
+                for (String name : names) {
+                    Path candidate;
+                    try {
+                        Path base = Path.of(d);
+                        if (!base.isAbsolute()) break;
+                        candidate = base.resolve(name);
+                    } catch (java.nio.file.InvalidPathException e) {
+                        break;
+                    }
+                    if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString();
                 }
-                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString();
             }
         }
         return null;
@@ -335,6 +347,11 @@ final class Loader {
                 zig = Paths.get(zig).toAbsolutePath().toString();
             } catch (java.nio.file.InvalidPathException e) {
                 throw new RequestedZigException("JABR_ZIG=" + zig + " is not a valid path: " + e.getMessage(), e);
+            }
+            // As a shell does, C:\zig\zig-0.17 also means zig-0.17.exe.
+            boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+            if (windows && !Files.isRegularFile(Path.of(zig)) && Files.isRegularFile(Path.of(zig + ".exe"))) {
+                zig = zig + ".exe";
             }
         }
         try {

@@ -253,23 +253,38 @@ internal static class Loader
     // reason.
     private static string? OnPath(string command)
     {
-        // As CreateProcess does, a name without an extension means name.exe.
-        var name = OperatingSystem.IsWindows() && !command.Contains('.') ? command + ".exe" : command;
+        // On Windows name.exe, as a shell finds it (also for a name such as
+        // zig-0.17, whose ".17" is no program extension); a name ending in a
+        // program extension is also tried as given.
+        var names = new List<string>();
+        if (OperatingSystem.IsWindows())
+        {
+            var ext = System.IO.Path.GetExtension(command).ToLowerInvariant();
+            if (ext != ".exe") names.Add(command + ".exe");
+            if (ext is ".exe" or ".com" or ".bat" or ".cmd") names.Add(command);
+        }
+        else
+        {
+            names.Add(command);
+        }
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var dir in path.Split(System.IO.Path.PathSeparator))
         {
-            var d = OperatingSystem.IsWindows() ? dir.Trim().Trim('"') : dir;
+            var d = OperatingSystem.IsWindows() ? dir.Trim().Replace("\"", "") : dir;
             if (d.Length == 0 || !System.IO.Path.IsPathFullyQualified(d))
                 continue;
-            var candidate = System.IO.Path.Combine(d, name);
-            if (!File.Exists(candidate))
-                continue;
-            // As the shell does, a file no one may execute is skipped.
-            if (!OperatingSystem.IsWindows()
-                && (File.GetUnixFileMode(candidate)
-                    & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
-                continue;
-            return candidate;
+            foreach (var name in names)
+            {
+                var candidate = System.IO.Path.Combine(d, name);
+                if (!File.Exists(candidate))
+                    continue;
+                // As the shell does, a file no one may execute is skipped.
+                if (!OperatingSystem.IsWindows()
+                    && (File.GetUnixFileMode(candidate)
+                        & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
+                    continue;
+                return candidate;
+            }
         }
         return null;
     }
@@ -306,6 +321,10 @@ internal static class Loader
                     RequestedZig = true,
                 };
             }
+            // As a shell does, C:\zig\zig-0.17 also means zig-0.17.exe
+            // (CreateProcess appends .exe only without an extension).
+            if (OperatingSystem.IsWindows() && !File.Exists(zig) && File.Exists(zig + ".exe"))
+                zig += ".exe";
         }
         var psi = new ProcessStartInfo
         {

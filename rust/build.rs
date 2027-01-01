@@ -375,7 +375,9 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
         (script, cmd)
     } else {
         let script = tools.join("fetch-zig.sh");
-        let mut cmd = Command::new("sh");
+        // /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        // empty entry.
+        let mut cmd = Command::new("/bin/sh");
         cmd.arg(&script);
         (script, cmd)
     };
@@ -392,25 +394,37 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
     if out.status.code() == Some(3) {
         return Ok(None);
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let path = stdout
-        .trim()
-        .lines()
-        .last()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if !out.status.success() || path.is_empty() {
+    // The last nonblank line, as raw bytes on Unix: a path need not be UTF-8.
+    let line = out
+        .stdout
+        .split(|b| *b == b'\n')
+        .map(|l| {
+            // trim_ascii is newer than the crate's rust-version.
+            let start = l.iter().position(|b| !b.is_ascii_whitespace());
+            let end = l.iter().rposition(|b| !b.is_ascii_whitespace());
+            match (start, end) {
+                (Some(a), Some(b)) => &l[a..=b],
+                _ => &l[..0],
+            }
+        })
+        .rfind(|l| !l.is_empty())
+        .unwrap_or(&[]);
+    if !out.status.success() || line.is_empty() {
         return Err(
             "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
                 .to_string(),
         );
     }
-    let path = PathBuf::from(path);
-    // fetch-zig always prints an absolute path; anything else is not run.
-    if !path.is_absolute() {
+    #[cfg(unix)]
+    let path = PathBuf::from(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(line));
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8_lossy(line).into_owned());
+    // fetch-zig always prints an absolute path to a file; anything else is
+    // not run (Zig runs inside native/, where a relative path names another
+    // file).
+    if !path.is_absolute() || !path.is_file() {
         return Err(format!(
-            "{} printed {:?}, not an absolute Zig path",
+            "{} printed {:?}, which is not an absolute path to a file",
             script.display(),
             path
         ));
@@ -418,14 +432,24 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 
-/// A bare command name looked up in the absolute PATH entries only (with
-/// .exe/.com appended when it has no extension), for Windows.
-fn windows_path_lookup(name: &OsStr) -> Option<PathBuf> {
+/// A bare command name looked up in the absolute PATH entries only (on
+/// Windows with .exe/.com appended unless it already has a runnable
+/// extension). Command::new
+/// would also take an empty or relative entry relative to the current
+/// directory, and on Windows search the build script's own directory and the
+/// system directories.
+fn path_lookup(name: &OsStr) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
-    let exts: &[&str] = if Path::new(name).extension().is_some() {
-        &[""]
-    } else {
+    // On Windows a versioned name such as zig-0.17 still means
+    // zig-0.17.exe: only a runnable extension is taken as given.
+    let runnable = Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| ["exe", "com", "bat", "cmd"].contains(&e.to_ascii_lowercase().as_str()));
+    let exts: &[&str] = if cfg!(windows) && !runnable {
         &[".exe", ".com"]
+    } else {
+        &[""]
     };
     // split_paths drops the quotes around an entry such as
     // "C:\Program Files\zig".
@@ -437,12 +461,25 @@ fn windows_path_lookup(name: &OsStr) -> Option<PathBuf> {
             let mut file = name.to_os_string();
             file.push(ext);
             let p = dir.join(&file);
-            if p.is_file() {
+            if p.is_file() && is_executable(&p) {
                 return Some(p);
             }
         }
     }
     None
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    true
 }
 
 fn build_lib(
@@ -480,12 +517,10 @@ fn build_lib(
             zig_path.display()
         );
     }
-    // On Windows, Command::new also searches the build script's own directory
-    // and the system directories, and takes a relative PATH entry relative to
-    // the current directory; only absolute PATH entries are searched here, as
-    // in the other bindings.
-    let zig_path = if cfg!(windows) && zig_path.components().count() == 1 {
-        match windows_path_lookup(zig_path.as_os_str()) {
+    // A bare name is looked up in the absolute PATH entries only (see
+    // path_lookup), as in the other bindings.
+    let zig_path = if zig_path.components().count() == 1 && !zig_path.is_absolute() {
+        match path_lookup(zig_path.as_os_str()) {
             Some(p) => p,
             None if requested.is_some() => panic!(
                 "the requested Zig {} (JABR_ZIG) was not found on PATH",

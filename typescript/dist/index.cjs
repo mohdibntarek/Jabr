@@ -9608,7 +9608,10 @@ async function pinnedZig(nativeDir) {
   const [cmd, args] = win ? [
     powershellPath(globalThis.process?.env ?? {}),
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]
-  ] : ["sh", [script]];
+  ] : (
+    // /bin/sh, not `sh` looked up on a PATH that may hold "." or an empty entry.
+    ["/bin/sh", [script]]
+  );
   const res = await new Promise((resolve, reject) => {
     let child;
     try {
@@ -9634,24 +9637,37 @@ async function pinnedZig(nativeDir) {
       "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
     );
   }
-  if (!pm.isAbsolute(found)) {
-    throw new JabrError(`${script} printed ${JSON.stringify(found)}, not an absolute Zig path`);
+  let isFile = false;
+  try {
+    isFile = pm.isAbsolute(found) && fs.statSync(found).isFile();
+  } catch {
+    isFile = false;
+  }
+  if (!isFile) {
+    throw new JabrError(
+      `${script} printed ${JSON.stringify(found)}, which is not an absolute path to a file`
+    );
   }
   return found;
 }
-async function windowsPathLookup(name) {
+async function pathLookup(name) {
   const fs = await importNodeFs();
   const pm = await importNodePath();
-  if (!fs || !pm?.win32) return void 0;
+  if (!fs || !pm?.win32 || !pm?.posix) return void 0;
+  const win = detectOs() === "win32";
   const env = globalThis.process?.env ?? {};
-  const exts = /\.[^.]+$/.test(name) ? [""] : [".exe", ".com"];
-  for (const raw of String(env.PATH ?? env.Path ?? "").split(";")) {
-    const dir = raw.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir || !pm.win32.isAbsolute(dir)) continue;
+  const exts = win && !/\.(exe|com|bat|cmd)$/i.test(name) ? [".exe", ".com"] : [""];
+  const raw = String(env.PATH ?? (win ? env.Path : void 0) ?? "");
+  for (const entry of raw.split(win ? ";" : ":")) {
+    const dir = win ? entry.trim().replace(/^"(.*)"$/, "$1") : entry;
+    const paths = win ? pm.win32 : pm.posix;
+    if (!dir || !paths.isAbsolute(dir)) continue;
     for (const ext of exts) {
-      const p = pm.win32.join(dir, name + ext);
+      const p = paths.join(dir, name + ext);
       try {
-        if (fs.statSync(p).isFile()) return p;
+        if (!fs.statSync(p).isFile()) continue;
+        if (!win) fs.accessSync(p, fs.constants.X_OK);
+        return p;
       } catch {
       }
     }
@@ -9694,8 +9710,8 @@ async function runZigBuild(requestedZig, nativeDir, types) {
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
   };
-  if (detectOs() === "win32" && !/[\\/]/.test(zig)) {
-    const onPath = await windowsPathLookup(zig);
+  if (!/[\\/]/.test(zig)) {
+    const onPath = await pathLookup(zig);
     if (!onPath) {
       notInstalled(Object.assign(new Error(`${zig} was not found on PATH`), { code: "ENOENT" }));
     }

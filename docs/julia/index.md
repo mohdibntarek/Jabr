@@ -107,7 +107,9 @@ subdirectory per Jabr version and source tree there). A build is reused while
 the native sources and `zig_types` are unchanged; after upgrading Zig or
 changing build flags, delete that type set's directory to force a rebuild. A
 compile error is not retried for an hour unless the sources, `zig_types` or
-`zig` change.
+`zig` change; neither is a failed download of the pinned Zig, unless the
+sources, `zig_types` or the download settings (`JABR_ZIG_DOWNLOAD`,
+`JABR_CACHE_DIR`, the pin) change.
 
 `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])` writes the same
 preferences to the active project's `LocalPreferences.toml` from Julia; restart
