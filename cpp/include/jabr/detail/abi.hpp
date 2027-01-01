@@ -371,8 +371,8 @@ inline bool trusted_sid(const std::string& sid, bool ancestor, const std::string
     return !sid.empty() && sid == me;
 }
 
-inline std::string untrusted_acl(const std::filesystem::path& p, bool ancestor, const std::string& me,
-                                 PSID owner, PACL dacl) {
+inline std::string untrusted_acl(const std::filesystem::path& p, bool ancestor,
+                                 const std::string& me, PSID owner, PACL dacl) {
     const std::string sid = sid_string(owner);
     if (!trusted_sid(sid, ancestor, me))
         return p.string() + " is owned by another account (" + (sid.empty() ? "unknown" : sid) +
@@ -413,9 +413,9 @@ inline std::string untrusted_path(const std::filesystem::path& p, bool ancestor,
     PSID owner = nullptr;
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
-    const DWORD rc = GetNamedSecurityInfoW(
-        const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT,
-        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &sd);
+    const DWORD rc = GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT,
+                                           OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                           &owner, nullptr, &dacl, nullptr, &sd);
     if (rc != ERROR_SUCCESS)
         return "the owner and permissions of " + p.string() + " could not be read (error " +
                std::to_string(rc) + ")";
