@@ -1,4 +1,4 @@
-# Factorizations and eigen/SVD
+# Dense and sparse factorizations, eigen/SVD
 
 This page documents the WebAssembly frontend (`loadJabr({ target: "frontend" })`). The API is identical to the JavaScript wrapper; see the [WebAssembly quick start](index.md) for building and loading `jabr.wasm`.
 

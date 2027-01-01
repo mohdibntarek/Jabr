@@ -87,7 +87,7 @@ Learn the core API:
   seamless Zig building.
 - [Operations and BLAS](python/operations.md): NumPy-style functions and
   operators, plus BLAS levels 1–3, band and packed routines.
-- [Factorizations](python/factorizations.md): factor objects and
+- [Dense and sparse factorizations](python/factorizations.md): factor objects and
   NumPy/SciPy-style Cholesky, LDLᵀ, LU, QR and LQ helpers.
 - [Julia `LinearAlgebra`-inspired API](python/linearalgebra.md):
   `jabr.LinearAlgebra`, Julia `LinearAlgebra`-style matrix wrappers and factor
@@ -115,7 +115,7 @@ Learn the core API:
 - [NumPy-style API](typescript/numpy.md): `array`/`asarray`, `matmul`/`dot`,
   `norm`, `numpy.linalg` factorizations/solves, and Julia-vs-NumPy naming.
 - [`Jabr.BLAS`](typescript/blas.md): levels 1–3 on the Zig kernels.
-- [Factorizations](typescript/factorizations.md): Cholesky, LDLᵀ, LU,
+- [Dense and sparse factorizations](typescript/factorizations.md): Cholesky, LDLᵀ, LU,
   QR and LQ factors, solves, reconstruction and determinants.
 - [Full TypeScript example](typescript/examples.md): one complete runnable
   program.
@@ -132,7 +132,7 @@ step, using the same API and frontend/backend selection as TypeScript.
   layouts, typed-array interop, views and packed storage.
 - [Operations](javascript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
   updates, threads, workspaces and the Julia `LinearAlgebra` helpers.
-- [Factorizations](javascript/factorizations.md): Cholesky, LDLT, LU,
+- [Dense and sparse factorizations](javascript/factorizations.md): Cholesky, LDLT, LU,
   QR and LQ factors, solves, reconstruction and determinants.
 - [BLAS](javascript/blas.md): explicit BLAS levels 1–3 and packed/band calls.
 - [NumPy-style API](javascript/numpy.md): arrays, `matmul`/`dot`,
@@ -156,7 +156,7 @@ matrices.
   matrices and element types in the WASI build.
 - [Operations](webassembly/operations.md): products, solves, views,
   structured dispatch and workspaces.
-- [Factorizations](webassembly/factorizations.md): Cholesky, LDLT, LU,
+- [Dense and sparse factorizations](webassembly/factorizations.md): Cholesky, LDLT, LU,
   QR and LQ factors.
 - [BLAS](webassembly/blas.md): explicit levels 1–3 on the WASM kernels.
 - [NumPy-style API](webassembly/numpy.md): array helpers and `numpy.linalg`.
@@ -177,7 +177,7 @@ Learn the core API:
   vectors, column-major storage, coercion and complex promotion.
 - [Operations and workspaces](r/operations.md): the Julia `LinearAlgebra`-style
   functional API, solves, norms, threads, workspaces and library information.
-- [Factorizations](r/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+- [Dense and sparse factorizations](r/factorizations.md): Cholesky, LDLT, LU, QR and LQ
   factor objects, solves, reconstruction and determinants.
 - [BLAS calls](r/blas.md): explicit levels 1–3, band and packed routines.
 - [NumPy-style API](r/numpy.md): the `jabr_numpy` compatibility namespace,
@@ -187,7 +187,7 @@ Learn the core API:
 ## Go
 
 The Go package wraps `libjabr` through its C ABI with generic `Matrix[T]` and
-`Workspace[T]`, BLAS levels 1–3, dense factorizations, a Julia
+`Workspace[T]`, BLAS levels 1–3, dense and sparse factorizations, a Julia
 `LinearAlgebra`-style surface and a NumPy-style API.
 
 [**Go quick start →**](go/index.md) — install the package, let it build
@@ -199,7 +199,7 @@ Learn the core API:
   layouts, padded leading dimensions, zero-copy wrapping and complex scalars.
 - [Operations and BLAS](go/operations.md): workspaces, `Mul`/`Solve`/`Inv`,
   BLAS levels 1–3, options, threads and errors.
-- [Factorizations](go/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+- [Dense and sparse factorizations](go/factorizations.md): Cholesky, LDLT, LU, QR and LQ
   factor objects, solves, reconstruction and determinants.
 - [NumPy-style API](go/numpy.md): array creation, products, norms,
   factorizations and triangular solves.
@@ -208,7 +208,7 @@ Learn the core API:
 ## Rust
 
 The `jabr` Rust crate wraps `libjabr` through its C ABI with safe owned
-matrices, zero-copy views, BLAS levels 1–3, dense factorizations, a Julia
+matrices, zero-copy views, BLAS levels 1–3, dense and sparse factorizations, a Julia
 `LinearAlgebra`-style surface and a NumPy-style API.
 
 [**Rust quick start →**](rust/index.md) — add the crate, let `build.rs` build
@@ -220,7 +220,7 @@ Learn the core API:
   views, layouts, slices and complex scalars.
 - [Operations and BLAS](rust/operations.md): workspaces, `mul`/`solve`/`inv`,
   BLAS levels 1–3, options, threads and errors.
-- [Factorizations](rust/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+- [Dense and sparse factorizations](rust/factorizations.md): Cholesky, LDLT, LU, QR and LQ
   factor objects, solves, reconstruction and determinants.
 - [NumPy-style API](rust/numpy.md): `jabr` and `jabr::linalg` array, product,
   norm, factorization and triangular-solve functions.
@@ -229,7 +229,7 @@ Learn the core API:
 ## C++
 
 The header-only C++17 wrapper exposes `libjabr` with `Matrix<T>`/`Vector<T>`,
-operator-overloaded products and solves, dense factorizations, and a NumPy-style
+operator-overloaded products and solves, dense and sparse factorizations, and a NumPy-style
 `jabr::linalg` namespace.
 
 [**C++ quick start →**](cpp/index.md) — include `jabr/jabr.hpp`, let it build
@@ -241,7 +241,7 @@ Learn the core API:
   initializer lists, factories, arithmetic, complex scalars and aliases.
 - [Operations and BLAS](cpp/operations.md): workspaces, BLAS levels 1–3,
   default workspaces, threads and errors.
-- [Factorizations](cpp/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+- [Dense and sparse factorizations](cpp/factorizations.md): Cholesky, LDLT, LU, QR and LQ
   factor classes, solves, reconstruction and determinants.
 - [NumPy-style API](cpp/numpy.md): `jabr` and `jabr::linalg` array creation,
   products, norms, factorizations and triangular solves.
@@ -259,7 +259,7 @@ with Zig and multiply your first matrices.
   and basic operations.
 - [Operations and BLAS](csharp/operations.md): `Workspace`, BLAS levels 1–3,
   options and threads.
-- [Factorizations](csharp/factorizations.md): Cholesky, LDLT, LU, QR and
+- [Dense and sparse factorizations](csharp/factorizations.md): Cholesky, LDLT, LU, QR and
   LQ factor classes.
 - [NumPy-style API](csharp/numpy.md): `NumPy.Zeros`, `Matmul`, `Solve`,
   `Qr`, `Lu` and friends.
@@ -277,7 +277,7 @@ multiply your first matrices.
   basic operations.
 - [Operations and BLAS](java/operations.md): `Workspace`, BLAS levels 1–3,
   options and threads.
-- [Factorizations](java/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+- [Dense and sparse factorizations](java/factorizations.md): Cholesky, LDLT, LU, QR and LQ
   factor classes.
 - [NumPy-style API](java/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
   `lu` and friends.
@@ -295,7 +295,7 @@ and use them from Kotlin.
   conversions, transformations and errors.
 - [Operations and BLAS](kotlin/operations.md): `Workspace`, BLAS levels 1–3,
   options, threads and linear algebra helpers.
-- [Factorizations](kotlin/factorizations.md): Cholesky, LDLT, LU, QR and
+- [Dense and sparse factorizations](kotlin/factorizations.md): Cholesky, LDLT, LU, QR and
   LQ factor objects, solves, reconstruction and determinants.
 - [NumPy-style API](kotlin/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
   `lu` and friends.
@@ -313,7 +313,7 @@ Zig and multiply your first matrices.
   and basic operations.
 - [Operations and BLAS](swift/operations.md): `Workspace`, BLAS levels 1–3,
   options and threads.
-- [Factorizations](swift/factorizations.md): Cholesky, LDLT, LU, QR and
+- [Dense and sparse factorizations](swift/factorizations.md): Cholesky, LDLT, LU, QR and
   LQ factor structs.
 - [NumPy-style API](swift/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
   `lu` and friends.
@@ -332,7 +332,7 @@ multiply your first matrices.
   information, errors and linked libraries.
 - [Operations and BLAS](fortran/operations.md): `workspace`, BLAS levels 1–3,
   options and threads.
-- [Factorizations](fortran/factorizations.md): Cholesky, LDLT, LU, QR and
+- [Dense and sparse factorizations](fortran/factorizations.md): Cholesky, LDLT, LU, QR and
   LQ factor derived types.
 - [NumPy-style API](fortran/numpy.md): the `jabr_numpy` module, `matmul`,
   `solve`, `qr`, `lu`, `lq`, `slogdet` and LFortran notes.
@@ -348,7 +348,7 @@ multiply your first matrices.
 
 - [Matrices and vectors](fsharp/matrices.md)
 - [Operations and BLAS](fsharp/operations.md)
-- [Factorizations](fsharp/factorizations.md)
+- [Dense and sparse factorizations](fsharp/factorizations.md)
 - [NumPy-style API](fsharp/numpy.md)
 - [Full F# example](fsharp/examples.md)
 
@@ -362,7 +362,7 @@ The Mojo 1.3+ binding calls the C ABI through `std.ffi.external_call`, with a
 
 - [Matrices and vectors](mojo/matrices.md)
 - [Operations and BLAS](mojo/operations.md)
-- [Factorizations](mojo/factorizations.md)
+- [Dense and sparse factorizations](mojo/factorizations.md)
 - [NumPy-style API](mojo/numpy.md)
 - [Full Mojo example](mojo/examples.md)
 

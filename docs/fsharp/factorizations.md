@@ -1,4 +1,4 @@
-# Factorizations (F#)
+# Dense and sparse factorizations (F#)
 
 `Workspace` constructors return F# factor wrappers with Julia-style
 accessors, solves, reconstruction and determinants. All pivots and

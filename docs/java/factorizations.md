@@ -1,4 +1,4 @@
-# Factorizations (Java)
+# Dense and sparse factorizations (Java)
 
 ## Entry points
 

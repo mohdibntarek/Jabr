@@ -1,4 +1,4 @@
-# Factorizations and eigen/SVD
+# Dense and sparse factorizations, eigen/SVD
 
 Factor objects mirror the Zig/Julia API while exposing row-major NumPy arrays
 and 0-based permutations/pivots. Each constructor validates its input, copies

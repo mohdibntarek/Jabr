@@ -1,4 +1,4 @@
-# Factorizations (Swift)
+# Dense and sparse factorizations (Swift)
 
 ## Entry points
 

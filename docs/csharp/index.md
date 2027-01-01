@@ -52,7 +52,7 @@ architectures.
   basic matrix operations.
 - [Operations and BLAS](operations.md): workspaces, BLAS levels 1–3, options,
   threads and errors.
-- [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+- [Dense and sparse factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
   eigen and SVD factor objects, solves, reconstruction and determinants.
 - [NumPy-style API](numpy.md): array creation, products, norms, factorizations,
   `Eig`/`Eigh`/`Svd`, `Cond`/`MatrixRank`/`Pinv` and triangular solves.

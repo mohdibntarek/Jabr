@@ -1,4 +1,4 @@
-# Factorizations (C# / .NET)
+# Dense and sparse factorizations (C# / .NET)
 
 ## Entry points
 

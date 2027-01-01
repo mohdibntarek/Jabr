@@ -1,4 +1,4 @@
-# Factorizations (Mojo)
+# Dense and sparse factorizations (Mojo)
 
 `Workspace` methods return factor structs with Julia-style accessors, solves,
 reconstruction and determinants. Pivots and permutations are **0-based**.

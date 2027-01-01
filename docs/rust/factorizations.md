@@ -1,4 +1,4 @@
-# Factorizations and eigen/SVD
+# Dense and sparse factorizations, eigen/SVD
 
 The Rust wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ

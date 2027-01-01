@@ -1,4 +1,4 @@
-# Factorizations
+# Dense and sparse factorizations
 
 The Go wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ

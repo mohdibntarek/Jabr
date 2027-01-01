@@ -1,4 +1,4 @@
-# Factorizations (Kotlin)
+# Dense and sparse factorizations (Kotlin)
 
 `Workspace` constructors return factor objects with Julia-style accessors,
 solves, reconstruction and determinants. Pivots and permutations are

@@ -1,4 +1,4 @@
-# Factorizations (Fortran)
+# Dense and sparse factorizations (Fortran)
 
 ## Entry points
 

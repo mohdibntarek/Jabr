@@ -1,4 +1,4 @@
-# Dense factorizations and spectral decompositions
+# Dense and sparse factorizations and spectral decompositions
 
 Jabr provides dense **Cholesky**, **LDLᵀ** (unpivoted and Bunch–Kaufman),
 **LU** (partial pivoting), **QR** (unpivoted blocked and column-pivoted),

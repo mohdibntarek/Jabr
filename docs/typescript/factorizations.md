@@ -1,4 +1,4 @@
-# Factorizations and eigen/SVD
+# Dense and sparse factorizations, eigen/SVD
 
 Jabr provides dense Cholesky, LDLᵀ (unpivoted and Bunch–Kaufman), LU (partial
 pivoting), QR (optionally column-pivoted) and LQ factorizations, plus
