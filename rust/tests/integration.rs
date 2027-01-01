@@ -1018,13 +1018,14 @@ fn sparse_invalid_inputs_and_errors() {
     // Lower-only input matches the full matrix; upper-only is rejected.
     let lower =
         SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (1, 0, 1.0), (1, 1, 3.0)]).unwrap();
-    let full = SparseMatrix::from_triplets(
-        2,
-        2,
-        &[(0, 0, 4.0), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 3.0)],
-    )
-    .unwrap();
-    let xl = ws.sparse_cholesky(&lower).unwrap().solve_vec(&[5.0, 4.0]).unwrap();
+    let full =
+        SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (1, 0, 1.0), (0, 1, 1.0), (1, 1, 3.0)])
+            .unwrap();
+    let xl = ws
+        .sparse_cholesky(&lower)
+        .unwrap()
+        .solve_vec(&[5.0, 4.0])
+        .unwrap();
     check_sparse_residual(&full, &xl, &[5.0, 4.0]);
     let upper =
         SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (0, 1, 1.0), (1, 1, 3.0)]).unwrap();

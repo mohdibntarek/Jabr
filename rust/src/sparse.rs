@@ -67,9 +67,7 @@ impl<T: Scalar> SparseMatrix<T> {
     /// `validate` to report.
     fn sort_columns(&mut self) {
         let nnz = self.rowval.len();
-        if self.cols == usize::MAX
-            || self.colptr.len() != self.cols + 1
-            || self.values.len() != nnz
+        if self.cols == usize::MAX || self.colptr.len() != self.cols + 1 || self.values.len() != nnz
         {
             return;
         }
