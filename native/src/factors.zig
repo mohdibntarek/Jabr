@@ -106,14 +106,6 @@ fn validateMatrix(x: anytype) Error!void {
     if (x.data.len < need) return error.DimensionMismatch;
 }
 
-fn validateDense(comptime T: type, x: anytype, comptime what: []const u8) Error!void {
-    const X = @TypeOf(x);
-    checkScalar(T, X, what);
-    if (comptime mat.kindOf(X) != .dense)
-        @compileError(what ++ " must be a dense matrix, got " ++ @typeName(X));
-    try validateMatrix(x);
-}
-
 fn denseRef(comptime T: type, x: anytype) jabr.Blas3(T).MatRef {
     const X = @TypeOf(x);
     if (comptime !isMatrixLike(X))
@@ -152,14 +144,6 @@ fn FactorInput(comptime T: type) type {
         ref: B.MatRef,
         upper: bool,
         herm: bool,
-    };
-}
-
-fn DenseInput(comptime T: type) type {
-    const B = jabr.Blas3(T);
-    return struct {
-        ref: B.MatRef,
-        temp: ?mat.ColMajorMatrix(T) = null,
     };
 }
 
@@ -336,6 +320,9 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
     const ops = FactorOps(T);
     switch (comptime F.kind) {
         .cholesky => {
+            // A failed factorization (`check = false`) holds garbage past the
+            // failed pivot; solving with it would return a wrong answer.
+            if (self.info != 0) return error.NotPositiveDefinite;
             const L = self.L();
             try solveTri(T, ws, L, rhs.mat, threads);
             try solveTri(T, ws, L.adjoint(), rhs.mat, threads);
@@ -1285,6 +1272,7 @@ fn detFactor(comptime F: type, self: F) Error!F.Scalar {
     const ops = FactorOps(T);
     switch (comptime F.kind) {
         .cholesky => {
+            if (self.info != 0) return error.NotPositiveDefinite;
             var d = ops.one();
             var i: usize = 0;
             const n = self.data.rows;

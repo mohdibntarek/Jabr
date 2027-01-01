@@ -439,97 +439,6 @@ pub inline fn factAxpy(comptime T: type, y: [*]T, x: [*]const T, alpha: T, n: us
     }
 }
 
-inline fn factAxpy2(
-    comptime T: type,
-    y0: [*]T,
-    y1: [*]T,
-    x: [*]const T,
-    a0: T,
-    a1: T,
-    n: usize,
-) void {
-    if (T == f32 or T == f64) {
-        const vw: usize = comptime factVW(T);
-        const V = @Vector(vw, T);
-        const a0v: V = @splat(a0);
-        const a1v: V = @splat(a1);
-        var i: usize = 0;
-        while (i + vw <= n) : (i += vw) {
-            const xp: *align(1) const V = @ptrCast(x + i);
-            const p0: *align(1) V = @ptrCast(y0 + i);
-            const p1: *align(1) V = @ptrCast(y1 + i);
-            const xv = xp.*;
-            p0.* = @mulAdd(V, a0v, xv, p0.*);
-            p1.* = @mulAdd(V, a1v, xv, p1.*);
-        }
-        while (i < n) : (i += 1) {
-            y0[i] = @mulAdd(T, a0, x[i], y0[i]);
-            y1[i] = @mulAdd(T, a1, x[i], y1[i]);
-        }
-    } else if (T == jabr.ComplexF64) {
-        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
-    } else if (T == jabr.ComplexF32) {
-        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
-    } else {
-        const ops = FactorOps(T);
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
-            y0[i] = ops.mulAdd(a0, x[i], y0[i]);
-            y1[i] = ops.mulAdd(a1, x[i], y1[i]);
-        }
-    }
-}
-
-inline fn factAxpy3(
-    comptime T: type,
-    y0: [*]T,
-    y1: [*]T,
-    y2: [*]T,
-    x: [*]const T,
-    a0: T,
-    a1: T,
-    a2: T,
-    n: usize,
-) void {
-    if (T == f32 or T == f64) {
-        const vw: usize = comptime factVW(T);
-        const V = @Vector(vw, T);
-        const a0v: V = @splat(a0);
-        const a1v: V = @splat(a1);
-        const a2v: V = @splat(a2);
-        var i: usize = 0;
-        while (i + vw <= n) : (i += vw) {
-            const xp: *align(1) const V = @ptrCast(x + i);
-            const p0: *align(1) V = @ptrCast(y0 + i);
-            const p1: *align(1) V = @ptrCast(y1 + i);
-            const p2: *align(1) V = @ptrCast(y2 + i);
-            const xv = xp.*;
-            p0.* = @mulAdd(V, a0v, xv, p0.*);
-            p1.* = @mulAdd(V, a1v, xv, p1.*);
-            p2.* = @mulAdd(V, a2v, xv, p2.*);
-        }
-        while (i < n) : (i += 1) {
-            y0[i] = @mulAdd(T, a0, x[i], y0[i]);
-            y1[i] = @mulAdd(T, a1, x[i], y1[i]);
-            y2[i] = @mulAdd(T, a2, x[i], y2[i]);
-        }
-    } else if (T == jabr.ComplexF64) {
-        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
-        factCAxpy64(y2, x, a2, n);
-    } else if (T == jabr.ComplexF32) {
-        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
-        factCAxpy32(y2, x, a2, n);
-    } else {
-        const ops = FactorOps(T);
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
-            y0[i] = ops.mulAdd(a0, x[i], y0[i]);
-            y1[i] = ops.mulAdd(a1, x[i], y1[i]);
-            y2[i] = ops.mulAdd(a2, x[i], y2[i]);
-        }
-    }
-}
-
 inline fn factAxpy4(
     comptime T: type,
     y0: [*]T,
@@ -2142,13 +2051,6 @@ fn qrPivotedFast(
     }
 }
 
-fn qrUnblocked(comptime T: type, p: [*]T, ld: usize, m: usize, n: usize, tau: []T, piv: []usize, comptime base: IndexBase, pivot: bool) void {
-    _ = pivot;
-    qrPanelFast(T, p, ld, 0, 0, m, n, tau);
-    var i: usize = 0;
-    while (i < n) : (i += 1) piv[i] = encodeIndex(base, i);
-}
-
 fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize, m: usize, n: usize, tau: []T, piv: []usize, comptime base: IndexBase, threads: usize) !void {
     const B = jabr.Blas3(T);
     const ops = FactorOps(T);
@@ -2432,22 +2334,6 @@ fn ldltUnpivoted(
     // was zeroed up front and only its diagonal is written.
     var i: usize = 0;
     while (i < n) : (i += 1) lp[i + i * ld] = ops.one();
-}
-
-fn swapSymTrailing(comptime T: type, p: [*]T, ld: usize, pos1: usize, pos2: usize, kstart: usize, n: usize) void {
-    if (pos1 == pos2) return;
-    var j = kstart;
-    while (j < n) : (j += 1) {
-        const a = p[pos1 + j * ld];
-        p[pos1 + j * ld] = p[pos2 + j * ld];
-        p[pos2 + j * ld] = a;
-    }
-    var i = kstart;
-    while (i < n) : (i += 1) {
-        const a = p[i + pos1 * ld];
-        p[i + pos1 * ld] = p[i + pos2 * ld];
-        p[i + pos2 * ld] = a;
-    }
 }
 
 inline fn symGet(comptime T: type, p: [*]const T, ld: usize, i: usize, j: usize, herm: bool) T {

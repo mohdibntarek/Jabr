@@ -111,10 +111,22 @@ fn Api(comptime T: type) type {
             };
         }
 
+        /// Whether a `rows x cols` descriptor with leading dimension `ld`
+        /// spans an addressable byte range. A too-small `ld` is left to the
+        /// kernels, which report it as a dimension mismatch.
+        fn spanFits(comptime E: type, rows: usize, cols: usize, ld: usize, lay: jabr.Layout) bool {
+            const inner = if (lay == .row_major) cols else rows;
+            if (rows == 0 or cols == 0 or ld < inner) return true;
+            const len = jabr.matrix.requiredLen(rows, cols, ld, lay) catch return false;
+            const bytes = std.math.mul(usize, len, @sizeOf(E)) catch return false;
+            return bytes <= std.math.maxInt(isize);
+        }
+
         fn ref(m: ?*const Mat) ?B.MatRef {
             const d = m orelse return null;
             const lay = layoutOf(d.layout) orelse return null;
             if (d.data == null and d.rows != 0 and d.cols != 0) return null;
+            if (!spanFits(T, d.rows, d.cols, d.ld, lay)) return null;
             const p: [*]const T = if (d.data) |q| @ptrCast(@alignCast(q)) else @ptrFromInt(@alignOf(T));
             return .{ .ptr = p, .rows = d.rows, .cols = d.cols, .ld = d.ld, .layout = lay };
         }
@@ -242,7 +254,9 @@ fn Api(comptime T: type) type {
             return .{ .band = .{ .ab = mut(ab) orelse return null, .m = m, .kl = kl, .ku = ku } };
         }
         fn pack(ap: ?*anyopaque, n: usize, upper: c_int) ?V12.Storage {
-            const len = n * (n + 1) / 2;
+            const np1 = std.math.add(usize, n, 1) catch return null;
+            const len = (std.math.mul(usize, n, np1) catch return null) / 2;
+            _ = std.math.mul(usize, len, @sizeOf(T)) catch return null;
             if (len == 0) return .{ .pack = .{ .data = &.{}, .n = n, .upper = upper != 0 } };
             const p: [*]T = @ptrCast(@alignCast(ap orelse return null));
             return .{ .pack = .{ .data = p[0..len], .n = n, .upper = upper != 0 } };
@@ -534,6 +548,7 @@ fn Api(comptime T: type) type {
             if (vectors) |vp| {
                 const lay = layoutOf(vp.layout) orelse return bad;
                 if (vp.data == null and vp.rows != 0 and vp.cols != 0) return bad;
+                if (!spanFits(RealC, vp.rows, vp.cols, vp.ld, lay)) return bad;
                 const p: [*]RealC = if (vp.data) |q| @ptrCast(@alignCast(q)) else @ptrFromInt(@alignOf(RealC));
                 vmat = .{ .ptr = p, .rows = vp.rows, .cols = vp.cols, .ld = vp.ld, .layout = lay };
             }

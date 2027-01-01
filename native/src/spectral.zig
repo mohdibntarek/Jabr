@@ -190,10 +190,6 @@ inline fn matGet(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize) 
     return if (a.layout == .col_major) a.ptr[i + j * a.ld] else a.ptr[i * a.ld + j];
 }
 
-inline fn matSet(comptime T: type, a: jabr.Blas3(T).MatMut, i: usize, j: usize, v: T) void {
-    if (a.layout == .col_major) a.ptr[i + j * a.ld] = v else a.ptr[i * a.ld + j] = v;
-}
-
 fn symRead(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize, upper: bool, herm: bool) T {
     const ops = FactorOps(T);
     const selected = if (upper) i <= j else i >= j;
@@ -506,17 +502,6 @@ fn tridiagQR(
 // ---------------------------------------------------------------------------
 // Divide-and-conquer real symmetric tridiagonal eigensolver (Cuppen/LAPACK)
 // ---------------------------------------------------------------------------
-
-fn dcSecular(comptime R: type, shift: R, mu: R, d: []const R, z: []const R, rho_recip: R, n: usize) R {
-    const ro = FactorOps(R);
-    var res = rho_recip;
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const zi = z[i];
-        res = ro.add(res, ro.mul(zi, ro.div(zi, ro.sub(ro.sub(d[i], shift), mu))));
-    }
-    return res;
-}
 
 fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, left: R, right: R, last: bool, n: usize) jabr.Error!struct { shift: R, mu: R } {
     const ro = FactorOps(R);
@@ -2413,33 +2398,6 @@ fn givensC(comptime C: type, a: C, b: C) struct { c: @TypeOf(a.re), s: C } {
     const c = ro.div(aa, r);
     const s = ops.div(ops.mul(a, ops.conj(b)), ops.fromReal(ro.mul(r, aa)));
     return .{ .c = c, .s = s };
-}
-
-fn leftRotC(comptime C: type, comptime R: type, m: [*]C, ld: usize, k: usize, k1: usize, c0: usize, c1: usize, c: R, s: C) void {
-    const ops = FactorOps(C);
-    const ct = ops.fromReal(c);
-    const ns = ops.neg(ops.conj(s));
-    var j = c0;
-    while (j < c1) : (j += 1) {
-        const a = m[k + j * ld];
-        const b = m[k1 + j * ld];
-        m[k + j * ld] = ops.mulAdd(ct, a, ops.mul(s, b));
-        m[k1 + j * ld] = ops.mulAdd(ns, a, ops.mul(ct, b));
-    }
-}
-
-fn rightRotHC(comptime C: type, comptime R: type, m: [*]C, ld: usize, k: usize, k1: usize, r0: usize, r1: usize, c: R, s: C) void {
-    const ops = FactorOps(C);
-    const ct = ops.fromReal(c);
-    const cs = ops.conj(s);
-    const ns = ops.neg(s);
-    var i = r0;
-    while (i < r1) : (i += 1) {
-        const a = m[i + k * ld];
-        const b = m[i + k1 * ld];
-        m[i + k * ld] = ops.mulAdd(ct, a, ops.mul(cs, b));
-        m[i + k1 * ld] = ops.mulAdd(ns, a, ops.mul(ct, b));
-    }
 }
 
 // Scratch-using Hessenberg reduction; callers supply the workspace allocator.

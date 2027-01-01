@@ -154,6 +154,10 @@ test "ergonomic factorizations: Cholesky" {
     defer Fn.free(al);
     try testing.expect(!Fn.issuccess());
     try testing.expect(Fn.info > 0);
+    // The failed factor must not yield a determinant or a solution.
+    try testing.expectError(error.NotPositiveDefinite, Fn.det());
+    var rhs = [_]f64{ 1, 1 };
+    try testing.expectError(error.NotPositiveDefinite, Fn.ldiv(&ws, jabr.vector(rhs[0..]), .{}));
 }
 
 test "ergonomic factorizations: LDLT" {

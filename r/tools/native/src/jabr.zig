@@ -2280,16 +2280,6 @@ pub fn Blas3(comptime Real: type) type {
                 for (0..vw) |i| m[i] = if (i < vw / 2) @intCast(2 * i + 1) else ~@as(i32, @intCast(2 * (i - vw / 2) + 1));
                 break :blk m;
             };
-            const pair_re_mask: Mask = blk: {
-                var m: [vw]i32 = undefined;
-                for (0..vw) |i| m[i] = if (i % 2 == 0) @intCast(i) else ~@as(i32, @intCast(i - 1));
-                break :blk m;
-            };
-            const pair_im_mask: Mask = blk: {
-                var m: [vw]i32 = undefined;
-                for (0..vw) |i| m[i] = if (i % 2 == 0) @intCast(i + 1) else ~@as(i32, @intCast(i));
-                break :blk m;
-            };
             /// Even lanes of v0 then even lanes of v1 (real parts of the
             /// interleaved complex numbers in v0, v1).
             inline fn splitRe(v0: CV, v1: CV) CV {
@@ -2298,12 +2288,6 @@ pub fn Blas3(comptime Real: type) type {
             /// Odd lanes of v0 then odd lanes of v1 (imaginary parts).
             inline fn splitIm(v0: CV, v1: CV) CV {
                 return @shuffle(R, v0, v1, split_im_mask);
-            }
-            inline fn pairRe(v0: CV, v1: CV) CV {
-                return @shuffle(R, v0, v1, pair_re_mask);
-            }
-            inline fn pairIm(v0: CV, v1: CV) CV {
-                return @shuffle(R, v0, v1, pair_im_mask);
             }
 
             inline fn transposeCV(x: [vw]CV) [vw]CV {
@@ -13291,6 +13275,12 @@ pub fn Blas3(comptime Real: type) type {
             if (ld < inner) return error.DimensionMismatch;
         }
 
+        inline fn hasZeroImag(x: Real) bool {
+            if (comptime real_scalar == Real) return true;
+            if (comptime @hasDecl(Real, "imagPart") and @typeInfo(real_scalar) == .float) return Real.imagPart(x) == 0;
+            return ops.isZero(ops.sub(x, ops.conj(x)));
+        }
+
         inline fn isCol(layout: Layout) bool {
             return layout == .col_major;
         }
@@ -13369,6 +13359,10 @@ pub fn Blas3(comptime Real: type) type {
                 try checkLd(bb.rows, bb.cols, bb.ld, bb.layout);
                 if (opRows(bb, rtr) != n or opCols(bb, rtr) != k) return error.DimensionMismatch;
             }
+            // HERK/HER2K are only Hermitian for a real beta (and a real alpha
+            // in HERK); anything else would be silently projected away.
+            if (herm and (!hasZeroImag(beta) or (b == null and !hasZeroImag(alpha))))
+                return error.InvalidArgument;
             const req = try resolveThreads(ws, threads);
             if (n == 0) return;
             if (herm and (k == 0 or ops.isZero(alpha)) and ops.isOne(beta)) return;
@@ -14381,6 +14375,26 @@ test "blas3 TRSM alpha=0 zero-fills X" {
     try f64blas.trsmUpper(&ws, &l, 2, &x, 1, 2, 1, 0, 1);
     try std.testing.expectEqual(@as(f64, 0), x[0]);
     try std.testing.expectEqual(@as(f64, 0), x[1]);
+}
+
+test "blas3 Hermitian rank-k updates reject a non-real beta or HERK alpha" {
+    const B = Blas3(ComplexF64);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var abuf = [_]ComplexF64{ .{ .re = 1, .im = 2 }, .{ .re = 3, .im = -1 } };
+    var cbuf = [_]ComplexF64{ .{ .re = 1, .im = 0 }, .{ .re = 0, .im = 0 }, .{ .re = 0, .im = 0 }, .{ .re = 1, .im = 0 } };
+    const a = B.MatRef{ .ptr = &abuf, .rows = 2, .cols = 1, .ld = 1, .layout = .row_major };
+    const c = B.MatMut{ .ptr = &cbuf, .rows = 2, .cols = 2, .ld = 2, .layout = .row_major };
+    const one = ComplexF64{ .re = 1, .im = 0 };
+    const cplx = ComplexF64{ .re = 1, .im = 0.5 };
+    // HERK: complex alpha or beta.
+    try std.testing.expectError(error.InvalidArgument, B.rankkStrided(&ws, c, true, true, a, false, false, null, false, false, cplx, one, 1));
+    try std.testing.expectError(error.InvalidArgument, B.rankkStrided(&ws, c, true, true, a, false, false, null, false, false, one, cplx, 1));
+    // HER2K: complex beta is rejected, complex alpha is valid.
+    try std.testing.expectError(error.InvalidArgument, B.rankkStrided(&ws, c, true, true, a, false, false, a, false, false, one, cplx, 1));
+    try B.rankkStrided(&ws, c, true, true, a, false, false, a, false, false, cplx, one, 1);
+    // Symmetric updates accept any complex scalars.
+    try B.rankkStrided(&ws, c, true, false, a, false, false, null, false, false, cplx, cplx, 1);
 }
 
 test "blas3 invalid thread count is rejected" {

@@ -70,7 +70,10 @@ return `JABR_INVALID_ARGUMENT`; nothing aborts.
 caller-owned buffer in `JABR_ROW_MAJOR` (element `data[i*ld + j]`) or
 `JABR_COL_MAJOR` (element `data[j*ld + i]`) layout. Operands of one call may
 use any mix of layouts, and nothing is copied. Outputs must not overlap
-inputs.
+inputs. A descriptor whose span (`(rows-1)*ld + cols` elements for row-major,
+`(cols-1)*ld + rows` for column-major) overflows the address space returns
+`JABR_INVALID_ARGUMENT`; the same holds for packed storage whose
+`n*(n+1)/2` elements overflow.
 
 **Vectors.** A `jabr_vector {data, len, inc}` has a signed stride with BLAS
 semantics. `data` points at the lowest-addressed element; for `inc < 0`,
@@ -110,7 +113,7 @@ Level 3 (workspace, multi-threaded):
 |---|---|
 | `gemm(ws, c, a, op_a, b, op_b, alpha, beta, threads)` | `C = α op(A) op(B) + β C` |
 | `gemmt(ws, c, upper, a, op_a, b, op_b, alpha, beta, threads)` | one triangle of the same |
-| `rankk(ws, c, upper, herm, a, op_a, b, op_b, alpha, beta, threads)` | SYRK/SYR2K/HERK/HER2K: `b == NULL` selects the rank-k form |
+| `rankk(ws, c, upper, herm, a, op_a, b, op_b, alpha, beta, threads)` | SYRK/SYR2K/HERK/HER2K: `b == NULL` selects the rank-k form; Hermitian updates (`herm != 0`) return `JABR_INVALID_ARGUMENT` for a non-real `beta` (or a non-real `alpha` in HERK) |
 | `symm(ws, c, a, upper, herm, conj_a, b, op_b, alpha, beta, side_left, threads)` | SYMM/HEMM |
 | `trmm(ws, a, upper, op_a, unit, x, alpha, side_left, threads)`, `trsm(...)` | TRMM / TRSM in place |
 

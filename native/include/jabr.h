@@ -161,8 +161,9 @@ size_t jabr_scalar_align(const char *name);
  *   herm == 0, b != NULL: C = alpha*L*R^T + alpha*R*L^T + beta*C  (SYR2K)
  *   herm != 0, b == NULL: C = alpha*L*L^H + beta*C                (HERK)
  *   herm != 0, b != NULL: C = alpha*L*R^H + conj(alpha)*R*L^H + beta*C (HER2K)
- * Hermitian updates take a real beta (and a real alpha for HERK) and set
- * the diagonal imaginary parts to zero.
+ * Hermitian updates take a real beta (and a real alpha for HERK; a nonzero
+ * imaginary part returns JABR_INVALID_ARGUMENT) and set the diagonal
+ * imaginary parts to zero.
  * jabr_status jabr_<t>_rankk(jabr_workspace *ws, const jabr_matrix *c,
  *     int upper, int herm, const jabr_matrix *a, int op_a,
  *     const jabr_matrix *b, int op_b, const T *alpha, const T *beta,
