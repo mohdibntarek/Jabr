@@ -355,36 +355,42 @@ end
     end
 end
 
-@testset "Factor storage padding ($fam)" for fam in FAMILIES
-    # Column strides that are a multiple of 1 KiB get a one-cache-line pad
-    # (power-of-two cache-set aliasing); other heights stay tight, so short
-    # wide factors do not grow by the pad per column.
+@testset "Factor storage is tight ($fam)" for fam in FAMILIES
+    # Kernels run on storage padded by one cache line when a column is a
+    # multiple of 1 KiB (power-of-two cache-set aliasing), but returned
+    # factors are compacted in place, so `unbox` works at every size.
     for (T, n) in ((Float64, 128), (Float32, 256), (ComplexF64, 64), (ComplexF32, 128))
-        A = fact_data(T, n, n, 3.0) + T(2n) * eye_like(T, n)
-        r = fact_tol(T) * 400
-        F = Jabr.lu(wrap(fam, A))
-        @test F.data.ld == n + 64 ÷ sizeof(T)
-        @test isapprox(Matrix(F.L) * Matrix(F.U), A[F.p, :]; rtol=r, atol=r)
-        @test_throws ArgumentError unbox(F.data)
-        Q = Jabr.qr(wrap(fam, A))
-        @test isapprox(Matrix(Q), A; rtol=r, atol=r)
-        H = A + A'
-        L = Jabr.ldlt(wrap(fam, H); pivot=true)
-        @test isapprox(Matrix(L), H; rtol=r, atol=r)
-        C = Jabr.cholesky(wrap(fam, H))
-        @test C.data.ld == n + 64 ÷ sizeof(T)
-        @test isapprox(Matrix(C), H; rtol=r, atol=r)
+        @test Jabr._factor_ld_pad(T, n) > 0
+        for nn in (n - 1, n)
+            A = fact_data(T, nn, nn, 3.0) + T(2nn) * eye_like(T, nn)
+            r = fact_tol(T) * 400
+            F = Jabr.lu(wrap(fam, A))
+            @test F.data.ld == nn
+            @test unbox(F.data) isa Matrix{T}
+            @test isapprox(Matrix(F.L) * Matrix(F.U), A[F.p, :]; rtol=r, atol=r)
+            Q = Jabr.qr(wrap(fam, A); pivot=true)
+            @test Q.data.ld == nn
+            @test isapprox(Matrix(Q), A; rtol=r, atol=r)
+            Lq = Jabr.lq(wrap(fam, A))
+            @test isapprox(Matrix(Lq), A; rtol=r, atol=r)
+            H = A + A'
+            L = Jabr.ldlt(wrap(fam, H); pivot=true)
+            @test L.Lmat.ld == nn
+            @test isapprox(Matrix(L), H; rtol=r, atol=r)
+            C = Jabr.cholesky(wrap(fam, H))
+            @test unbox(C.data) isa Matrix{T}
+            @test isapprox(Matrix(C), H; rtol=r, atol=r)
+        end
     end
-    W = Jabr.qr(wrap(fam, fact_data(Float32, 1, 300)))
-    @test W.data.ld == 1
+    # Padding is bounded: short columns are never padded.
+    @test Jabr._factor_ld_pad(Float32, 1) == 0
     E = Jabr.eigen(wrap(fam, fact_data(Float64, 128, 128) |> M -> M + M'); hermitian=true)
-    @test E.vectors.ld == 128
     @test unbox(E.vectors) isa Matrix{Float64}
     S = Jabr.svd(wrap(fam, fact_data(Float64, 128, 64)))
     @test unbox(S.U) isa Matrix{Float64}
 end
 
-@testset "Abstract element types skip factor padding" begin
+@testset "Factorizations accept abstract element types" begin
     # Padding only applies to fixed-size scalars; abstract element types
     # must not hit `sizeof`.
     A = Real[4 1; 1 3]

@@ -61,10 +61,10 @@ _real_type(::Type{T}) where {T} = typeof(real(zero(T)))
 # when the column stride is a multiple of 1 KiB (e.g. power-of-two sizes from
 # 128 Float64 rows), every row of the transposed (row-major) kernel view maps
 # to the same few cache sets. Padding the leading dimension breaks that
-# aliasing while keeping every factor layout-typed and zero-copy (the factor
-# is a view with ld = m + pad, so `unbox` of such a factor throws). Other
-# heights are left tight, which bounds the extra memory to 64 bytes per KiB
-# of column.
+# aliasing while the kernels run. Before a factor is returned,
+# `_tight_factor` shifts its columns in place to ld = m, so public factor
+# storage is always tight (and `unbox`-able). Other heights are never padded,
+# which bounds the extra memory to 64 bytes per KiB of column.
 @inline function _factor_ld_pad(::Type{T}, m::Int) where {T}
     pad = if T === Float64
         8
@@ -98,6 +98,27 @@ function _factor_alloc_like(A, ::Type{T}, m::Int, n::Int, padded::Bool=true) whe
 end
 function _dense_factor_alloc_like(A, ::Type{T}, m::Int, n::Int) where {T}
     return _factor_alloc_like(A, T, m, n)
+end
+
+# Make a factor computed in padded storage (`_factor_alloc_like`) tight: move
+# each column down to stride `m` inside the same buffer (left to right, so a
+# column never overwrites one that has not moved yet; `unsafe_copyto!` on
+# pointers is a memmove) and return a tight matrix over that memory. Only
+# call it on fresh factor storage nothing else references.
+function _tight_factor(F::AbstractLayoutMatrix{T,ColMajor}) where {T}
+    m, n, ld = F.rows, F.cols, F.ld
+    ld == m && return F
+    GC.@preserve F begin
+        p = pointer(F)
+        for j in 1:(n - 1)
+            unsafe_copyto!(p + j * m * sizeof(T), p + j * ld * sizeof(T), m)
+        end
+    end
+    return if F isa Zig.LayoutMatrix
+        Zig.LayoutMatrix{T,ColMajor}(F.mem, F.offset, m, n, m)
+    else
+        Julia.LayoutMatrix{T,ColMajor}(F.mem, F.offset, m, n, m)
+    end
 end
 
 # Tight (unpadded) column-major output of the same family as A, for results
@@ -2279,12 +2300,12 @@ function cholesky(
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
-        return CholeskyFactor(Fz, info)
+        return CholeskyFactor(_tight_factor(Fz), info)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         _copy_lower_sym!(F, P, upper, herm)
         info = _jl_cholesky!(F, check, threads, w)
-        return CholeskyFactor(F, info)
+        return CholeskyFactor(_tight_factor(F), info)
     end
 end
 
@@ -2371,7 +2392,7 @@ function ldlt(
             )
             _ldlt_compact_from_dense!(Ddiag, Dsub, Dz, block2)
         end
-        return LDLTFactor(Lz, Ddiag, Dsub, p, block2, info, :L, herm)
+        return LDLTFactor(_tight_factor(Lz), Ddiag, Dsub, p, block2, info, :L, herm)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivot
@@ -2406,7 +2427,7 @@ function ldlt(
                 end
             end
         end
-        return LDLTFactor(L, Ddiag, Dsub, p, block2, info, :L, herm)
+        return LDLTFactor(_tight_factor(L), Ddiag, Dsub, p, block2, info, :L, herm)
     end
 end
 
@@ -2454,12 +2475,12 @@ function lu(
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_lu_factor!(Fz, A, p, ipiv, check, w, threads)
-        return LUFactor(Fz, p, ipiv, m, n, info)
+        return LUFactor(_tight_factor(Fz), p, ipiv, m, n, info)
     else
         _copy_matrix!(F, A)
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _jl_lu!(F, p, ipiv, check, threads, w)
-        return LUFactor(F, p, ipiv, m, n, info)
+        return LUFactor(_tight_factor(F), p, ipiv, m, n, info)
     end
 end
 
@@ -2502,7 +2523,7 @@ function qr(
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_qr_factor!(Fz, A, tau, p, pivoted, w, threads)
-        return QRFactor(Fz, tau, p, m, n, full, pivoted, info)
+        return QRFactor(_tight_factor(Fz), tau, p, m, n, full, pivoted, info)
     else
         _copy_matrix!(F, A)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2516,7 +2537,7 @@ function qr(
         else
             info = _jl_qr_blocked!(F, tau, p, threads, w)
         end
-        return QRFactor(F, tau, p, m, n, full, pivoted, info)
+        return QRFactor(_tight_factor(F), tau, p, m, n, full, pivoted, info)
     end
 end
 
@@ -2612,7 +2633,7 @@ function _qr_factor_inplace(At::AbstractMatrix{T}; threads::Integer, ws=nothing)
     else
         info = _jl_qr_blocked!(At, tau, p, threads, w)
     end
-    return QRFactor(At, tau, p, m, n, false, false, info)
+    return QRFactor(_tight_factor(At), tau, p, m, n, false, false, info)
 end
 
 function lq(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)

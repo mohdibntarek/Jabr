@@ -127,13 +127,9 @@ and Bunch–Kaufman's `block2` vector marking the first row of each 2×2 block.
 The triangular factor `L` is unit lower; `D` stores the 1×1/2×2 block diagonal
 (including the conjugate upper entry of a Hermitian 2×2 block).
 
-Factor storage (`F.factors`/`F.data` and the matrices behind `L`, `U`, `R`)
-is column-major. For `Float32`, `Float64`, `ComplexF32` and `ComplexF64`,
-when a column is a multiple of 1 KiB long (for example 128 or 1024 `Float64`
-rows), the storage gets one extra cache line (64 bytes) per column to avoid
-cache-set aliasing in the factorization kernels. Such a factor has
-`ld > rows`, so `unbox` on it throws; use `Matrix(...)` to copy it.
-Eigenvectors and singular vectors are always stored without padding.
+Factor storage (`F.factors`/`F.data` and the matrices behind `L`, `U`, `R`),
+eigenvectors and singular vectors are tight column-major matrices
+(`ld == rows`), so `unbox` returns them without a copy.
 
 ### Determinants and status
 
