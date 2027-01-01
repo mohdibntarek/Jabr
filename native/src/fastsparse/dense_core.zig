@@ -124,7 +124,7 @@ fn scaledNorm2(v: []const Real) Real {
 
 // ===========================================================================
 // Deterministic chunked work sharing (shared by the dense blocked paths of
-// `dense_core`, `chol_blocked`, `lu_structured` and `qr_structured`)
+// `dense_core`, `chol_supernodal`, `lu_structured` and `qr_core`)
 // ===========================================================================
 
 /// Largest worker count accepted by `runChunked` (matches the other backends).
