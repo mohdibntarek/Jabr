@@ -12,7 +12,11 @@ Using Kotlin/JVM? See the [Kotlin quick start](../kotlin/index.md).
 - **JDK 22+** (tested with JDK 25); FFM is a restricted API, so run with
   `--enable-native-access=ALL-UNNAMED` (or declare the module in
   `module-info.java`)
-- **Zig 0.17+** for automatic native builds (or a prebuilt `libjabr`)
+- **Nothing else**: the first use builds `libjabr` with the Zig release Jabr
+  pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory only you can write to) and checked against its
+  SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
+  0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
+  can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (SHA-256 object format)
 
 From the repository root:
@@ -37,8 +41,8 @@ prebuilt library.
    `native/src/**/*.zig`; when `JABR_TYPES` is explicit, Zig's `libjabr.types`
    record must match.
 3. Missing or stale libraries are built with
-   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
-   `zig`). `JABR_TYPES` defaults to `all`.
+   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). `JABR_TYPES` defaults to `all`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` (`0`/`false` disables automatic

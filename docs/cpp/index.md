@@ -15,7 +15,11 @@ The header is `cpp/include/jabr/jabr.hpp`.
 ## Requirements
 
 - **C++17** compiler (GCC, Clang or MSVC)
-- **Zig 0.17+** for the automatic native build (or a prebuilt `libjabr`)
+- **Nothing else**: the first use builds `libjabr` with the Zig release Jabr
+  pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory only you can write to) and checked against its
+  SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
+  0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
+  can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
 
 ## Install and build
@@ -52,12 +56,13 @@ flag is baked in. On first use:
 2. Otherwise the header finds the repository's `native/` directory from the
    header's compile-time path (or the working directory/`JABR_NATIVE_DIR`),
    checks `native/zig-out/lib/libjabr.*`, and compares its mtime against
-   `native/src/**/*.zig`, `build.zig` and `jabr.h`. A fresh existing library is
-   reused even if it was built manually without a marker; if `JABR_TYPES` is
-   set explicitly, the marker must match.
+   `native/src/**/*.zig`, `build.zig` and `jabr.h`. An existing library is
+   reused while it is not older than those sources and its types record
+   (`native/zig-out/lib/libjabr.types`, written by `zig build lib`) lists
+   every type in `JABR_TYPES`; otherwise it is rebuilt.
 3. If missing or stale it runs `zig build lib -Dtypes=<types>` in `native/`
-   with `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `all`, matching
-   the Zig C ABI), then writes the marker. Zig builds for the host OS/CPU, so
+   with `JABR_ZIG` (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`) and `JABR_TYPES` (default `all`, matching
+   the Zig C ABI), keeping every type the existing library had. Zig builds for the host OS/CPU, so
    the same header works on x86-64, aarch64, RISC-V and other Zig targets.
 
 Environment controls parallel the Julia and Python wrappers:
@@ -68,7 +73,7 @@ Environment controls parallel the Julia and Python wrappers:
 | `JABR_LIB` | Explicit prebuilt shared library file or directory; disables auto-build. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild in a source checkout. |
-| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
+| `JABR_ZIG` | Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 
 `zig build lib` records the compiled scalar types in

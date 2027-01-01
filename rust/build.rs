@@ -346,6 +346,142 @@ fn zig_target_args(target: &str, host: &str) -> ZigTarget {
     }
 }
 
+/// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+/// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+/// it, verified against the pinned SHA-256, and prints its path. `Ok(None)`
+/// when JABR_ZIG_DOWNLOAD=0 turns downloading off (`zig` on PATH is used
+/// instead). The script's messages go to stderr, which cargo shows when the
+/// build fails.
+fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
+    let tools = native.join("tools");
+    let (script, mut cmd) = if cfg!(windows) {
+        let script = tools.join("fetch-zig.ps1");
+        // By its full path: a bare `powershell` is also looked up in the
+        // current directory, which may hold a planted one.
+        let root = env::var_os("SystemRoot")
+            .or_else(|| env::var_os("windir"))
+            .ok_or("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")?;
+        let mut cmd = Command::new(
+            PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ]);
+        cmd.arg(&script);
+        (script, cmd)
+    } else {
+        let script = tools.join("fetch-zig.sh");
+        // /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        // empty entry.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg(&script);
+        (script, cmd)
+    };
+    if !script.is_file() {
+        return Err(format!(
+            "{}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary",
+            script.display()
+        ));
+    }
+    cmd.stderr(std::process::Stdio::inherit());
+    let out = cmd
+        .output()
+        .map_err(|e| format!("could not run {}: {e}", script.display()))?;
+    if out.status.code() == Some(3) {
+        return Ok(None);
+    }
+    // The last nonblank line, as raw bytes on Unix: a path need not be UTF-8.
+    let line = out
+        .stdout
+        .split(|b| *b == b'\n')
+        .map(|l| {
+            // trim_ascii is newer than the crate's rust-version.
+            let start = l.iter().position(|b| !b.is_ascii_whitespace());
+            let end = l.iter().rposition(|b| !b.is_ascii_whitespace());
+            match (start, end) {
+                (Some(a), Some(b)) => &l[a..=b],
+                _ => &l[..0],
+            }
+        })
+        .rfind(|l| !l.is_empty())
+        .unwrap_or(&[]);
+    if !out.status.success() || line.is_empty() {
+        return Err(
+            "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
+                .to_string(),
+        );
+    }
+    #[cfg(unix)]
+    let path = PathBuf::from(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(line));
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8_lossy(line).into_owned());
+    // fetch-zig always prints an absolute path to a file; anything else is
+    // not run (Zig runs inside native/, where a relative path names another
+    // file).
+    if !path.is_absolute() || !path.is_file() {
+        return Err(format!(
+            "{} printed {:?}, which is not an absolute path to a file",
+            script.display(),
+            path
+        ));
+    }
+    Ok(Some(path))
+}
+
+/// A bare command name looked up in the absolute PATH entries only (on
+/// Windows with .exe/.com appended unless it already has a runnable
+/// extension). Command::new
+/// would also take an empty or relative entry relative to the current
+/// directory, and on Windows search the build script's own directory and the
+/// system directories.
+fn path_lookup(name: &OsStr) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    // On Windows a versioned name such as zig-0.17 still means
+    // zig-0.17.exe: only a runnable extension is taken as given.
+    let runnable = Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| ["exe", "com", "bat", "cmd"].contains(&e.to_ascii_lowercase().as_str()));
+    let exts: &[&str] = if cfg!(windows) && !runnable {
+        &[".exe", ".com"]
+    } else {
+        &[""]
+    };
+    // split_paths drops the quotes around an entry such as
+    // "C:\Program Files\zig".
+    for dir in env::split_paths(&path) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        for ext in exts {
+            let mut file = name.to_os_string();
+            file.push(ext);
+            let p = dir.join(&file);
+            if p.is_file() && is_executable(&p) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    true
+}
+
 fn build_lib(
     native: &Path,
     prefix: &Path,
@@ -353,8 +489,21 @@ fn build_lib(
     target: &str,
     zig_target: &ZigTarget,
 ) -> Result<(), String> {
+    // Without -Dtarget a cross build would put a host library in the cross
+    // prefix, which then fails to link far from the cause. Checked before a
+    // Zig is downloaded for a build that cannot run.
+    if zig_target.unmapped {
+        return Err(format!(
+            "no Zig target is known for the Rust target {target}; set JABR_ZIG_TARGET to the Zig target triple (and JABR_ZIG_CPU if needed), or JABR_LIB to a libjabr built for {target}"
+        ));
+    }
     let requested = env_path("JABR_ZIG");
-    let zig_path = requested.clone().unwrap_or_else(|| PathBuf::from("zig"));
+    // By default the pinned Zig release, so the build uses the Zig version
+    // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+    let zig_path = match requested.clone() {
+        Some(p) => p,
+        None => pinned_zig(native)?.unwrap_or_else(|| PathBuf::from("zig")),
+    };
     // Zig runs inside native/, and a build script cannot know the directory
     // cargo was started in (it runs in the crate directory, which for a
     // registry dependency is somewhere in cargo's cache), so a relative path
@@ -368,18 +517,30 @@ fn build_lib(
             zig_path.display()
         );
     }
+    // A bare name is looked up in the absolute PATH entries only (see
+    // path_lookup), as in the other bindings.
+    let zig_path = if zig_path.components().count() == 1 && !zig_path.is_absolute() {
+        match path_lookup(zig_path.as_os_str()) {
+            Some(p) => p,
+            None if requested.is_some() => panic!(
+                "the requested Zig {} (JABR_ZIG) was not found on PATH",
+                zig_path.display()
+            ),
+            None => {
+                return Err(format!(
+                    "{} was not found on PATH (JABR_ZIG_DOWNLOAD=0 turns off the pinned Zig download); install Zig 0.17+ or set JABR_ZIG, or set JABR_LIB to an existing libjabr library",
+                    zig_path.display()
+                ))
+            }
+        }
+    } else {
+        zig_path
+    };
     let zig = zig_path.display().to_string();
     let mut cmd = Command::new(&zig_path);
     cmd.current_dir(native);
     cmd.arg("build").arg("lib").arg(format!("-Dtypes={spec}"));
     cmd.arg("--prefix").arg(prefix);
-    // Without -Dtarget a cross build would put a host library in the cross
-    // prefix, which then fails to link far from the cause.
-    if zig_target.unmapped {
-        return Err(format!(
-            "no Zig target is known for the Rust target {target}; set JABR_ZIG_TARGET to the Zig target triple (and JABR_ZIG_CPU if needed), or JABR_LIB to a libjabr built for {target}"
-        ));
-    }
     if let Some(zt) = zig_target.target.as_ref() {
         cmd.arg(format!("-Dtarget={zt}"));
     }
@@ -393,7 +554,7 @@ fn build_lib(
         }
         Err(e) => {
             return Err(format!(
-                "could not run `{zig} build lib -Dtypes={spec}` in {}: {e}. Install Zig 0.17+ or set JABR_ZIG, or set JABR_LIB to an existing libjabr library.",
+                "could not run `{zig} build lib -Dtypes={spec}` in {}: {e}. Install Zig 0.17+ or set JABR_ZIG (JABR_ZIG_DOWNLOAD=0 turns off the pinned Zig download), or set JABR_LIB to an existing libjabr library.",
                 native.display()
             ))
         }
@@ -424,6 +585,8 @@ fn main() {
         "JABR_LIB",
         "JABR_TYPES",
         "JABR_ZIG",
+        "JABR_ZIG_DOWNLOAD",
+        "JABR_CACHE_DIR",
         "JABR_NATIVE_DIR",
         "JABR_ZIG_TARGET",
         "JABR_ZIG_CPU",

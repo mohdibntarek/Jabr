@@ -23,7 +23,10 @@ export interface LoadOptions {
     maxThreads?: number;
     /** Build libjabr with Zig automatically in backend mode if it is missing (default true). */
     autoBuild?: boolean;
-    /** Zig executable for automatic native/WASM builds (default `zig` or JABR_ZIG). */
+    /**
+     * Zig executable for automatic native builds (default JABR_ZIG, else the
+     * pinned Zig release, downloaded once; `zig` on PATH with JABR_ZIG_DOWNLOAD=0).
+     */
     zig?: string;
     /** Comma-separated scalar type list passed to `zig build` (default `all`). */
     types?: string;

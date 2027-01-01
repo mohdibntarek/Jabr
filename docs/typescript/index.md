@@ -52,6 +52,19 @@ const { loadJabr } = require("jabr");
 
 The only runtime dependency is the optional `koffi` package for the native
 backend on Node.js; frontend/WASI mode needs no native dependency at all.
+
+Installing needs nothing beyond Node.js and its package manager. When Koffi is
+installed, the package's `postinstall` step builds the native `libjabr` with
+the Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory
+only you can write to) and checked against its SHA-256 in `native/tools/zig-pins.txt`), so the
+backend is ready on first use. Set `JABR_ZIG` to use your own Zig 0.17+,
+`JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`, or `JABR_AUTO_BUILD=0` to
+skip the build. Package managers that do not run dependency install scripts
+by default (pnpm, Bun, Yarn Berry, or npm with `allowScripts`) need the `jabr`
+package's scripts allowed (for example `pnpm approve-builds`); otherwise the
+first backend load builds the library instead. When Koffi is installed, a
+build that cannot run (offline, or `JABR_ZIG_DOWNLOAD=0` without a `zig` on
+`PATH`) fails the install; set `JABR_AUTO_BUILD=0` to install for WASI only.
 The prebuilt `jabr.wasm` targets `wasm32-wasi` with SIMD, links no libc and
 has no imports, so the same module runs in browsers, workers and server
 runtimes on x86-64, arm64, wasm and any other architecture.
@@ -75,11 +88,14 @@ const native = await loadJabr({
 ```
 
 `target: "auto"` (the default) uses the WASI module in browsers/workers and
-tries the native library in server runtimes, falling back to WASI if no
-library can be built or found, or Koffi is not installed (a `NativeUnavailable`
-error). A native library that is found but reports a different C ABI version
-raises a `JabrError` instead of falling back, as does any other error, such as
-an invalid `JABR_*` setting or a library that fails to load. `mode` is
+tries the native library in server runtimes, falling back to WASI only when
+no library exists and none can be built (no Jabr `native/` tree is found, or
+there is no Zig: `JABR_ZIG_DOWNLOAD=0` and no `zig` on `PATH`) or Koffi is not
+installed (a `NativeUnavailable` error). A native library that is found but reports a
+different C ABI version raises a `JabrError` instead of falling back, as does
+any other error, such as an invalid `JABR_*` setting, a library that fails to
+load, a failed build, or a failed download of the pinned Zig (for example
+offline; load with `target: "frontend"` to use WASI there). `mode` is
 accepted as an alias for `target`.
 
 ### Backend: native C ABI (not WASI), multithreaded
@@ -107,9 +123,10 @@ Backend mode searches for `libjabr` in this order:
 3. `native/zig-out/lib/` beside the package (and `JABR_LIB_DIR`)
 4. the system loader paths
 
-If the library is missing and Zig 0.17+ is installed, `loadJabr` runs
-`zig build lib` automatically in the repository's `native/` directory, just
-like Julia's `compile_zig` preference. The build targets the host architecture
+If the library is missing or older than its sources, `loadJabr` runs
+`zig build lib` automatically in the repository's `native/` directory (with the
+pinned Zig, downloaded on first use), just like Julia's `compile_zig`
+preference. The build targets the host architecture
 automatically, so the same command works on x86-64, arm64, macOS, Linux and
 Windows. Disable this with `autoBuild: false`, choose a Zig binary with
 `zig`/`JABR_ZIG`, and choose scalar types with
@@ -133,9 +150,10 @@ npm run build:zig -- --types=f32,f64   # rebuild WASM and native lib for selecte
 JABR_TYPES=f32,f64 npm run build       # same, via environment
 ```
 
-If Zig is not installed, `npm run build` keeps the checked-in WASI module and
-only rebuilds the JavaScript/TypeScript output. `JABR_ZIG` selects a Zig
-executable by path. TypeScript/JavaScript sources are formatted with Prettier
+`npm run build` uses the pinned Zig (downloaded once, like the install step);
+a failed download fails the build. Only with `JABR_ZIG_DOWNLOAD=0` and no Zig
+0.17+ on `PATH` does it keep the checked-in WASI module and rebuild just the
+JavaScript/TypeScript output. `JABR_ZIG` selects a Zig executable by path. TypeScript/JavaScript sources are formatted with Prettier
 (`npm run format`, checked in CI by `npm run format:check`). The WASI build uses Zig's `wasm32-wasi` target with
 `single_threaded = true`; the native build uses `zig build lib` and produces
 `libjabr.so`/`libjabr.dylib`/`libjabr.dll` for the host.
@@ -159,7 +177,7 @@ Environment variables mirror the Julia and Python workflows:
 
 - `JABR_TYPES` — comma-separated scalar tags or `all` (build default: `all`;
   every scalar type exported by the Zig C ABI)
-- `JABR_ZIG` — Zig executable (default `zig` on `PATH`)
+- `JABR_ZIG` — Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`)
 - `JABR_LIB` — explicit prebuilt shared library path
 - `JABR_AUTO_BUILD=0` — disable automatic backend building at load time
 - `JABR_REBUILD=1` — force a rebuild on load from a source checkout

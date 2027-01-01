@@ -27,7 +27,9 @@ pdm install
 poetry install            # Poetry 2+ (PEP 621)
 ```
 
-Building from source needs **Zig 0.17+** (or `JABR_LIB`); the build hook
+Building from source needs nothing extra: the build hook downloads the pinned
+Zig release once into the user cache (`JABR_ZIG` uses your own Zig, and
+`JABR_LIB` bundles an existing library). It
 builds the shared library for Zig's portable baseline CPU (set
 `JABR_ZIG_CPU=native` for a wheel used only on the build machine) and bundles
 it into the wheel for the local platform, so any architecture Zig supports

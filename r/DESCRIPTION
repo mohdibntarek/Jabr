@@ -14,7 +14,8 @@ Description: R bindings to the Zig implementation of Jabr, a self-contained
 License: MIT + file LICENSE
 Encoding: UTF-8
 Depends: R (>= 4.1.0)
-SystemRequirements: Zig (>= 0.17) for installation
+SystemRequirements: curl or wget and a SHA-256 tool (to download the pinned
+    Zig 0.17+ release at installation), or Zig (>= 0.17)
 NeedsCompilation: yes
 URL: https://github.com/mohdibntarek/Jabr
 BugReports: https://github.com/mohdibntarek/Jabr/issues

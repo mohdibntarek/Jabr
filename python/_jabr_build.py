@@ -136,19 +136,92 @@ def _is_native_dir(native: Path) -> bool:
     )
 
 
+def _path_lookup(name: str):
+    """A bare command name looked up in the absolute PATH entries only: never
+    the current directory (which Windows, and shutil.which there, search
+    first) or a relative PATH entry, where a planted zig could hide. On
+    Windows a name without a runnable extension also finds .exe/.com."""
+    win = sys.platform.startswith("win")
+    # A versioned name such as zig-0.17 still means zig-0.17.exe: only a
+    # runnable extension is taken as given.
+    runnable = os.path.splitext(name)[1].lower() in (".exe", ".com", ".bat", ".cmd")
+    exts = (".exe", ".com") if win and not runnable else ("",)
+    for entry in (os.environ.get("PATH") or "").split(os.pathsep):
+        # Windows allows quotes around an entry such as "C:\Program Files\zig".
+        entry = entry.strip('"') if win else entry
+        if not entry or not os.path.isabs(entry):
+            continue
+        for ext in exts:
+            p = os.path.join(entry, name + ext)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    return None
+
+
 def _resolve_zig(zig: str):
-    """The absolute path of the Zig executable, or None. Zig runs from inside
-    native/, so a relative path is resolved here, against the caller's
-    directory. On Windows a path without .exe also finds zig.exe (as a shell
-    would; shutil.which only does this for paths from Python 3.12)."""
+    """The absolute path of the Zig executable, or None. A bare name is looked
+    up on PATH (absolute entries only). Zig runs from inside native/, so a
+    relative path is resolved here, against the caller's directory. On
+    Windows a path without .exe also finds zig.exe, as a shell would."""
+    if os.sep not in zig and not (os.altsep and os.altsep in zig):
+        return _path_lookup(zig)
     names = [zig]
     if sys.platform.startswith("win") and not zig.lower().endswith(".exe"):
         names.append(zig + ".exe")
     for name in names:
-        found = shutil.which(name)
-        if found is not None and Path(found).is_file():
-            return os.path.abspath(found)
+        if os.path.isfile(name) and os.access(name, os.X_OK):
+            return os.path.abspath(name)
     return None
+
+
+def _powershell():
+    """Windows PowerShell by its full path: a bare ``powershell`` would also
+    be looked up in the current directory, which may hold a planted one."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if not root:
+        raise RuntimeError(
+            "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) "
+            "cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
+        )
+    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+def _fetch_zig(native: Path):
+    """The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (or
+    fetch-zig.ps1) reuses the per-user cached copy or downloads it, verified
+    against the pinned SHA-256. None when JABR_ZIG_DOWNLOAD=0 turns
+    downloading off; other failures are errors. The script's messages go
+    straight to stderr."""
+    tools = native / "tools"
+    if sys.platform.startswith("win"):
+        script = tools / "fetch-zig.ps1"
+        cmd = [_powershell(), "-NoProfile", "-NonInteractive"]
+        cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    else:
+        script = tools / "fetch-zig.sh"
+        cmd = ["sh", str(script)]
+    if not script.is_file():
+        raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+    if proc.returncode == 3:
+        return None
+    # fetch-zig.ps1 writes UTF-8; fetch-zig.sh prints the path's raw bytes,
+    # which os.fsdecode maps back to the same path even if not valid UTF-8.
+    out = proc.stdout
+    out = out.decode("utf-8") if sys.platform.startswith("win") else os.fsdecode(out)
+    lines = out.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        raise RuntimeError(
+            "getting the pinned Zig failed (see the fetch-zig messages above); "
+            "set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to "
+            "use `zig` on PATH"
+        )
+    path = lines[-1].strip()
+    # fetch-zig always prints an absolute path; anything else is not run
+    # (from inside native/).
+    if not os.path.isabs(path):
+        raise RuntimeError(f"{script} printed {path!r}, not an absolute Zig path")
+    return path
 
 
 def _build_lib(project_dir: Path, types: str):
@@ -162,16 +235,21 @@ def _build_lib(project_dir: Path, types: str):
             f"valid tags are {', '.join(_ALL_TYPES)} or 'all'"
         )
     requested = (os.environ.get("JABR_ZIG") or "").strip()
-    zig = _resolve_zig(requested or "zig")
-    if zig is None:
+    if requested:
         # An explicitly requested Zig is used or reported, never treated as
         # "Zig not installed" (which would bundle an existing library).
-        if requested:
+        zig = _resolve_zig(requested)
+        if zig is None:
             raise RuntimeError(
                 f"the requested Zig {requested!r} (JABR_ZIG) was not found or is "
                 "not executable"
             )
-        return None
+    else:
+        # The pinned Zig release (downloaded once), so the build uses the Zig
+        # version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+        zig = _fetch_zig(native) or _resolve_zig("zig")
+        if zig is None:
+            return None
     start = time.time()
     subprocess.run(
         # capi.zig accepts only exact lowercase tags: pass the normalized list.
@@ -263,20 +341,21 @@ def _ensure_lib(project_dir: Path, required: bool = True):
     except (OSError, subprocess.CalledProcessError) as exc:
         if required:
             raise RuntimeError(
-                "Could not build libjabr for the Jabr Python package. "
-                "Install Zig 0.17+ (on PATH or JABR_ZIG) so the build can "
-                "produce a portable library under "
-                f"{_zig_out(_native_dir(project_dir), types)}, or set JABR_LIB "
-                f"to an existing shared library. Underlying error: {exc}"
+                "Could not build libjabr for the Jabr Python package under "
+                f"{_zig_out(_native_dir(project_dir), types)}. Set JABR_LIB to "
+                f"an existing shared library to bundle it instead. Underlying "
+                f"error: {exc}"
             ) from exc
         return None
     if lib is None and required:
         raise RuntimeError(
-            "libjabr was not found for the wheel. The build needs Zig 0.17+ "
-            "(on PATH or JABR_ZIG) to build a portable library under "
-            f"{_zig_out(_native_dir(project_dir), types)}, or set JABR_LIB to an "
-            "existing libjabr shared library. A library in native/zig-out/lib is "
-            "built for the host CPU, so it is bundled only when JABR_LIB names it."
+            "libjabr was not found for the wheel. The build needs Jabr's "
+            "native/ sources and Zig (the pinned release is downloaded unless "
+            "JABR_ZIG_DOWNLOAD=0; then Zig 0.17+ on PATH or JABR_ZIG) to build a "
+            f"portable library under {_zig_out(_native_dir(project_dir), types)}, "
+            "or set JABR_LIB to an existing libjabr shared library. A library in "
+            "native/zig-out/lib is built for the host CPU, so it is bundled only "
+            "when JABR_LIB names it."
         )
     return lib
 

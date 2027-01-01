@@ -9,8 +9,11 @@ are 0-based.
 
 - **Python 3.9+**
 - **NumPy** (the only runtime dependency; SciPy and PyTorch are optional)
-- **Zig 0.17+** to build `libjabr` from source (the package builds it
-  automatically when a prebuilt library is not present)
+- **Nothing else**: `pip install` builds `libjabr` with the Zig release Jabr
+  pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory only you can write to) and checked against its
+  SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
+  0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
+  can be selected with `JABR_LIB`.
 
 Any PEP 517 Python package manager works (pip, uv, Poetry 2, PDM, ...). From
 the repository root:
@@ -29,8 +32,8 @@ pdm install
 The install hook bundles `libjabr` into the wheel for the local platform, so
 any architecture Zig 0.17 supports (x86-64, aarch64, ...) on Linux, macOS or
 Windows works without extra setup. The hook runs
-`zig build lib -Dtypes=... -Dcpu=baseline` in `native/` using `zig` from
-`PATH` (or `JABR_ZIG`), into its own `native/zig-out/wheel-<cpu>-<types>`
+`zig build lib -Dtypes=... -Dcpu=baseline` in `native/` using the pinned Zig
+(or `JABR_ZIG`; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`), into its own `native/zig-out/wheel-<cpu>-<types>`
 prefix. A wheel can be installed on other machines, so the library targets
 Zig's portable baseline CPU; set `JABR_ZIG_CPU=native` for a faster wheel
 used only on the build machine. The host-CPU library in `native/zig-out/lib`

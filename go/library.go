@@ -268,18 +268,81 @@ type requestedZigError struct{ err error }
 func (e *requestedZigError) Error() string { return e.err.Error() }
 func (e *requestedZigError) Unwrap() error { return e.err }
 
+// pinnedZig returns the Zig release pinned in native/tools/zig-pins.txt:
+// fetch-zig.sh (fetch-zig.ps1 on Windows) reuses the per-user cached copy or
+// downloads it, verified against the pinned SHA-256, and prints its path. It
+// returns "" when JABR_ZIG_DOWNLOAD=0 turns downloading off (`zig` on PATH is
+// used instead). The script's messages go straight to stderr.
+func pinnedZig(nativeDir string) (string, error) {
+	tools := filepath.Join(nativeDir, "tools")
+	var script string
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		script = filepath.Join(tools, "fetch-zig.ps1")
+		// By its full path: a bare name could resolve to a planted
+		// powershell.exe in the current directory.
+		root := os.Getenv("SystemRoot")
+		if root == "" {
+			return "", fmt.Errorf("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")
+		}
+		cmd = exec.Command(filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
+	} else {
+		script = filepath.Join(tools, "fetch-zig.sh")
+		cmd = exec.Command("sh", script)
+	}
+	if st, err := os.Stat(script); err != nil || st.IsDir() {
+		return "", fmt.Errorf("%s, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary", script)
+	}
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
+		return "", nil
+	}
+	if err != nil && !errors.As(err, &exitErr) {
+		// It did not start at all, so it printed nothing.
+		return "", fmt.Errorf("could not run %s: %w", script, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	path := strings.TrimSpace(lines[len(lines)-1])
+	if err != nil || path == "" {
+		return "", fmt.Errorf("getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
+	}
+	// fetch-zig always prints an absolute path; anything else is not run.
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s printed %q, not an absolute Zig path", script, path)
+	}
+	return path, nil
+}
+
 func buildNative(nativeDir, spec string) error {
 	zig, err := zigExecutable()
 	if err != nil {
 		return err
 	}
 	requested := strings.TrimSpace(os.Getenv("JABR_ZIG")) != ""
+	fromPin := false
+	if !requested {
+		// By default the pinned Zig release, so the build uses the Zig
+		// version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+		pinned, err := pinnedZig(nativeDir)
+		if err != nil {
+			return err
+		}
+		if pinned != "" {
+			zig = pinned
+			fromPin = true
+		}
+	}
 	start := time.Now()
 	if !zigAvailable(zig) {
 		if requested {
 			return &requestedZigError{fmt.Errorf("the requested Zig %s (JABR_ZIG) was not found or is not executable", zig)}
 		}
-		return fmt.Errorf("Zig (%s) is not installed; install Zig 0.17+ or set JABR_ZIG", zig)
+		if fromPin {
+			return fmt.Errorf("the pinned Zig %s from native/tools/fetch-zig is not executable; delete it to download it again, or set JABR_ZIG", zig)
+		}
+		return fmt.Errorf("JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and %s is not installed; install Zig 0.17+ or set JABR_ZIG", zig)
 	}
 	cmd := exec.Command(zig, "build", "lib", "-Dtypes="+spec)
 	cmd.Dir = nativeDir

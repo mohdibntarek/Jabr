@@ -12,7 +12,9 @@ available through the C ABI in `native/include/jabr.h`.
 ## Requirements and quick start
 
 - Swift 5.9+ (SwiftPM; macOS 13+ platform declared in `Package.swift`)
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
+  Zig 0.17+, and `JABR_ZIG_DOWNLOAD=0` the `zig` on `PATH`
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:
@@ -39,8 +41,8 @@ prebuilt library.
    `JABR_NATIVE_DIR`, the source location of the package, or the current
    directory and its parents.
 3. Missing or stale libraries are built with
-   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
-   `zig`). `JABR_TYPES` defaults to `all`.
+   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). `JABR_TYPES` defaults to `all`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` and `JABR_REBUILD`. Platform filenames

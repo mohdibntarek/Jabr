@@ -13,7 +13,9 @@ types remain available through the C ABI in `native/include/jabr.h`.
 - A Fortran 2008 compiler: GNU Fortran 9+ or LFortran 0.71+ (tested with
   gfortran 16 and LFortran 0.71)
 - CMake 3.16+
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
+  Zig 0.17+, and `JABR_ZIG_DOWNLOAD=0` the `zig` on `PATH`
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:
@@ -46,8 +48,8 @@ wrappers:
    `native/src/**/*.zig`; with explicit `JABR_TYPES`, Zig's `libjabr.types`
    record must match.
 3. Missing or stale libraries are built with
-   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
-   `zig`). `JABR_TYPES` defaults to `all`.
+   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). `JABR_TYPES` defaults to `all`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` (`0`/`false` disables auto-building) and

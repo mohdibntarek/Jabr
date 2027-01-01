@@ -29,6 +29,7 @@
     "native/build.zig",
     "native/src",
     "native/include",
+    "native/tools",
     "LICENSE",
     "README.md",
     "typescript/LICENSE"
@@ -41,6 +42,7 @@
     "typecheck": "node ./node_modules/typescript/bin/tsc -p typescript/tsconfig.json --noEmit",
     "test": "node --test typescript/test/*.test.mjs",
     "jabr-build": "node ./typescript/scripts/jabr-build.mjs",
+    "postinstall": "node typescript/scripts/postinstall.mjs",
     "format": "prettier --write \"typescript/src/**/*.ts\" \"typescript/scripts/*.mjs\" \"typescript/test/*.mjs\" \"typescript/examples/*.mjs\" \"typescript/tsconfig.json\" \"package.json\"",
     "format:check": "prettier --check \"typescript/src/**/*.ts\" \"typescript/scripts/*.mjs\" \"typescript/test/*.mjs\" \"typescript/examples/*.mjs\" \"typescript/tsconfig.json\" \"package.json\""
   },

@@ -219,6 +219,180 @@ function _lib_is_fresh(prefix::AbstractString, types::Vector{String})
     return true
 end
 
+# The Zig release pinned in native/tools/zig-pins.txt with the download
+# settings it was found with, kept for the session while they are unchanged
+# (reset by `_init!`, so a path found while precompiling is not reused).
+const _PINNED_ZIG = Ref{Union{Nothing,Tuple{String,String}}}(nothing)
+
+# The settings that decide what fetch-zig.sh / fetch-zig.ps1 provides (where
+# its cache is included, so that pointing it elsewhere fetches again, and the
+# pinned release, so that a changed pin does too).
+function _zig_download_settings()
+    keys = ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR", "XDG_CACHE_HOME", "HOME", "LOCALAPPDATA")
+    pins = joinpath(_NATIVE_DIR, "tools", "zig-pins.txt")
+    pins_crc = isfile(pins) ? string(crc32c(read(pins)); base=16) : "missing"
+    return join(("$k=$(repr(get(ENV, k, "")))" for k in keys), " ") * " pins=$pins_crc"
+end
+
+# Whether `ENV["JABR_ZIG_DOWNLOAD"]` allows downloading the pinned Zig. Read
+# here rather than taken from the script's exit status 3, which another
+# failure could also produce; an invalid value is an error.
+function _zig_download_enabled()
+    raw = get(ENV, "JABR_ZIG_DOWNLOAD", "")
+    v = lowercase(strip(raw))
+    v in ("", "1", "true", "yes", "on") && return true
+    v in ("0", "false", "no", "off") && return false
+    return error(
+        "Jabr.Zig: JABR_ZIG_DOWNLOAD=\"$raw\" is not a boolean (use 1/true/yes/on or " *
+        "0/false/no/off)",
+    )
+end
+
+# A bare command (`zig`) on PATH, as an absolute path, or `nothing`. Running a
+# bare name (or `Sys.which`) would also look in the current directory on
+# Windows, which may hold a planted zig.exe; relative PATH entries (an empty
+# one means the current directory) are skipped for the same reason.
+function _on_path(command::AbstractString)
+    # On Windows name.exe, as a shell finds it (also for a name such as
+    # zig-0.17, whose ".17" is no program extension); a name ending in a
+    # program extension is also tried as given.
+    names = if Sys.iswindows()
+        ext = lowercase(splitext(command)[2])
+        [
+            (ext == ".exe" ? String[] : [command * ".exe"]);
+            (ext in (".exe", ".com", ".bat", ".cmd") ? [String(command)] : String[])
+        ]
+    else
+        [String(command)]
+    end
+    for dir in split(get(ENV, "PATH", ""), Sys.iswindows() ? ';' : ':')
+        d = Sys.iswindows() ? replace(strip(dir), '"' => "") : dir
+        (isempty(d) || !isabspath(d)) && continue
+        for name in names
+            p = joinpath(d, name)
+            isfile(p) && (Sys.iswindows() || Sys.isexecutable(p)) && return String(p)
+        end
+    end
+    return nothing
+end
+
+function _zig_on_path()
+    zig = _on_path("zig")
+    zig === nothing && error(
+        "Jabr.Zig: ENV[\"JABR_ZIG_DOWNLOAD\"] turns off downloading the pinned Zig, and no " *
+        "`zig` is on PATH; install Zig 0.17+ or set ENV[\"JABR_ZIG\"]",
+    )
+    return zig
+end
+
+# `ENV["JABR_ZIG"]` as an absolute path: builds run inside native/, where a
+# relative path would name another file, and a bare name is looked up like
+# the default `zig`.
+function _requested_zig(requested::AbstractString)
+    occursin(Sys.iswindows() ? r"[\\/]" : r"/", requested) &&
+        return abspath(String(requested))
+    zig = _on_path(requested)
+    zig === nothing && error(
+        "Jabr.Zig: the requested Zig `$requested` (ENV[\"JABR_ZIG\"]) was not found on PATH",
+    )
+    return zig
+end
+
+# fetch-zig.sh / fetch-zig.ps1 could not provide the pinned Zig.
+struct _ZigFetchError <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::_ZigFetchError) = print(io, e.msg)
+
+# The `zig` builds run: `ENV["JABR_ZIG"]` when set, else the Zig release pinned
+# in native/tools/zig-pins.txt, which fetch-zig.sh (fetch-zig.ps1 on Windows)
+# reuses from the per-user cache or downloads, verified against the pinned
+# SHA-256, so every build uses the Zig version Jabr is tested with and
+# installing Jabr needs nothing beyond Julia. `ENV["JABR_ZIG_DOWNLOAD"] = "0"`
+# uses `zig` on PATH instead. The script's messages go to stderr.
+function _zig_executable()
+    requested = strip(get(ENV, "JABR_ZIG", ""))
+    isempty(requested) || return _requested_zig(requested)
+    _zig_download_enabled() || return _zig_on_path()
+    settings = _zig_download_settings()
+    cached = _PINNED_ZIG[]
+    # Fetched again after the settings change, or when the cached path has
+    # since been deleted (cleared cache).
+    if cached !== nothing && cached[1] == settings && isfile(cached[2])
+        return cached[2]
+    end
+    _PINNED_ZIG[] = nothing
+    script = joinpath(
+        _NATIVE_DIR, "tools", Sys.iswindows() ? "fetch-zig.ps1" : "fetch-zig.sh"
+    )
+    isfile(script) || error(
+        "Jabr.Zig: $script, which provides the pinned Zig, is missing; set ENV[\"JABR_ZIG\"] " *
+        "to a Zig 0.17+ binary",
+    )
+    cmd = if Sys.iswindows()
+        # By its full path: a bare `powershell` is also looked up in the
+        # current directory, which may hold a planted one.
+        root = get(ENV, "SystemRoot", "")
+        isempty(root) && error(
+            "Jabr.Zig: SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) " *
+            "cannot be found; set ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary",
+        )
+        ps = joinpath(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        # A relative path would be looked up from the current directory.
+        (isabspath(ps) && isfile(ps)) || error(
+            "Jabr.Zig: $ps (which runs fetch-zig.ps1) was not found; set " *
+            "ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary",
+        )
+        `$ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`
+    else
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an empty
+        # entry.
+        `/bin/sh $script`
+    end
+    out = IOBuffer()
+    # No stdin: Windows PowerShell can wait forever on one that stays open.
+    # Downloads are on (checked above), so any nonzero status, 3 included,
+    # is a failure.
+    errpipe = Pipe()
+    proc = run(
+        pipeline(ignorestatus(cmd); stdin=devnull, stdout=out, stderr=errpipe); wait=false
+    )
+    close(errpipe.in)
+    # The script's messages are shown as they come (a download takes a while)
+    # and kept for the error, which a recorded failure repeats on later loads.
+    msgs = IOBuffer()
+    for line in eachline(errpipe; keep=true)
+        print(stderr, line)
+        write(msgs, line)
+    end
+    wait(proc)
+    detail = strip(String(take!(msgs)))
+    # Killed (interrupted, out of memory): an error, but not recorded as a
+    # failed fetch, so the next load tries again.
+    proc.termsignal != 0 &&
+        error("Jabr.Zig: fetching the pinned Zig was killed by signal $(proc.termsignal)")
+    lines = split(strip(String(take!(out))), r"\r?\n"; keepempty=false)
+    path = isempty(lines) ? "" : String(strip(last(lines)))
+    if !success(proc) || isempty(path)
+        throw(
+            _ZigFetchError(
+                "Jabr.Zig: getting the pinned Zig failed" *
+                (isempty(detail) ? "" : ":\n" * detail) *
+                "\nSet ENV[\"JABR_ZIG\"] to an installed Zig 0.17+, or " *
+                "ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" to use `zig` on PATH.",
+            ),
+        )
+    end
+    # Run from native/, so a relative path would name another file.
+    (isabspath(path) && isfile(path)) || throw(
+        _ZigFetchError(
+            "Jabr.Zig: fetch-zig printed $path, which is not an absolute path to a file"
+        ),
+    )
+    _PINNED_ZIG[] = (settings, path)
+    return path
+end
+
 # Identifies the `zig` a build runs (resolved path and mtime), so a recorded
 # build failure is retried once Zig is installed, upgraded or swapped.
 function _toolchain_id(zig::AbstractString)
@@ -243,10 +417,15 @@ _failure_record(prefix::AbstractString) = joinpath(prefix, "build-failed.txt")
 function _failure_key(types, zig)
     return "$(join(types, ",")) $(_sources_checksum()) $(_toolchain_id(zig))"
 end
+# A failed download of the pinned Zig, recorded like a failed build so that an
+# offline machine does not wait for the download on every load.
+function _fetch_failure_key(types)
+    return "$(join(types, ",")) $(_sources_checksum()) fetch-zig $(_zig_download_settings())"
+end
 
-# Throws the recorded failure of a build attempted with these same inputs
-# within the last hour, if there is one.
-function _check_failure_record(prefix, types, zig)
+# Throws the recorded failure of an attempt with this same key within the last
+# hour, if there is one.
+function _check_failure_record(prefix, key::AbstractString)
     rec = _failure_record(prefix)
     (isfile(rec) && time() - mtime(rec) < _FAILURE_TTL) || return nothing
     lines = try
@@ -254,12 +433,13 @@ function _check_failure_record(prefix, types, zig)
     catch
         String[]
     end
-    if !isempty(lines) && lines[1] == _failure_key(types, zig)
+    if !isempty(lines) && lines[1] == key
         throw(
             ErrorException(
                 join(lines[2:end], "\n") *
                 "\n(Not retried for an hour " *
-                "unless the native sources, `zig_types` or `zig` change; delete $rec to " *
+                "unless the native sources, `zig_types`, `zig` or the Zig download settings " *
+                "change; delete $rec to " *
                 "retry now.)",
             ),
         )
@@ -267,8 +447,7 @@ function _check_failure_record(prefix, types, zig)
     return nothing
 end
 
-function _compile_zig_lib!(types::Vector{String})
-    zig = get(ENV, "JABR_ZIG", "zig")
+function _compile_zig_lib!(types::Vector{String}, zig::AbstractString)
     spec = join(types, ",")
     prefix = _auto_prefix(types)
     mkpath(prefix)
@@ -282,7 +461,7 @@ function _compile_zig_lib!(types::Vector{String})
     Pidfile.mkpidlock(joinpath(prefix, "build.lock"); stale_age=1800) do
         _lib_is_fresh(prefix, types) && return nothing
         # The process holding the lock before us may have just failed.
-        _check_failure_record(prefix, types, zig)
+        _check_failure_record(prefix, _failure_key(types, zig))
         stamp = _sources_stamp()
         # A failed build must not leave the previous library looking current.
         rm(_sources_record(prefix); force=true)
@@ -342,7 +521,8 @@ function _run_zig_build(zig, spec, prefix, cachearg)
         throw(
             ErrorException(
                 "Jabr.Zig: could not run `$zig build lib -Dtypes=$spec` in $_NATIVE_DIR. " *
-                "Install Zig 0.17+ and make sure `zig` is on PATH (or set ENV[\"JABR_ZIG\"]), " *
+                "Set ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary (by default the pinned Zig is " *
+                "downloaded; with ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" `zig` on PATH is used), " *
                 "or disable automatic compilation with the Jabr preference `compile_zig = false` " *
                 "(manual builds and ENV[\"JABR_LIB\"] still work). Underlying error: " *
                 sprint(showerror, e),
@@ -389,10 +569,32 @@ function _ensure_zig_lib!()
     types = Jabr._PREF_ZIG_TYPES
     prefix = _auto_prefix(types)
     _lib_is_fresh(prefix, types) && return nothing
+    zig = _resolve_zig(prefix, types)
     # Do not repeat a build that already failed with these sources and `zig`.
-    _check_failure_record(prefix, types, get(ENV, "JABR_ZIG", "zig"))
-    _compile_zig_lib!(types)
+    _check_failure_record(prefix, _failure_key(types, zig))
+    _compile_zig_lib!(types, zig)
     return nothing
+end
+
+# `_zig_executable()`, recording a failed download of the pinned Zig (and
+# throwing a recorded one) as `_check_failure_record` does for builds.
+function _resolve_zig(prefix, types)
+    # An explicit JABR_ZIG downloads nothing.
+    isempty(strip(get(ENV, "JABR_ZIG", ""))) || return _zig_executable()
+    key = _fetch_failure_key(types)
+    _check_failure_record(prefix, key)
+    try
+        return _zig_executable()
+    catch e
+        if e isa _ZigFetchError
+            try
+                mkpath(prefix)
+                write(_failure_record(prefix), key * "\n" * sprint(showerror, e))
+            catch
+            end
+        end
+        rethrow()
+    end
 end
 
 # Automatic compilation that never stops Jabr from loading: a failure (no
@@ -1254,6 +1456,7 @@ function _init!()
     _load_failure[] = nothing
     _build_error[] = nothing
     _PREFS_ROOT[] = nothing
+    _PINNED_ZIG[] = nothing
     if isdefined(Jabr, :_ZIG_FACTOR_SYMS)
         lock(Jabr._ZIG_FACTOR_LOCK) do
             for r in values(Jabr._ZIG_FACTOR_SYMS)

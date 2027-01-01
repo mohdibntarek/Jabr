@@ -22,7 +22,11 @@ concurrency:
 
 env:
   JULIA_VERSION: '1.12.6'
-  ZIG_VERSION: '0.17.0'
+  # The Zig release pinned in native/tools/zig-pins.txt (the zig-download job
+  # checks they agree). The binding jobs build with this setup-zig copy
+  # rather than downloading it again; zig-download tests the download.
+  ZIG_VERSION: '0.17.1'
+  JABR_ZIG_DOWNLOAD: '0'
 
 jobs:
   # Classify changed paths so docs-only changes skip the tests and a change
@@ -37,6 +41,7 @@ jobs:
       pull-requests: read
     outputs:
       zig: ${{ steps.classify.outputs.zig }}
+      fetch: ${{ steps.classify.outputs.fetch }}
       julia: ${{ steps.classify.outputs.julia }}
       python: ${{ steps.classify.outputs.python }}
       r: ${{ steps.classify.outputs.r }}
@@ -105,6 +110,7 @@ jobs:
           fortran=false
           fsharp=false
           mojo=false
+          fetch=false
           dense=false
           other=false
           dense_only=false
@@ -123,6 +129,7 @@ jobs:
             fortran=true
             fsharp=true
             mojo=true
+            fetch=true
             dense=true
             other=true
             echo "Running everything (tag, manual run, or no file list)."
@@ -132,6 +139,13 @@ jobs:
             while IFS= read -r file; do
               [ -n "$file" ] || continue
               case "$file" in
+                .github/workflows/ci.yml)
+                  # ZIG_VERSION must match the pinned Zig (zig-download).
+                  fetch=true ;;
+                r/tools/native/*)
+                  # R's copy of native/ (zig-download checks it is in sync).
+                  r=true
+                  fetch=true ;;
                 docs/*|*.md|LICENSE|scripts/*|.gitignore|.github/*)
                   ;; # docs/tooling only: covered by docs/format workflows or no tests
                 benchmark/*)
@@ -185,6 +199,7 @@ jobs:
                   julia=true ;;
                 native/*)
                   # The Julia tests also exercise libjabr (Jabr.Zig).
+                  fetch=true
                   zig=true
                   julia=true
                   python=true
@@ -214,6 +229,7 @@ jobs:
             fi
           fi
           echo "zig=$zig" >> "$GITHUB_OUTPUT"
+          echo "fetch=$fetch" >> "$GITHUB_OUTPUT"
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "r=$r" >> "$GITHUB_OUTPUT"
@@ -229,6 +245,60 @@ jobs:
           echo "mojo=$mojo" >> "$GITHUB_OUTPUT"
           echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
           echo "Selected: zig=$zig julia=$julia python=$python r=$r typescript=$typescript go=$go rust=$rust cpp=$cpp csharp=$csharp java=$java swift=$swift fortran=$fortran fsharp=$fsharp mojo=$mojo dense=$dense dense_only=$dense_only"
+
+  # The pinned Zig download every binding uses when installed
+  # (native/tools/fetch-zig.sh and fetch-zig.ps1): download, verify, reuse.
+  zig-download:
+    name: Zig download (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.fetch == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      JABR_ZIG_DOWNLOAD: '1'
+    steps:
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Check the pins, CI's Zig and R's copy agree
+        shell: bash
+        run: |
+          pinned=$(awk '$1 == "version" { print $2 }' native/tools/zig-pins.txt)
+          [ "$pinned" = "$ZIG_VERSION" ] || { echo "zig-pins.txt pins $pinned but ZIG_VERSION is $ZIG_VERSION"; exit 1; }
+          diff -r native/tools r/tools/native/tools
+      - name: Download, verify and reuse the pinned Zig (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export JABR_CACHE_DIR="$RUNNER_TEMP/jabr-cache"
+          zig=$(sh native/tools/fetch-zig.sh)
+          "$zig" version | grep -qx "$ZIG_VERSION"
+          [ "$(sh native/tools/fetch-zig.sh 2>&1)" = "$zig" ]
+          set +e
+          JABR_ZIG_DOWNLOAD=0 sh native/tools/fetch-zig.sh; [ $? -eq 3 ] || exit 1
+      - name: Download, verify and reuse the pinned Zig (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:JABR_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'jabr-cache'
+          $zig = powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File native/tools/fetch-zig.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $version = & $zig version
+          if ($version -ne $env:ZIG_VERSION) { Write-Error "got Zig $version"; exit 1 }
+          $again = powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File native/tools/fetch-zig.ps1
+          if ($again -ne $zig) { Write-Error "second run printed $again, not $zig"; exit 1 }
+          $env:JABR_ZIG_DOWNLOAD = '0'
+          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File native/tools/fetch-zig.ps1
+          if ($LASTEXITCODE -ne 3) { Write-Error "JABR_ZIG_DOWNLOAD=0 gave exit $LASTEXITCODE"; exit 1 }
+          exit 0
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:

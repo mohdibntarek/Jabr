@@ -10,7 +10,11 @@ the C ABI in `native/include/jabr.h`.
   `--enable-native-access=ALL-UNNAMED` (or declare the module in
   `module-info.java`)
 - **Kotlin compiler 1.9+** (`kotlinc`)
-- **Zig 0.17+** for automatic native builds (or a prebuilt `libjabr`)
+- **Nothing else**: the first use builds `libjabr` with the Zig release Jabr
+  pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory only you can write to) and checked against its
+  SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
+  0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
+  can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (SHA-256 object format)
 
 ## Build the Java wrapper classes
@@ -69,7 +73,7 @@ The Java `Loader` resolves `libjabr` on first use: `JABR_LIB` first; otherwise
 |---|---|
 | `JABR_LIB` | Prebuilt shared library file or directory (disables auto-build). |
 | `JABR_TYPES` | Scalar tags or `all` (default `all`). |
-| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
+| `JABR_ZIG` | Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild. |
