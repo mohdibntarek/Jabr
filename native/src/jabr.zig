@@ -1387,14 +1387,15 @@ pub fn Blas3(comptime Real: type) type {
                 var nw: usize = 1;
                 var row_split = false;
                 if (req > 1 and work >= MIN_PANEL) {
+                    const req_w = workThreads(req, work);
                     // Too few column tiles for the requested threads (narrow
                     // n): split rows when that yields more workers.
                     const row_tiles = (m + 15) / 16;
-                    if (tiles < req and row_tiles > tiles) {
+                    if (tiles < req_w and row_tiles > tiles) {
                         row_split = true;
-                        nw = @min(req, row_tiles);
+                        nw = @min(req_w, row_tiles);
                     } else if (tiles >= 2) {
-                        nw = @min(req, tiles);
+                        nw = @min(req_w, tiles);
                     }
                     if (btr and nw > 1 and !row_split) nw = @max(@as(usize, 1), ws.ensureWorkers(nw));
                 }
@@ -3835,7 +3836,15 @@ pub fn Blas3(comptime Real: type) type {
             if (requested <= 1 or ncols == 0) return 1;
             if (work < MIN_PANEL) return 1;
             if (ncols / nr < 2) return 1;
-            return @min(requested, ws.max_threads);
+            return @min(workThreads(requested, work), ws.max_threads);
+        }
+
+        /// Caps a requested thread count so each worker gets at least
+        /// MIN_PANEL multiply-adds. Waking every requested worker for a
+        /// barely-threaded product made e.g. a 4-thread 128^3 GEMM slower
+        /// than 2 threads (and SYRK slower than serial).
+        inline fn workThreads(requested: usize, work: usize) usize {
+            return @max(@as(usize, 1), @min(requested, work / MIN_PANEL));
         }
 
         /// Saturation value for work estimates (`mulCap(.., sat)`): an
@@ -3907,7 +3916,7 @@ pub fn Blas3(comptime Real: type) type {
             if (requested <= 1 or work < MIN_PANEL) return null;
             // Triangular stores and symmetric A reads use absolute row indices.
             if (g.mode != .full or g.a_sym != .none) return null;
-            const want = @min(requested, ws.max_threads, g.m / MR);
+            const want = @min(workThreads(requested, work), ws.max_threads, g.m / MR);
             if (want < 2) return null;
             const rows = alignUp((g.m + want - 1) / want, MR);
             const nworkers = (g.m + rows - 1) / rows;
