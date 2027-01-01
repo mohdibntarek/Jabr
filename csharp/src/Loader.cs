@@ -396,7 +396,12 @@ internal static class Loader
         private const int F_LOCK = 1, F_TLOCK = 2; // the same on Linux and macOS
         private const int LOCK_EX = 2, LOCK_NB = 4; // the same on Linux and macOS
         private const int O_RDWR = 2, ENOENT = 2, EINTR = 4, EACCES = 13;
-        private static int EAGAIN => OperatingSystem.IsLinux() ? 11 : 35;
+        private static bool LinuxKernel => OperatingSystem.IsLinux() || OperatingSystem.IsAndroid();
+        private static int EAGAIN => LinuxKernel ? 11 : 35;
+        // .NET's Process.Start closes no inherited descriptors, so without it
+        // a process started meanwhile (Zig, or one the application starts on
+        // another thread) would share the flock and hold it after we close.
+        private static int O_CLOEXEC => LinuxKernel ? 0x80000 : OperatingSystem.IsFreeBSD() ? 0x100000 : 0x1000000;
 
         // open is variadic; without O_CREAT its mode argument is never read.
         [DllImport("libc", EntryPoint = "open", SetLastError = true)]
@@ -490,7 +495,7 @@ internal static class Loader
         private static int OpenOrCreate(string path)
         {
             int fd;
-            while ((fd = Open(path, O_RDWR)) < 0)
+            while ((fd = Open(path, O_RDWR | O_CLOEXEC)) < 0)
             {
                 var err = Marshal.GetLastPInvokeError();
                 if (err != ENOENT) throw Failure(path, "open", err);
