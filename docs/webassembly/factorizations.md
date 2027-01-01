@@ -188,7 +188,8 @@ Copies are the documented exceptions to zero-copy here:
 `Symbol.dispose`) releases the handle; closing the owning `Jabr` instance
 releases all its factors, and solving a freed factor throws `InvalidArgument`.
 Failures throw `PosDefError` (checked Cholesky), `SingularError`,
-`DimensionMismatch` or `InvalidArgument`. With `{ check: false }`, Cholesky
+`DimensionMismatch` or `InvalidArgument`; NaN or `Infinity` values throw `InvalidArgument`.
+With `{ check: false }`, Cholesky
 replaces non-positive pivots instead of failing: `F.info` is the 1-based column
 of the first such pivot and `F.issuccess` is `false`; such a factor does not
 represent `A` and its solves are meaningless.

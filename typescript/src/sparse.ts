@@ -762,6 +762,14 @@ function createSparseFactor(
         // best effort cleanup on failed factorization
       }
     }
+    if (st === 4) {
+      // The CSC structure was validated above, so libjabr rejected the
+      // values or (Cholesky/LDLT) upper-triangle-only storage.
+      throw new InvalidArgument(
+        `${name}: invalid argument (the values contain NaN or Infinity, or a ` +
+          "Cholesky/LDLT input stores only its strict upper triangle)",
+      );
+    }
     throw errorFromStatus(st, name, info);
   }
   if (handle === null || handle === undefined || handle === 0) {

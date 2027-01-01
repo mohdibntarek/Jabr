@@ -106,7 +106,9 @@ Factors implement `IDisposable` (`use`, `Dispose()` or `Close()`; a finalizer
 frees unclosed handles) and solving a disposed factor throws.
 `Solve(double[])`, `Solve(Matrix)` and `Solve(double[,])` (column by column)
 support repeated solves; `Success`, `Info`, `Rows` and `Cols` describe the
-factor. Failures throw `Jabr.JabrException`. With `check = false`, Cholesky
+factor. Failures throw `Jabr.JabrException` (status 4 for invalid input,
+including NaN or Inf values). Solves and `Dispose()` are serialized per factor.
+With `check = false`, Cholesky
 replaces non-positive pivots instead of failing: `Info` is the 1-based column
 of the first such pivot and `Success` is `false`; such a factor does not
 represent `A` and its solves are meaningless.

@@ -713,6 +713,16 @@ for (const target of ["frontend", "backend"]) {
       F2.free();
     }
 
+    // NaN/Infinity values are rejected by libjabr with InvalidArgument.
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      for (const factor of ["sparseCholesky", "sparseLDLT", "sparseLU", "sparseQR"]) {
+        assert.throws(
+          () => jabr[factor](jabr.sparse(2, 2, [0, 1, 2], [0, 1], [2, bad])),
+          (e) => e instanceof InvalidArgument && /NaN or Infinity/.test(e.message),
+        );
+      }
+    }
+
     // f32 and complex scalar types share the same bindings when compiled in.
     if (jabr.hasType("f32")) {
       const Sf = jabr.sparse(2, 2, [0, 2, 3], [0, 1, 1], new Float32Array([4, 1, 3]));

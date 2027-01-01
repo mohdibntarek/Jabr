@@ -201,7 +201,8 @@ All constructors also take `workspace=None`, `threads=None` and `dtype=None`.
 garbage collected, and solving a closed factor raises `InvalidArgument`.
 
 Failures raise `PosDefError` (checked Cholesky), `SingularError`,
-`DimensionMismatch` or `InvalidArgument`. With `check=False`, Cholesky replaces
+`DimensionMismatch` or `InvalidArgument`; NaN or Inf values raise `InvalidArgument`.
+With `check=False`, Cholesky replaces
 non-positive pivots instead of failing: the factor is returned, `F.info` is the
 1-based column of the first such pivot and `F.issuccess()` is false. Such a
 factor does not represent `a` and its solves are meaningless.

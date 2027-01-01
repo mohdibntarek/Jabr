@@ -1856,6 +1856,18 @@ def test_sparse_empty_and_structural_errors():
             assert F.solve(np.zeros((2, 0))).shape == (2, 0)
     with jabr.SparseQRFactor(csc(3, 0, [0])) as Q:
         assert Q.solve(np.ones(3)).shape == (0,)
+    # intp index arrays reach libjabr without a copy.
+    from jabr import _capi
+
+    A = csc(2, 2, [0, 1, 2], [0, 1], [2.0, 3.0])
+    arg = _capi._SparseArg(A, A.dtype)
+    assert np.shares_memory(arg._colptr, A.indptr)
+    assert np.shares_memory(arg._rowval, A.indices)
+    # NaN/Inf values are rejected by libjabr with InvalidArgument.
+    for bad in (np.nan, np.inf, -np.inf):
+        for kind in kinds:
+            with pytest.raises(jabr.InvalidArgument, match="NaN or Inf"):
+                kind(csc(2, 2, [0, 1, 2], [0, 1], [2.0, bad]))
     # Wrong array lengths raise DimensionMismatch (a ValueError subclass).
     with pytest.raises(jabr.DimensionMismatch, match="colptr"):
         csc(2, 2, [0, 1], [0], [1.0])

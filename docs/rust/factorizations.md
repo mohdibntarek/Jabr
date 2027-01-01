@@ -191,7 +191,8 @@ entries in any order and also sums duplicates. The fields are private, so a
 Each factor owns its handle (dropping it frees the native factor) and has
 `solve_vec(&[T])`, `solve(&Matrix<T>)` (column by column), `success()`,
 `info()` and `shape()`. Failures return `Error` with `Status::NotPositiveDefinite`,
-`Status::Singular`, `Status::DimensionMismatch` or `Status::InvalidArgument`.
+`Status::Singular`, `Status::DimensionMismatch` or `Status::InvalidArgument`;
+NaN or Inf values return `Status::InvalidArgument`.
 With `no_check: true`, Cholesky replaces non-positive pivots instead of
 failing: `info()` is the 1-based column of the first such pivot and `success()`
 is false; such a factor does not represent `A` and its solves are meaningless.

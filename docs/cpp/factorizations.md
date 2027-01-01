@@ -259,7 +259,9 @@ closed factor throws). `solve(const Vector<T>&)` and `solve(const Matrix<T>&)`
 (column by column) support repeated solves, plus `success()`, `info()`,
 `rows()` and `cols()`. Failures throw `jabr::Error` with
 `Status::NotPositiveDefinite`, `Status::Singular`, `Status::DimensionMismatch`
-or `Status::InvalidArgument`. With `check = false`, Cholesky replaces
+or `Status::InvalidArgument`; NaN or Inf values throw `Status::InvalidArgument`.
+Solves on one factor may run concurrently, but `close()`, assignment and
+destruction must not race with them. With `check = false`, Cholesky replaces
 non-positive pivots instead of failing: `info()` is the 1-based column of the
 first such pivot and `success()` is false; such a factor does not represent
 `A` and its solves are meaningless.

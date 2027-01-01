@@ -29,7 +29,7 @@ public final class SparseLUFactor extends SparseFactor {
                 if (handle != null && handle.address() != 0) {
                     try { Native.callVoid(Native.lib().SPARSE_FREE, handle); } catch (RuntimeException ignored) {}
                 }
-                Native.checkStatus("SparseLU", status, inf);
+                checkFactorStatus("SparseLU", status, inf);
             }
             if (handle == null || handle.address() == 0) {
                 throw new JabrException("libjabr returned a null sparse LU factor");

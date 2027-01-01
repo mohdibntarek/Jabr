@@ -5862,6 +5862,11 @@ function createSparseFactor(owner, input, name, kind, extraArgs = []) {
       } catch {
       }
     }
+    if (st === 4) {
+      throw new InvalidArgument(
+        `${name}: invalid argument (the values contain NaN or Infinity, or a Cholesky/LDLT input stores only its strict upper triangle)`
+      );
+    }
     throw errorFromStatus(st, name, info);
   }
   if (handle === null || handle === void 0 || handle === 0) {

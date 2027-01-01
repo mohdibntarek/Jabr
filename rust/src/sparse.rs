@@ -344,6 +344,9 @@ impl<T: Scalar> SparseMatrix<T> {
 /// Alias for [`SparseMatrix`] emphasizing the CSC storage format.
 pub type SparseCsc<T> = SparseMatrix<T>;
 
+const SPARSE_VALUES_HINT: &str =
+    "the values contain NaN or Inf, or a Cholesky/LDLT input stores only its strict upper triangle";
+
 struct SparseHandle<T: Scalar> {
     api: &'static Api<T>,
     handle: *mut c_void,
@@ -383,6 +386,12 @@ impl<T: Scalar> SparseHandle<T> {
             // non-null handle was returned alongside an error status.
             if !handle.is_null() {
                 unsafe { (api.sparse_factor_free)(handle) };
+            }
+            if err.status == Status::InvalidArgument {
+                // The CSC structure was validated on construction, so libjabr
+                // rejected the values or (Cholesky/LDLT) upper-triangle-only
+                // storage.
+                return Err(Error::new(op, Status::InvalidArgument, SPARSE_VALUES_HINT));
             }
             return Err(err);
         }

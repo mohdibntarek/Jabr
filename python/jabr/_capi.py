@@ -11,7 +11,7 @@ import ctypes
 
 import numpy as np
 
-from ._errors import JabrError
+from ._errors import InvalidArgument, JabrError
 from ._lib import (
     COL_MAJOR,
     CMatrix,
@@ -22,6 +22,7 @@ from ._lib import (
     OP_N,
     OP_T,
     ROW_MAJOR,
+    STATUS_INVALID_ARGUMENT,
     check_threads,
     raise_status,
 )
@@ -118,6 +119,16 @@ class _MatArg:
             np.copyto(self.orig, self.work)
 
 
+def _size_t_view(idx, what):
+    """View a validated contiguous intp/uintp index array as size_t, no copy."""
+    if idx.dtype not in (np.dtype(np.intp), np.dtype(np.uintp)) or not (
+        idx.ndim == 1 and idx.flags.c_contiguous
+    ):
+        raise TypeError(f"sparse {what} must be a contiguous 1-D intp array")
+    # Indices were checked to be non-negative, so the bits are identical.
+    return idx if idx.dtype == np.uintp else idx.view(np.uintp)
+
+
 class _SparseArg:
     """CSC descriptor over a canonical sparse matrix (borrowing its buffers)."""
 
@@ -128,8 +139,8 @@ class _SparseArg:
         if not data.dtype.isnative:
             data = data.astype(data.dtype.newbyteorder("="))
         data = np.ascontiguousarray(data)
-        colptr = np.ascontiguousarray(csc.colptr, dtype=np.uintp)
-        rowval = np.ascontiguousarray(csc.rowval, dtype=np.uintp)
+        colptr = _size_t_view(csc.colptr, "colptr")
+        rowval = _size_t_view(csc.rowval, "rowval")
         self._data = data
         self._colptr = colptr
         self._rowval = rowval
@@ -1162,6 +1173,13 @@ def _sparse_factor(typ, name, csc, extra=()):
         ctypes.byref(out),
         ctypes.byref(info_out),
     )
+    if status == STATUS_INVALID_ARGUMENT:
+        # The CSC structure was validated in Python, so the library rejected
+        # the values or (Cholesky/LDLT) upper-triangle-only storage.
+        raise InvalidArgument(
+            f"{name}: invalid argument (the values contain NaN or Inf, or a "
+            "Cholesky/LDLT input stores only its strict upper triangle)"
+        )
     raise_status(status, name, info=int(info_out.value))
     if not out.value:
         raise JabrError(f"{name} returned a null factor handle")

@@ -103,7 +103,9 @@ solving a closed factor throws. `solve(_:)` takes `[Double]`, a `Matrix` or
 `[[Double]]` (column by column) and supports repeated solves; `success`,
 `info`, `rows` and `cols` describe the factor. Failures throw `JabrError`
 (status 6 not positive definite, 5 singular, 2 dimension mismatch, 4 invalid
-input). With `check: false`, Cholesky replaces non-positive pivots instead of
+input, including NaN or Inf values). A factor is not synchronized: do not call
+`destroy()`/`close()` while another thread solves with it. With
+`check: false`, Cholesky replaces non-positive pivots instead of
 failing: `info` is the 1-based column of the first such pivot and `success` is
 `false`; such a factor does not represent `A` and its solves are meaningless.
 

@@ -32,7 +32,7 @@ public final class SparseQRFactor extends SparseFactor {
                 if (handle != null && handle.address() != 0) {
                     try { Native.callVoid(Native.lib().SPARSE_FREE, handle); } catch (RuntimeException ignored) {}
                 }
-                Native.checkStatus("SparseQR", status, inf);
+                checkFactorStatus("SparseQR", status, inf);
             }
             if (handle == null || handle.address() == 0) {
                 throw new JabrException("libjabr returned a null sparse QR factor");

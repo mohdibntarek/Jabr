@@ -235,6 +235,17 @@ using SparseMatrixC64 = SparseMatrix<std::complex<double>>;
 
 namespace detail {
 
+/// Status check for the sparse factor constructors. SparseMatrix validated the
+/// CSC structure, so INVALID_ARGUMENT means libjabr rejected the values or
+/// (Cholesky/LDLT) upper-triangle-only storage.
+inline void check_sparse_factor_status(int status, const char* op, std::size_t info) {
+    if (status == static_cast<int>(Status::InvalidArgument))
+        throw Error(op, Status::InvalidArgument, 0,
+                    "the values contain NaN or Inf, or a Cholesky/LDLT input stores only its "
+                    "strict upper triangle");
+    check_status(status, op, info);
+}
+
 /// Shared RAII ownership and repeated-solve plumbing for sparse factors.
 template <typename T> class SparseFactorBase {
   public:
@@ -361,7 +372,7 @@ template <typename T> class SparseCholeskyFactor : public detail::SparseFactorBa
         void* handle = nullptr;
         std::size_t info = 0;
         int status = api.sparse_cholesky_factor(&desc, check ? 1 : 0, &handle, &info);
-        detail::check_status(status, "SparseCholesky", info);
+        detail::check_sparse_factor_status(status, "SparseCholesky", info);
         if (!handle)
             throw Error("SparseCholesky", Status::OutOfMemory, 0,
                         "libjabr returned a null factor handle");
@@ -384,7 +395,7 @@ template <typename T> class SparseLDLTFactor : public detail::SparseFactorBase<T
         void* handle = nullptr;
         std::size_t info = 0;
         int status = api.sparse_ldlt_factor(&desc, &handle, &info);
-        detail::check_status(status, "SparseLDLT", info);
+        detail::check_sparse_factor_status(status, "SparseLDLT", info);
         if (!handle)
             throw Error("SparseLDLT", Status::OutOfMemory, 0,
                         "libjabr returned a null factor handle");
@@ -406,7 +417,7 @@ template <typename T> class SparseLUFactor : public detail::SparseFactorBase<T> 
         void* handle = nullptr;
         std::size_t info = 0;
         int status = api.sparse_lu_factor(&desc, &handle, &info);
-        detail::check_status(status, "SparseLU", info);
+        detail::check_sparse_factor_status(status, "SparseLU", info);
         if (!handle)
             throw Error("SparseLU", Status::OutOfMemory, 0,
                         "libjabr returned a null factor handle");
@@ -428,7 +439,7 @@ template <typename T> class SparseQRFactor : public detail::SparseFactorBase<T> 
         void* handle = nullptr;
         std::size_t info = 0;
         int status = api.sparse_qr_factor(&desc, &handle, &info);
-        detail::check_status(status, "SparseQR", info);
+        detail::check_sparse_factor_status(status, "SparseQR", info);
         if (!handle)
             throw Error("SparseQR", Status::OutOfMemory, 0,
                         "libjabr returned a null factor handle");

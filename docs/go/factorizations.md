@@ -235,7 +235,8 @@ Each factor has `SolveVec([]T)`, `Solve(*Matrix[T])` (column by column),
 finalizer: call `Close()` to release the native handle (closing twice is
 harmless), and solving a closed factor returns `ClosedFactorError`. Failures return `*Error` values
 (`IsNotPositiveDefinite`, `IsSingular`, `StatusDimensionMismatch`,
-`StatusInvalidArgument`). With `NoCheck: true`, Cholesky replaces non-positive
+`StatusInvalidArgument`); NaN or Inf values return `StatusInvalidArgument`.
+With `NoCheck: true`, Cholesky replaces non-positive
 pivots instead of failing: `Info()` is the 1-based column of the first such
 pivot and `Success()` is false; such a factor does not represent `A` and its
 solves are meaningless.

@@ -314,6 +314,7 @@ module jabr
     integer(c_int) :: raw_status = JABR_OK
     integer(c_size_t) :: info_count = 0
     logical :: noncanonical = .false.
+    logical :: rejected = .false.
   contains
     procedure :: solve_vec => sparse_solve_vec
     procedure :: solve_mat => sparse_solve_mat
@@ -2725,6 +2726,7 @@ contains
       if (c_associated(handle)) call c_sparse_free(handle)
       handle = c_null_ptr
     end if
+    f%rejected = st == JABR_INVALID_ARGUMENT
     f%handle = handle
     f%raw_status = st
     f%info_count = info
@@ -2735,6 +2737,9 @@ contains
     character(len=*), intent(in) :: op
     if (self%noncanonical) call fail(op // ": CSC row indices are unsorted or duplicated within a " // &
       "column; convert the input with jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+    if (self%rejected) call fail(op // ": libjabr rejected the input: colptr or row index out of " // &
+      "range, NaN or Inf values, or a Cholesky/LDLT input storing only its strict upper triangle", &
+      JABR_INVALID_ARGUMENT)
     if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
     if (.not. c_associated(self%handle)) call fail(op, JABR_INVALID_ARGUMENT)
   end subroutine require_sparse_success
