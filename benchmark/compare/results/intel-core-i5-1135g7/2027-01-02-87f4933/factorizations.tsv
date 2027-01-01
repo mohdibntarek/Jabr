@@ -1,0 +1,1181 @@
+lib	threads	type	op	n	ms
+Jabr (Julia)	1	Float64	cholesky	64	0.021070
+Jabr (Julia)	1	Float64	cholesky	128	0.097024
+Jabr (Julia)	1	Float64	cholesky	256	0.356221
+Jabr (Julia)	1	Float64	cholesky	512	2.560749
+Jabr (Julia)	1	Float64	cholesky	1024	17.060079
+Jabr (Julia)	1	Float64	ldlt	64	0.028223
+Jabr (Julia)	1	Float64	ldlt	128	0.120575
+Jabr (Julia)	1	Float64	ldlt	256	0.543054
+Jabr (Julia)	1	Float64	ldlt	512	3.804883
+Jabr (Julia)	1	Float64	ldlt	1024	21.842342
+Jabr (Julia)	1	Float64	lu	64	0.015302
+Jabr (Julia)	1	Float64	lu	128	0.073065
+Jabr (Julia)	1	Float64	lu	256	0.384414
+Jabr (Julia)	1	Float64	lu	512	3.203039
+Jabr (Julia)	1	Float64	lu	1024	20.403911
+Jabr (Julia)	1	Float64	qr	64	0.033537
+Jabr (Julia)	1	Float64	qr	128	0.116420
+Jabr (Julia)	1	Float64	qr	256	0.705288
+Jabr (Julia)	1	Float64	qr	512	5.579255
+Jabr (Julia)	1	Float64	qr	1024	43.326531
+Jabr (Julia)	1	Float64	qr_pivot	64	0.066504
+Jabr (Julia)	1	Float64	qr_pivot	128	0.229277
+Jabr (Julia)	1	Float64	qr_pivot	256	1.390549
+Jabr (Julia)	1	Float64	qr_pivot	512	11.709094
+Jabr (Julia)	1	Float64	qr_pivot	1024	102.421993
+Jabr (Julia)	1	Float64	lq	64	0.034516
+Jabr (Julia)	1	Float64	lq	128	0.121081
+Jabr (Julia)	1	Float64	lq	256	0.721540
+Jabr (Julia)	1	Float64	lq	512	5.683174
+Jabr (Julia)	1	Float64	lq	1024	42.263119
+Jabr (Julia)	1	Float32	cholesky	64	0.013721
+Jabr (Julia)	1	Float32	cholesky	128	0.049874
+Jabr (Julia)	1	Float32	cholesky	256	0.229116
+Jabr (Julia)	1	Float32	cholesky	512	1.097578
+Jabr (Julia)	1	Float32	cholesky	1024	7.829237
+Jabr (Julia)	1	Float32	ldlt	64	0.022295
+Jabr (Julia)	1	Float32	ldlt	128	0.094734
+Jabr (Julia)	1	Float32	ldlt	256	0.390650
+Jabr (Julia)	1	Float32	ldlt	512	1.872984
+Jabr (Julia)	1	Float32	ldlt	1024	11.312896
+Jabr (Julia)	1	Float32	lu	64	0.011897
+Jabr (Julia)	1	Float32	lu	128	0.056631
+Jabr (Julia)	1	Float32	lu	256	0.281830
+Jabr (Julia)	1	Float32	lu	512	1.549366
+Jabr (Julia)	1	Float32	lu	1024	9.677614
+Jabr (Julia)	1	Float32	qr	64	0.024808
+Jabr (Julia)	1	Float32	qr	128	0.106972
+Jabr (Julia)	1	Float32	qr	256	0.477235
+Jabr (Julia)	1	Float32	qr	512	2.741120
+Jabr (Julia)	1	Float32	qr	1024	19.247554
+Jabr (Julia)	1	Float32	qr_pivot	64	0.059422
+Jabr (Julia)	1	Float32	qr_pivot	128	0.249261
+Jabr (Julia)	1	Float32	qr_pivot	256	1.043848
+Jabr (Julia)	1	Float32	qr_pivot	512	6.031948
+Jabr (Julia)	1	Float32	qr_pivot	1024	53.980528
+Jabr (Julia)	1	Float32	lq	64	0.029460
+Jabr (Julia)	1	Float32	lq	128	0.100379
+Jabr (Julia)	1	Float32	lq	256	0.451463
+Jabr (Julia)	1	Float32	lq	512	2.817088
+Jabr (Julia)	1	Float32	lq	1024	20.480522
+Jabr (Julia)	1	ComplexF64	cholesky	64	0.036457
+Jabr (Julia)	1	ComplexF64	cholesky	128	0.215758
+Jabr (Julia)	1	ComplexF64	cholesky	256	1.066726
+Jabr (Julia)	1	ComplexF64	cholesky	512	5.989105
+Jabr (Julia)	1	ComplexF64	cholesky	1024	42.013029
+Jabr (Julia)	1	ComplexF64	ldlt	64	0.046665
+Jabr (Julia)	1	ComplexF64	ldlt	128	0.216457
+Jabr (Julia)	1	ComplexF64	ldlt	256	1.049329
+Jabr (Julia)	1	ComplexF64	ldlt	512	6.675787
+Jabr (Julia)	1	ComplexF64	ldlt	1024	54.530935
+Jabr (Julia)	1	ComplexF64	lu	64	0.043313
+Jabr (Julia)	1	ComplexF64	lu	128	0.235410
+Jabr (Julia)	1	ComplexF64	lu	256	1.441179
+Jabr (Julia)	1	ComplexF64	lu	512	9.970637
+Jabr (Julia)	1	ComplexF64	lu	1024	76.893235
+Jabr (Julia)	1	ComplexF64	qr	64	0.099158
+Jabr (Julia)	1	ComplexF64	qr	128	0.490185
+Jabr (Julia)	1	ComplexF64	qr	256	2.640238
+Jabr (Julia)	1	ComplexF64	qr	512	20.296692
+Jabr (Julia)	1	ComplexF64	qr	1024	165.815325
+Jabr (Julia)	1	ComplexF64	qr_pivot	64	0.125972
+Jabr (Julia)	1	ComplexF64	qr_pivot	128	0.600599
+Jabr (Julia)	1	ComplexF64	qr_pivot	256	3.243667
+Jabr (Julia)	1	ComplexF64	qr_pivot	512	30.114295
+Jabr (Julia)	1	ComplexF64	qr_pivot	1024	317.095639
+Jabr (Julia)	1	ComplexF64	lq	64	0.101846
+Jabr (Julia)	1	ComplexF64	lq	128	0.473937
+Jabr (Julia)	1	ComplexF64	lq	256	2.832388
+Jabr (Julia)	1	ComplexF64	lq	512	21.591561
+Jabr (Julia)	1	ComplexF64	lq	1024	163.851498
+Jabr (Julia)	1	ComplexF32	cholesky	64	0.027111
+Jabr (Julia)	1	ComplexF32	cholesky	128	0.124230
+Jabr (Julia)	1	ComplexF32	cholesky	256	0.583189
+Jabr (Julia)	1	ComplexF32	cholesky	512	3.235145
+Jabr (Julia)	1	ComplexF32	cholesky	1024	22.988979
+Jabr (Julia)	1	ComplexF32	ldlt	64	0.045825
+Jabr (Julia)	1	ComplexF32	ldlt	128	0.180763
+Jabr (Julia)	1	ComplexF32	ldlt	256	0.784311
+Jabr (Julia)	1	ComplexF32	ldlt	512	4.015835
+Jabr (Julia)	1	ComplexF32	ldlt	1024	27.276885
+Jabr (Julia)	1	ComplexF32	lu	64	0.031933
+Jabr (Julia)	1	ComplexF32	lu	128	0.142101
+Jabr (Julia)	1	ComplexF32	lu	256	0.798413
+Jabr (Julia)	1	ComplexF32	lu	512	5.046341
+Jabr (Julia)	1	ComplexF32	lu	1024	36.429965
+Jabr (Julia)	1	ComplexF32	qr	64	0.071421
+Jabr (Julia)	1	ComplexF32	qr	128	0.279157
+Jabr (Julia)	1	ComplexF32	qr	256	1.463184
+Jabr (Julia)	1	ComplexF32	qr	512	9.926764
+Jabr (Julia)	1	ComplexF32	qr	1024	86.613289
+Jabr (Julia)	1	ComplexF32	qr_pivot	64	0.118278
+Jabr (Julia)	1	ComplexF32	qr_pivot	128	0.482908
+Jabr (Julia)	1	ComplexF32	qr_pivot	256	2.304724
+Jabr (Julia)	1	ComplexF32	qr_pivot	512	15.292229
+Jabr (Julia)	1	ComplexF32	qr_pivot	1024	127.806180
+Jabr (Julia)	1	ComplexF32	lq	64	0.072921
+Jabr (Julia)	1	ComplexF32	lq	128	0.282345
+Jabr (Julia)	1	ComplexF32	lq	256	1.534706
+Jabr (Julia)	1	ComplexF32	lq	512	10.658607
+Jabr (Julia)	1	ComplexF32	lq	1024	87.293549
+Jabr (Zig)	1	Float64	cholesky	64	0.015525
+Jabr (Zig)	1	Float64	cholesky	128	0.054356
+Jabr (Zig)	1	Float64	cholesky	256	0.274618
+Jabr (Zig)	1	Float64	cholesky	512	2.382155
+Jabr (Zig)	1	Float64	cholesky	1024	11.721788
+Jabr (Zig)	1	Float64	ldlt	64	0.023407
+Jabr (Zig)	1	Float64	ldlt	128	0.104401
+Jabr (Zig)	1	Float64	ldlt	256	0.454423
+Jabr (Zig)	1	Float64	ldlt	512	2.634741
+Jabr (Zig)	1	Float64	ldlt	1024	15.285172
+Jabr (Zig)	1	Float64	lu	64	0.013927
+Jabr (Zig)	1	Float64	lu	128	0.059315
+Jabr (Zig)	1	Float64	lu	256	0.339009
+Jabr (Zig)	1	Float64	lu	512	2.753591
+Jabr (Zig)	1	Float64	lu	1024	16.696334
+Jabr (Zig)	1	Float64	qr	64	0.025588
+Jabr (Zig)	1	Float64	qr	128	0.111774
+Jabr (Zig)	1	Float64	qr	256	0.624829
+Jabr (Zig)	1	Float64	qr	512	4.710572
+Jabr (Zig)	1	Float64	qr	1024	35.931017
+Jabr (Zig)	1	Float64	qr_pivot	64	0.055595
+Jabr (Zig)	1	Float64	qr_pivot	128	0.225875
+Jabr (Zig)	1	Float64	qr_pivot	256	1.213134
+Jabr (Zig)	1	Float64	qr_pivot	512	9.776854
+Jabr (Zig)	1	Float64	qr_pivot	1024	93.818398
+Jabr (Zig)	1	Float64	lq	64	0.026054
+Jabr (Zig)	1	Float64	lq	128	0.110116
+Jabr (Zig)	1	Float64	lq	256	0.677660
+Jabr (Zig)	1	Float64	lq	512	4.821437
+Jabr (Zig)	1	Float64	lq	1024	37.602319
+Jabr (Zig)	1	Float32	cholesky	64	0.011637
+Jabr (Zig)	1	Float32	cholesky	128	0.045976
+Jabr (Zig)	1	Float32	cholesky	256	0.174089
+Jabr (Zig)	1	Float32	cholesky	512	0.897880
+Jabr (Zig)	1	Float32	cholesky	1024	5.909842
+Jabr (Zig)	1	Float32	ldlt	64	0.021242
+Jabr (Zig)	1	Float32	ldlt	128	0.075961
+Jabr (Zig)	1	Float32	ldlt	256	0.312046
+Jabr (Zig)	1	Float32	ldlt	512	1.490652
+Jabr (Zig)	1	Float32	ldlt	1024	8.640682
+Jabr (Zig)	1	Float32	lu	64	0.011385
+Jabr (Zig)	1	Float32	lu	128	0.040366
+Jabr (Zig)	1	Float32	lu	256	0.202130
+Jabr (Zig)	1	Float32	lu	512	1.220887
+Jabr (Zig)	1	Float32	lu	1024	8.485803
+Jabr (Zig)	1	Float32	qr	64	0.023857
+Jabr (Zig)	1	Float32	qr	128	0.080432
+Jabr (Zig)	1	Float32	qr	256	0.364364
+Jabr (Zig)	1	Float32	qr	512	2.122503
+Jabr (Zig)	1	Float32	qr	1024	16.192659
+Jabr (Zig)	1	Float32	qr_pivot	64	0.053662
+Jabr (Zig)	1	Float32	qr_pivot	128	0.196130
+Jabr (Zig)	1	Float32	qr_pivot	256	0.863453
+Jabr (Zig)	1	Float32	qr_pivot	512	4.699781
+Jabr (Zig)	1	Float32	qr_pivot	1024	43.764420
+Jabr (Zig)	1	Float32	lq	64	0.024978
+Jabr (Zig)	1	Float32	lq	128	0.078998
+Jabr (Zig)	1	Float32	lq	256	0.361960
+Jabr (Zig)	1	Float32	lq	512	2.174275
+Jabr (Zig)	1	Float32	lq	1024	16.551950
+Jabr (Zig)	1	ComplexF64	cholesky	64	0.025026
+Jabr (Zig)	1	ComplexF64	cholesky	128	0.128351
+Jabr (Zig)	1	ComplexF64	cholesky	256	0.676001
+Jabr (Zig)	1	ComplexF64	cholesky	512	5.079521
+Jabr (Zig)	1	ComplexF64	cholesky	1024	35.767902
+Jabr (Zig)	1	ComplexF64	ldlt	64	0.053857
+Jabr (Zig)	1	ComplexF64	ldlt	128	0.199473
+Jabr (Zig)	1	ComplexF64	ldlt	256	0.987811
+Jabr (Zig)	1	ComplexF64	ldlt	512	6.060235
+Jabr (Zig)	1	ComplexF64	ldlt	1024	42.804807
+Jabr (Zig)	1	ComplexF64	lu	64	0.035408
+Jabr (Zig)	1	ComplexF64	lu	128	0.195122
+Jabr (Zig)	1	ComplexF64	lu	256	1.230554
+Jabr (Zig)	1	ComplexF64	lu	512	8.763169
+Jabr (Zig)	1	ComplexF64	lu	1024	67.971230
+Jabr (Zig)	1	ComplexF64	qr	64	0.082411
+Jabr (Zig)	1	ComplexF64	qr	128	0.409943
+Jabr (Zig)	1	ComplexF64	qr	256	2.547620
+Jabr (Zig)	1	ComplexF64	qr	512	17.068636
+Jabr (Zig)	1	ComplexF64	qr	1024	143.946641
+Jabr (Zig)	1	ComplexF64	qr_pivot	64	0.103078
+Jabr (Zig)	1	ComplexF64	qr_pivot	128	0.509363
+Jabr (Zig)	1	ComplexF64	qr_pivot	256	3.187166
+Jabr (Zig)	1	ComplexF64	qr_pivot	512	25.326704
+Jabr (Zig)	1	ComplexF64	qr_pivot	1024	314.979511
+Jabr (Zig)	1	ComplexF64	lq	64	0.079152
+Jabr (Zig)	1	ComplexF64	lq	128	0.408486
+Jabr (Zig)	1	ComplexF64	lq	256	2.651821
+Jabr (Zig)	1	ComplexF64	lq	512	18.235346
+Jabr (Zig)	1	ComplexF64	lq	1024	145.526980
+Jabr (Zig)	1	ComplexF32	cholesky	64	0.021733
+Jabr (Zig)	1	ComplexF32	cholesky	128	0.094586
+Jabr (Zig)	1	ComplexF32	cholesky	256	0.462576
+Jabr (Zig)	1	ComplexF32	cholesky	512	2.780970
+Jabr (Zig)	1	ComplexF32	cholesky	1024	18.315502
+Jabr (Zig)	1	ComplexF32	ldlt	64	0.034648
+Jabr (Zig)	1	ComplexF32	ldlt	128	0.162422
+Jabr (Zig)	1	ComplexF32	ldlt	256	0.742418
+Jabr (Zig)	1	ComplexF32	ldlt	512	3.854708
+Jabr (Zig)	1	ComplexF32	ldlt	1024	24.149367
+Jabr (Zig)	1	ComplexF32	lu	64	0.026361
+Jabr (Zig)	1	ComplexF32	lu	128	0.129633
+Jabr (Zig)	1	ComplexF32	lu	256	0.692875
+Jabr (Zig)	1	ComplexF32	lu	512	4.371834
+Jabr (Zig)	1	ComplexF32	lu	1024	31.569055
+Jabr (Zig)	1	ComplexF32	qr	64	0.065122
+Jabr (Zig)	1	ComplexF32	qr	128	0.279049
+Jabr (Zig)	1	ComplexF32	qr	256	1.451267
+Jabr (Zig)	1	ComplexF32	qr	512	9.678002
+Jabr (Zig)	1	ComplexF32	qr	1024	81.248791
+Jabr (Zig)	1	ComplexF32	qr_pivot	64	0.102502
+Jabr (Zig)	1	ComplexF32	qr_pivot	128	0.434276
+Jabr (Zig)	1	ComplexF32	qr_pivot	256	2.106439
+Jabr (Zig)	1	ComplexF32	qr_pivot	512	13.790075
+Jabr (Zig)	1	ComplexF32	qr_pivot	1024	124.442736
+Jabr (Zig)	1	ComplexF32	lq	64	0.066179
+Jabr (Zig)	1	ComplexF32	lq	128	0.283079
+Jabr (Zig)	1	ComplexF32	lq	256	1.453472
+Jabr (Zig)	1	ComplexF32	lq	512	9.891289
+Jabr (Zig)	1	ComplexF32	lq	1024	82.708638
+LAPACK	1	Float64	cholesky	64	0.015904
+LAPACK	1	Float64	cholesky	128	0.065786
+LAPACK	1	Float64	cholesky	256	0.324017
+LAPACK	1	Float64	cholesky	512	1.799446
+LAPACK	1	Float64	cholesky	1024	11.726235
+LAPACK	1	Float64	ldlt	64	0.021262
+LAPACK	1	Float64	ldlt	128	0.079257
+LAPACK	1	Float64	ldlt	256	0.402444
+LAPACK	1	Float64	ldlt	512	2.139975
+LAPACK	1	Float64	ldlt	1024	12.007380
+LAPACK	1	Float64	lu	64	0.021951
+LAPACK	1	Float64	lu	128	0.095653
+LAPACK	1	Float64	lu	256	0.514899
+LAPACK	1	Float64	lu	512	3.087736
+LAPACK	1	Float64	lu	1024	21.489160
+LAPACK	1	Float64	qr	64	0.076285
+LAPACK	1	Float64	qr	128	0.214021
+LAPACK	1	Float64	qr	256	0.878012
+LAPACK	1	Float64	qr	512	5.242059
+LAPACK	1	Float64	qr	1024	37.929358
+LAPACK	1	Float64	qr_pivot	64	0.046151
+LAPACK	1	Float64	qr_pivot	128	0.284354
+LAPACK	1	Float64	qr_pivot	256	1.435024
+LAPACK	1	Float64	qr_pivot	512	11.368340
+LAPACK	1	Float64	qr_pivot	1024	106.450441
+LAPACK	1	Float64	lq	64	0.036165
+LAPACK	1	Float64	lq	128	0.244861
+LAPACK	1	Float64	lq	256	1.108008
+LAPACK	1	Float64	lq	512	6.965892
+LAPACK	1	Float64	lq	1024	47.551704
+LAPACK	1	Float32	cholesky	64	0.014139
+LAPACK	1	Float32	cholesky	128	0.054308
+LAPACK	1	Float32	cholesky	256	0.243093
+LAPACK	1	Float32	cholesky	512	1.131171
+LAPACK	1	Float32	cholesky	1024	5.976052
+LAPACK	1	Float32	ldlt	64	0.021547
+LAPACK	1	Float32	ldlt	128	0.060952
+LAPACK	1	Float32	ldlt	256	0.267306
+LAPACK	1	Float32	ldlt	512	1.338237
+LAPACK	1	Float32	ldlt	1024	8.193896
+LAPACK	1	Float32	lu	64	0.020022
+LAPACK	1	Float32	lu	128	0.082744
+LAPACK	1	Float32	lu	256	0.350928
+LAPACK	1	Float32	lu	512	1.787301
+LAPACK	1	Float32	lu	1024	10.831066
+LAPACK	1	Float32	qr	64	0.065976
+LAPACK	1	Float32	qr	128	0.163453
+LAPACK	1	Float32	qr	256	0.570888
+LAPACK	1	Float32	qr	512	2.987942
+LAPACK	1	Float32	qr	1024	20.916067
+LAPACK	1	Float32	qr_pivot	64	0.043761
+LAPACK	1	Float32	qr_pivot	128	0.195208
+LAPACK	1	Float32	qr_pivot	256	0.858712
+LAPACK	1	Float32	qr_pivot	512	4.890775
+LAPACK	1	Float32	qr_pivot	1024	47.026488
+LAPACK	1	Float32	lq	64	0.036817
+LAPACK	1	Float32	lq	128	0.180730
+LAPACK	1	Float32	lq	256	0.867981
+LAPACK	1	Float32	lq	512	4.518660
+LAPACK	1	Float32	lq	1024	33.186336
+LAPACK	1	ComplexF64	cholesky	64	0.021880
+LAPACK	1	ComplexF64	cholesky	128	0.105001
+LAPACK	1	ComplexF64	cholesky	256	0.619969
+LAPACK	1	ComplexF64	cholesky	512	3.958351
+LAPACK	1	ComplexF64	cholesky	1024	29.075400
+LAPACK	1	ComplexF64	ldlt	64	0.054782
+LAPACK	1	ComplexF64	ldlt	128	0.200582
+LAPACK	1	ComplexF64	ldlt	256	1.011435
+LAPACK	1	ComplexF64	ldlt	512	5.515032
+LAPACK	1	ComplexF64	ldlt	1024	38.026431
+LAPACK	1	ComplexF64	lu	64	0.038326
+LAPACK	1	ComplexF64	lu	128	0.197863
+LAPACK	1	ComplexF64	lu	256	1.225942
+LAPACK	1	ComplexF64	lu	512	8.269454
+LAPACK	1	ComplexF64	lu	1024	61.873662
+LAPACK	1	ComplexF64	qr	64	0.150034
+LAPACK	1	ComplexF64	qr	128	0.562568
+LAPACK	1	ComplexF64	qr	256	2.958488
+LAPACK	1	ComplexF64	qr	512	17.963598
+LAPACK	1	ComplexF64	qr	1024	133.967257
+LAPACK	1	ComplexF64	qr_pivot	64	0.104528
+LAPACK	1	ComplexF64	qr_pivot	128	0.599814
+LAPACK	1	ComplexF64	qr_pivot	256	3.582216
+LAPACK	1	ComplexF64	qr_pivot	512	28.785688
+LAPACK	1	ComplexF64	qr_pivot	1024	296.672135
+LAPACK	1	ComplexF64	lq	64	0.085437
+LAPACK	1	ComplexF64	lq	128	0.505750
+LAPACK	1	ComplexF64	lq	256	3.205231
+LAPACK	1	ComplexF64	lq	512	20.741449
+LAPACK	1	ComplexF64	lq	1024	154.341316
+LAPACK	1	ComplexF32	cholesky	64	0.019431
+LAPACK	1	ComplexF32	cholesky	128	0.081940
+LAPACK	1	ComplexF32	cholesky	256	0.413855
+LAPACK	1	ComplexF32	cholesky	512	2.452719
+LAPACK	1	ComplexF32	cholesky	1024	15.783158
+LAPACK	1	ComplexF32	ldlt	64	0.054283
+LAPACK	1	ComplexF32	ldlt	128	0.150620
+LAPACK	1	ComplexF32	ldlt	256	0.651259
+LAPACK	1	ComplexF32	ldlt	512	3.670281
+LAPACK	1	ComplexF32	ldlt	1024	22.009470
+LAPACK	1	ComplexF32	lu	64	0.031814
+LAPACK	1	ComplexF32	lu	128	0.140040
+LAPACK	1	ComplexF32	lu	256	0.757250
+LAPACK	1	ComplexF32	lu	512	4.647921
+LAPACK	1	ComplexF32	lu	1024	33.295749
+LAPACK	1	ComplexF32	qr	64	0.136531
+LAPACK	1	ComplexF32	qr	128	0.425740
+LAPACK	1	ComplexF32	qr	256	1.783008
+LAPACK	1	ComplexF32	qr	512	10.530705
+LAPACK	1	ComplexF32	qr	1024	70.738723
+LAPACK	1	ComplexF32	qr_pivot	64	0.129783
+LAPACK	1	ComplexF32	qr_pivot	128	0.585884
+LAPACK	1	ComplexF32	qr_pivot	256	2.761794
+LAPACK	1	ComplexF32	qr_pivot	512	16.973217
+LAPACK	1	ComplexF32	qr_pivot	1024	142.360439
+LAPACK	1	ComplexF32	lq	64	0.079474
+LAPACK	1	ComplexF32	lq	128	0.402308
+LAPACK	1	ComplexF32	lq	256	2.205987
+LAPACK	1	ComplexF32	lq	512	13.803290
+LAPACK	1	ComplexF32	lq	1024	93.411735
+MKL	1	Float64	cholesky	64	0.010964
+MKL	1	Float64	cholesky	128	0.062826
+MKL	1	Float64	cholesky	256	0.124820
+MKL	1	Float64	cholesky	512	0.409527
+MKL	1	Float64	cholesky	1024	2.439395
+MKL	1	Float64	ldlt	64	0.021960
+MKL	1	Float64	ldlt	128	0.109116
+MKL	1	Float64	ldlt	256	0.380671
+MKL	1	Float64	ldlt	512	1.085719
+MKL	1	Float64	ldlt	1024	5.141953
+MKL	1	Float64	lu	64	0.023700
+MKL	1	Float64	lu	128	0.092279
+MKL	1	Float64	lu	256	0.550707
+MKL	1	Float64	lu	512	2.721007
+MKL	1	Float64	lu	1024	18.650461
+MKL	1	Float64	qr	64	0.098343
+MKL	1	Float64	qr	128	0.249917
+MKL	1	Float64	qr	256	1.024421
+MKL	1	Float64	qr	512	5.948573
+MKL	1	Float64	qr	1024	39.877084
+MKL	1	Float64	qr_pivot	64	0.045817
+MKL	1	Float64	qr_pivot	128	0.243784
+MKL	1	Float64	qr_pivot	256	1.167028
+MKL	1	Float64	qr_pivot	512	10.058016
+MKL	1	Float64	qr_pivot	1024	92.976542
+MKL	1	Float64	lq	64	0.049145
+MKL	1	Float64	lq	128	0.172974
+MKL	1	Float64	lq	256	0.804579
+MKL	1	Float64	lq	512	5.547443
+MKL	1	Float64	lq	1024	43.654637
+MKL	1	Float32	cholesky	64	0.020613
+MKL	1	Float32	cholesky	128	0.119234
+MKL	1	Float32	cholesky	256	0.107333
+MKL	1	Float32	cholesky	512	0.347195
+MKL	1	Float32	cholesky	1024	1.669096
+MKL	1	Float32	ldlt	64	0.020234
+MKL	1	Float32	ldlt	128	0.098784
+MKL	1	Float32	ldlt	256	0.310927
+MKL	1	Float32	ldlt	512	1.173174
+MKL	1	Float32	ldlt	1024	5.293045
+MKL	1	Float32	lu	64	0.021639
+MKL	1	Float32	lu	128	0.076128
+MKL	1	Float32	lu	256	0.242251
+MKL	1	Float32	lu	512	1.289492
+MKL	1	Float32	lu	1024	8.348009
+MKL	1	Float32	qr	64	0.102299
+MKL	1	Float32	qr	128	0.263649
+MKL	1	Float32	qr	256	0.709361
+MKL	1	Float32	qr	512	3.475493
+MKL	1	Float32	qr	1024	21.738370
+MKL	1	Float32	qr_pivot	64	0.064254
+MKL	1	Float32	qr_pivot	128	0.235510
+MKL	1	Float32	qr_pivot	256	1.278301
+MKL	1	Float32	qr_pivot	512	6.644179
+MKL	1	Float32	qr_pivot	1024	55.222002
+MKL	1	Float32	lq	64	0.063840
+MKL	1	Float32	lq	128	0.183884
+MKL	1	Float32	lq	256	0.757292
+MKL	1	Float32	lq	512	3.857516
+MKL	1	Float32	lq	1024	23.136234
+MKL	1	ComplexF64	cholesky	64	0.030389
+MKL	1	ComplexF64	cholesky	128	0.175866
+MKL	1	ComplexF64	cholesky	256	0.225578
+MKL	1	ComplexF64	cholesky	512	1.138269
+MKL	1	ComplexF64	cholesky	1024	7.589518
+MKL	1	ComplexF64	ldlt	64	0.057187
+MKL	1	ComplexF64	ldlt	128	0.216634
+MKL	1	ComplexF64	ldlt	256	1.063418
+MKL	1	ComplexF64	ldlt	512	5.865198
+MKL	1	ComplexF64	ldlt	1024	40.833162
+MKL	1	ComplexF64	lu	64	0.044340
+MKL	1	ComplexF64	lu	128	0.190425
+MKL	1	ComplexF64	lu	256	1.277866
+MKL	1	ComplexF64	lu	512	8.273016
+MKL	1	ComplexF64	lu	1024	61.090257
+MKL	1	ComplexF64	qr	64	0.162676
+MKL	1	ComplexF64	qr	128	0.550314
+MKL	1	ComplexF64	qr	256	2.529629
+MKL	1	ComplexF64	qr	512	16.796552
+MKL	1	ComplexF64	qr	1024	124.100363
+MKL	1	ComplexF64	qr_pivot	64	0.127044
+MKL	1	ComplexF64	qr_pivot	128	0.681068
+MKL	1	ComplexF64	qr_pivot	256	3.812356
+MKL	1	ComplexF64	qr_pivot	512	28.834498
+MKL	1	ComplexF64	qr_pivot	1024	322.350972
+MKL	1	ComplexF64	lq	64	0.129312
+MKL	1	ComplexF64	lq	128	0.429961
+MKL	1	ComplexF64	lq	256	2.573054
+MKL	1	ComplexF64	lq	512	18.239797
+MKL	1	ComplexF64	lq	1024	136.097138
+MKL	1	ComplexF32	cholesky	64	0.018857
+MKL	1	ComplexF32	cholesky	128	0.138429
+MKL	1	ComplexF32	cholesky	256	0.151980
+MKL	1	ComplexF32	cholesky	512	0.638380
+MKL	1	ComplexF32	cholesky	1024	3.984974
+MKL	1	ComplexF32	ldlt	64	0.034059
+MKL	1	ComplexF32	ldlt	128	0.155756
+MKL	1	ComplexF32	ldlt	256	0.581862
+MKL	1	ComplexF32	ldlt	512	3.129445
+MKL	1	ComplexF32	ldlt	1024	19.227414
+MKL	1	ComplexF32	lu	64	0.032098
+MKL	1	ComplexF32	lu	128	0.145032
+MKL	1	ComplexF32	lu	256	0.631810
+MKL	1	ComplexF32	lu	512	4.486044
+MKL	1	ComplexF32	lu	1024	30.820107
+MKL	1	ComplexF32	qr	64	0.156334
+MKL	1	ComplexF32	qr	128	0.422267
+MKL	1	ComplexF32	qr	256	1.571025
+MKL	1	ComplexF32	qr	512	9.375503
+MKL	1	ComplexF32	qr	1024	63.788848
+MKL	1	ComplexF32	qr_pivot	64	0.110072
+MKL	1	ComplexF32	qr_pivot	128	0.506938
+MKL	1	ComplexF32	qr_pivot	256	2.387504
+MKL	1	ComplexF32	qr_pivot	512	16.251849
+MKL	1	ComplexF32	qr_pivot	1024	143.586720
+MKL	1	ComplexF32	lq	64	0.081403
+MKL	1	ComplexF32	lq	128	0.281590
+MKL	1	ComplexF32	lq	256	1.436651
+MKL	1	ComplexF32	lq	512	9.159111
+MKL	1	ComplexF32	lq	1024	67.426604
+RecursiveFactorization	1	Float64	lu	64	0.008616
+RecursiveFactorization	1	Float64	lu	128	0.050092
+RecursiveFactorization	1	Float64	lu	256	0.431688
+RecursiveFactorization	1	Float64	lu	512	2.985595
+RecursiveFactorization	1	Float64	lu	1024	22.477874
+RecursiveFactorization	1	Float32	lu	64	0.005736
+RecursiveFactorization	1	Float32	lu	128	0.031637
+RecursiveFactorization	1	Float32	lu	256	0.238327
+RecursiveFactorization	1	Float32	lu	512	1.906270
+RecursiveFactorization	1	Float32	lu	1024	13.332958
+faer	1	Float64	cholesky	64	0.007494
+faer	1	Float64	cholesky	128	0.031455
+faer	1	Float64	cholesky	256	0.174403
+faer	1	Float64	cholesky	512	1.118979
+faer	1	Float64	cholesky	1024	8.984408
+faer	1	Float64	ldlt	64	0.020059
+faer	1	Float64	ldlt	128	0.113613
+faer	1	Float64	ldlt	256	0.558233
+faer	1	Float64	ldlt	512	3.423140
+faer	1	Float64	ldlt	1024	19.241242
+faer	1	Float64	lu	64	0.015734
+faer	1	Float64	lu	128	0.069130
+faer	1	Float64	lu	256	0.555899
+faer	1	Float64	lu	512	3.455822
+faer	1	Float64	lu	1024	23.082264
+faer	1	Float64	qr	64	0.085404
+faer	1	Float64	qr	128	0.300422
+faer	1	Float64	qr	256	1.566513
+faer	1	Float64	qr	512	7.911749
+faer	1	Float64	qr	1024	47.041163
+faer	1	Float64	qr_pivot	64	0.082218
+faer	1	Float64	qr_pivot	128	0.355100
+faer	1	Float64	qr_pivot	256	1.893808
+faer	1	Float64	qr_pivot	512	13.446138
+faer	1	Float64	qr_pivot	1024	116.048028
+faer	1	Float32	cholesky	64	0.005026
+faer	1	Float32	cholesky	128	0.020598
+faer	1	Float32	cholesky	256	0.095069
+faer	1	Float32	cholesky	512	0.599501
+faer	1	Float32	cholesky	1024	4.358890
+faer	1	Float32	ldlt	64	0.020203
+faer	1	Float32	ldlt	128	0.083016
+faer	1	Float32	ldlt	256	0.391031
+faer	1	Float32	ldlt	512	1.963663
+faer	1	Float32	ldlt	1024	14.145624
+faer	1	Float32	lu	64	0.012787
+faer	1	Float32	lu	128	0.050304
+faer	1	Float32	lu	256	0.234089
+faer	1	Float32	lu	512	1.434454
+faer	1	Float32	lu	1024	9.885846
+faer	1	Float32	qr	64	0.065078
+faer	1	Float32	qr	128	0.231919
+faer	1	Float32	qr	256	0.852322
+faer	1	Float32	qr	512	3.935028
+faer	1	Float32	qr	1024	22.543105
+faer	1	Float32	qr_pivot	64	0.057038
+faer	1	Float32	qr_pivot	128	0.220117
+faer	1	Float32	qr_pivot	256	0.971831
+faer	1	Float32	qr_pivot	512	5.248681
+faer	1	Float32	qr_pivot	1024	50.555230
+faer	1	ComplexF64	cholesky	64	0.018179
+faer	1	ComplexF64	cholesky	128	0.096280
+faer	1	ComplexF64	cholesky	256	0.611225
+faer	1	ComplexF64	cholesky	512	4.166770
+faer	1	ComplexF64	cholesky	1024	32.072266
+faer	1	ComplexF64	ldlt	64	0.029732
+faer	1	ComplexF64	ldlt	128	0.190377
+faer	1	ComplexF64	ldlt	256	1.125525
+faer	1	ComplexF64	ldlt	512	6.899238
+faer	1	ComplexF64	ldlt	1024	44.640418
+faer	1	ComplexF64	lu	64	0.030774
+faer	1	ComplexF64	lu	128	0.170265
+faer	1	ComplexF64	lu	256	1.169023
+faer	1	ComplexF64	lu	512	8.441641
+faer	1	ComplexF64	lu	1024	70.796615
+faer	1	ComplexF64	qr	64	0.159788
+faer	1	ComplexF64	qr	128	0.692548
+faer	1	ComplexF64	qr	256	3.638241
+faer	1	ComplexF64	qr	512	21.469223
+faer	1	ComplexF64	qr	1024	148.383579
+faer	1	ComplexF64	qr_pivot	64	0.172797
+faer	1	ComplexF64	qr_pivot	128	0.846510
+faer	1	ComplexF64	qr_pivot	256	5.333104
+faer	1	ComplexF64	qr_pivot	512	36.654939
+faer	1	ComplexF64	qr_pivot	1024	341.003537
+faer	1	ComplexF32	cholesky	64	0.036630
+faer	1	ComplexF32	cholesky	128	0.110059
+faer	1	ComplexF32	cholesky	256	0.442268
+faer	1	ComplexF32	cholesky	512	2.579263
+faer	1	ComplexF32	cholesky	1024	16.791758
+faer	1	ComplexF32	ldlt	64	0.027669
+faer	1	ComplexF32	ldlt	128	0.135458
+faer	1	ComplexF32	ldlt	256	0.677034
+faer	1	ComplexF32	ldlt	512	4.382461
+faer	1	ComplexF32	ldlt	1024	25.812188
+faer	1	ComplexF32	lu	64	0.020860
+faer	1	ComplexF32	lu	128	0.096217
+faer	1	ComplexF32	lu	256	0.597031
+faer	1	ComplexF32	lu	512	4.265192
+faer	1	ComplexF32	lu	1024	31.998532
+faer	1	ComplexF32	qr	64	0.110464
+faer	1	ComplexF32	qr	128	0.402285
+faer	1	ComplexF32	qr	256	1.947732
+faer	1	ComplexF32	qr	512	11.084758
+faer	1	ComplexF32	qr	1024	71.433141
+faer	1	ComplexF32	qr_pivot	64	0.103674
+faer	1	ComplexF32	qr_pivot	128	0.442994
+faer	1	ComplexF32	qr_pivot	256	2.496725
+faer	1	ComplexF32	qr_pivot	512	17.604043
+faer	1	ComplexF32	qr_pivot	1024	146.855488
+Jabr (Julia)	4	Float64	cholesky	64	0.016654
+Jabr (Julia)	4	Float64	cholesky	128	0.059541
+Jabr (Julia)	4	Float64	cholesky	256	0.325966
+Jabr (Julia)	4	Float64	cholesky	512	1.593495
+Jabr (Julia)	4	Float64	cholesky	1024	9.935326
+Jabr (Julia)	4	Float64	ldlt	64	0.026302
+Jabr (Julia)	4	Float64	ldlt	128	0.094735
+Jabr (Julia)	4	Float64	ldlt	256	0.503803
+Jabr (Julia)	4	Float64	ldlt	512	2.137116
+Jabr (Julia)	4	Float64	ldlt	1024	11.128059
+Jabr (Julia)	4	Float64	lu	64	0.013747
+Jabr (Julia)	4	Float64	lu	128	0.091463
+Jabr (Julia)	4	Float64	lu	256	0.387369
+Jabr (Julia)	4	Float64	lu	512	1.822354
+Jabr (Julia)	4	Float64	lu	1024	7.277244
+Jabr (Julia)	4	Float64	qr	64	0.027812
+Jabr (Julia)	4	Float64	qr	128	0.163313
+Jabr (Julia)	4	Float64	qr	256	0.628005
+Jabr (Julia)	4	Float64	qr	512	2.985306
+Jabr (Julia)	4	Float64	qr	1024	14.855109
+Jabr (Julia)	4	Float64	qr_pivot	64	0.053249
+Jabr (Julia)	4	Float64	qr_pivot	128	0.309666
+Jabr (Julia)	4	Float64	qr_pivot	256	1.437803
+Jabr (Julia)	4	Float64	qr_pivot	512	7.684258
+Jabr (Julia)	4	Float64	qr_pivot	1024	37.622686
+Jabr (Julia)	4	Float64	lq	64	0.028509
+Jabr (Julia)	4	Float64	lq	128	0.167949
+Jabr (Julia)	4	Float64	lq	256	0.656787
+Jabr (Julia)	4	Float64	lq	512	3.187045
+Jabr (Julia)	4	Float64	lq	1024	17.908801
+Jabr (Julia)	4	Float32	cholesky	64	0.017623
+Jabr (Julia)	4	Float32	cholesky	128	0.054568
+Jabr (Julia)	4	Float32	cholesky	256	0.198781
+Jabr (Julia)	4	Float32	cholesky	512	0.849279
+Jabr (Julia)	4	Float32	cholesky	1024	7.594407
+Jabr (Julia)	4	Float32	ldlt	64	0.026492
+Jabr (Julia)	4	Float32	ldlt	128	0.096365
+Jabr (Julia)	4	Float32	ldlt	256	0.389823
+Jabr (Julia)	4	Float32	ldlt	512	1.573354
+Jabr (Julia)	4	Float32	ldlt	1024	12.382084
+Jabr (Julia)	4	Float32	lu	64	0.014369
+Jabr (Julia)	4	Float32	lu	128	0.058118
+Jabr (Julia)	4	Float32	lu	256	0.240076
+Jabr (Julia)	4	Float32	lu	512	1.058945
+Jabr (Julia)	4	Float32	lu	1024	7.575671
+Jabr (Julia)	4	Float32	qr	64	0.031724
+Jabr (Julia)	4	Float32	qr	128	0.108452
+Jabr (Julia)	4	Float32	qr	256	0.456216
+Jabr (Julia)	4	Float32	qr	512	1.914417
+Jabr (Julia)	4	Float32	qr	1024	13.454836
+Jabr (Julia)	4	Float32	qr_pivot	64	0.064994
+Jabr (Julia)	4	Float32	qr_pivot	128	0.257200
+Jabr (Julia)	4	Float32	qr_pivot	256	1.095365
+Jabr (Julia)	4	Float32	qr_pivot	512	6.661729
+Jabr (Julia)	4	Float32	qr_pivot	1024	38.816060
+Jabr (Julia)	4	Float32	lq	64	0.033220
+Jabr (Julia)	4	Float32	lq	128	0.107541
+Jabr (Julia)	4	Float32	lq	256	0.462643
+Jabr (Julia)	4	Float32	lq	512	2.017087
+Jabr (Julia)	4	Float32	lq	1024	14.674697
+Jabr (Julia)	4	ComplexF64	cholesky	64	0.055058
+Jabr (Julia)	4	ComplexF64	cholesky	128	0.215391
+Jabr (Julia)	4	ComplexF64	cholesky	256	1.043571
+Jabr (Julia)	4	ComplexF64	cholesky	512	5.021070
+Jabr (Julia)	4	ComplexF64	cholesky	1024	24.076244
+Jabr (Julia)	4	ComplexF64	ldlt	64	0.079163
+Jabr (Julia)	4	ComplexF64	ldlt	128	0.341490
+Jabr (Julia)	4	ComplexF64	ldlt	256	1.158131
+Jabr (Julia)	4	ComplexF64	ldlt	512	6.870726
+Jabr (Julia)	4	ComplexF64	ldlt	1024	33.851426
+Jabr (Julia)	4	ComplexF64	lu	64	0.076968
+Jabr (Julia)	4	ComplexF64	lu	128	0.307179
+Jabr (Julia)	4	ComplexF64	lu	256	1.620894
+Jabr (Julia)	4	ComplexF64	lu	512	8.721147
+Jabr (Julia)	4	ComplexF64	lu	1024	43.252063
+Jabr (Julia)	4	ComplexF64	qr	64	0.162009
+Jabr (Julia)	4	ComplexF64	qr	128	0.769911
+Jabr (Julia)	4	ComplexF64	qr	256	3.543340
+Jabr (Julia)	4	ComplexF64	qr	512	25.159258
+Jabr (Julia)	4	ComplexF64	qr	1024	112.857772
+Jabr (Julia)	4	ComplexF64	qr_pivot	64	0.174144
+Jabr (Julia)	4	ComplexF64	qr_pivot	128	0.984474
+Jabr (Julia)	4	ComplexF64	qr_pivot	256	4.266018
+Jabr (Julia)	4	ComplexF64	qr_pivot	512	23.054300
+Jabr (Julia)	4	ComplexF64	qr_pivot	1024	183.310154
+Jabr (Julia)	4	ComplexF64	lq	64	0.159004
+Jabr (Julia)	4	ComplexF64	lq	128	0.762233
+Jabr (Julia)	4	ComplexF64	lq	256	3.535724
+Jabr (Julia)	4	ComplexF64	lq	512	23.388341
+Jabr (Julia)	4	ComplexF64	lq	1024	93.579471
+Jabr (Julia)	4	ComplexF32	cholesky	64	0.056140
+Jabr (Julia)	4	ComplexF32	cholesky	128	0.158404
+Jabr (Julia)	4	ComplexF32	cholesky	256	0.761992
+Jabr (Julia)	4	ComplexF32	cholesky	512	3.257757
+Jabr (Julia)	4	ComplexF32	cholesky	1024	15.157701
+Jabr (Julia)	4	ComplexF32	ldlt	64	0.064934
+Jabr (Julia)	4	ComplexF32	ldlt	128	0.249712
+Jabr (Julia)	4	ComplexF32	ldlt	256	1.081595
+Jabr (Julia)	4	ComplexF32	ldlt	512	4.398357
+Jabr (Julia)	4	ComplexF32	ldlt	1024	20.379264
+Jabr (Julia)	4	ComplexF32	lu	64	0.043532
+Jabr (Julia)	4	ComplexF32	lu	128	0.245835
+Jabr (Julia)	4	ComplexF32	lu	256	0.880182
+Jabr (Julia)	4	ComplexF32	lu	512	4.698089
+Jabr (Julia)	4	ComplexF32	lu	1024	16.563691
+Jabr (Julia)	4	ComplexF32	qr	64	0.108247
+Jabr (Julia)	4	ComplexF32	qr	128	0.449737
+Jabr (Julia)	4	ComplexF32	qr	256	1.535746
+Jabr (Julia)	4	ComplexF32	qr	512	8.472857
+Jabr (Julia)	4	ComplexF32	qr	1024	43.068444
+Jabr (Julia)	4	ComplexF32	qr_pivot	64	0.181433
+Jabr (Julia)	4	ComplexF32	qr_pivot	128	0.692791
+Jabr (Julia)	4	ComplexF32	qr_pivot	256	3.114663
+Jabr (Julia)	4	ComplexF32	qr_pivot	512	14.039415
+Jabr (Julia)	4	ComplexF32	qr_pivot	1024	70.076717
+Jabr (Julia)	4	ComplexF32	lq	64	0.104715
+Jabr (Julia)	4	ComplexF32	lq	128	0.352962
+Jabr (Julia)	4	ComplexF32	lq	256	1.384683
+Jabr (Julia)	4	ComplexF32	lq	512	7.023802
+Jabr (Julia)	4	ComplexF32	lq	1024	39.718768
+Jabr (Zig)	4	Float64	cholesky	64	0.015391
+Jabr (Zig)	4	Float64	cholesky	128	0.057339
+Jabr (Zig)	4	Float64	cholesky	256	0.312425
+Jabr (Zig)	4	Float64	cholesky	512	1.270688
+Jabr (Zig)	4	Float64	cholesky	1024	7.338980
+Jabr (Zig)	4	Float64	ldlt	64	0.023189
+Jabr (Zig)	4	Float64	ldlt	128	0.104064
+Jabr (Zig)	4	Float64	ldlt	256	0.426686
+Jabr (Zig)	4	Float64	ldlt	512	2.280026
+Jabr (Zig)	4	Float64	ldlt	1024	12.379713
+Jabr (Zig)	4	Float64	lu	64	0.013336
+Jabr (Zig)	4	Float64	lu	128	0.070132
+Jabr (Zig)	4	Float64	lu	256	0.466567
+Jabr (Zig)	4	Float64	lu	512	1.846668
+Jabr (Zig)	4	Float64	lu	1024	7.612145
+Jabr (Zig)	4	Float64	qr	64	0.025065
+Jabr (Zig)	4	Float64	qr	128	0.110782
+Jabr (Zig)	4	Float64	qr	256	0.608500
+Jabr (Zig)	4	Float64	qr	512	3.559439
+Jabr (Zig)	4	Float64	qr	1024	15.244740
+Jabr (Zig)	4	Float64	qr_pivot	64	0.047178
+Jabr (Zig)	4	Float64	qr_pivot	128	0.220074
+Jabr (Zig)	4	Float64	qr_pivot	256	1.489014
+Jabr (Zig)	4	Float64	qr_pivot	512	7.985323
+Jabr (Zig)	4	Float64	qr_pivot	1024	37.791779
+Jabr (Zig)	4	Float64	lq	64	0.024190
+Jabr (Zig)	4	Float64	lq	128	0.112394
+Jabr (Zig)	4	Float64	lq	256	0.617805
+Jabr (Zig)	4	Float64	lq	512	3.413291
+Jabr (Zig)	4	Float64	lq	1024	15.938849
+Jabr (Zig)	4	Float32	cholesky	64	0.011901
+Jabr (Zig)	4	Float32	cholesky	128	0.046241
+Jabr (Zig)	4	Float32	cholesky	256	0.242637
+Jabr (Zig)	4	Float32	cholesky	512	0.840595
+Jabr (Zig)	4	Float32	cholesky	1024	4.236182
+Jabr (Zig)	4	Float32	ldlt	64	0.021011
+Jabr (Zig)	4	Float32	ldlt	128	0.076277
+Jabr (Zig)	4	Float32	ldlt	256	0.312568
+Jabr (Zig)	4	Float32	ldlt	512	1.429620
+Jabr (Zig)	4	Float32	ldlt	1024	8.099759
+Jabr (Zig)	4	Float32	lu	64	0.011398
+Jabr (Zig)	4	Float32	lu	128	0.050802
+Jabr (Zig)	4	Float32	lu	256	0.229375
+Jabr (Zig)	4	Float32	lu	512	0.928984
+Jabr (Zig)	4	Float32	lu	1024	5.786503
+Jabr (Zig)	4	Float32	qr	64	0.023228
+Jabr (Zig)	4	Float32	qr	128	0.081435
+Jabr (Zig)	4	Float32	qr	256	0.360938
+Jabr (Zig)	4	Float32	qr	512	2.199615
+Jabr (Zig)	4	Float32	qr	1024	11.221275
+Jabr (Zig)	4	Float32	qr_pivot	64	0.051268
+Jabr (Zig)	4	Float32	qr_pivot	128	0.207787
+Jabr (Zig)	4	Float32	qr_pivot	256	1.278286
+Jabr (Zig)	4	Float32	qr_pivot	512	6.422727
+Jabr (Zig)	4	Float32	qr_pivot	1024	30.441233
+Jabr (Zig)	4	Float32	lq	64	0.023947
+Jabr (Zig)	4	Float32	lq	128	0.084037
+Jabr (Zig)	4	Float32	lq	256	0.367794
+Jabr (Zig)	4	Float32	lq	512	2.172119
+Jabr (Zig)	4	Float32	lq	1024	9.598074
+Jabr (Zig)	4	ComplexF64	cholesky	64	0.026491
+Jabr (Zig)	4	ComplexF64	cholesky	128	0.123529
+Jabr (Zig)	4	ComplexF64	cholesky	256	0.715000
+Jabr (Zig)	4	ComplexF64	cholesky	512	3.384220
+Jabr (Zig)	4	ComplexF64	cholesky	1024	18.312552
+Jabr (Zig)	4	ComplexF64	ldlt	64	0.051260
+Jabr (Zig)	4	ComplexF64	ldlt	128	0.207833
+Jabr (Zig)	4	ComplexF64	ldlt	256	0.985019
+Jabr (Zig)	4	ComplexF64	ldlt	512	5.439664
+Jabr (Zig)	4	ComplexF64	ldlt	1024	28.161089
+Jabr (Zig)	4	ComplexF64	lu	64	0.038140
+Jabr (Zig)	4	ComplexF64	lu	128	0.254119
+Jabr (Zig)	4	ComplexF64	lu	256	1.094845
+Jabr (Zig)	4	ComplexF64	lu	512	5.308582
+Jabr (Zig)	4	ComplexF64	lu	1024	33.856842
+Jabr (Zig)	4	ComplexF64	qr	64	0.082022
+Jabr (Zig)	4	ComplexF64	qr	128	0.402148
+Jabr (Zig)	4	ComplexF64	qr	256	2.584771
+Jabr (Zig)	4	ComplexF64	qr	512	12.400543
+Jabr (Zig)	4	ComplexF64	qr	1024	60.778475
+Jabr (Zig)	4	ComplexF64	qr_pivot	64	0.107259
+Jabr (Zig)	4	ComplexF64	qr_pivot	128	0.510627
+Jabr (Zig)	4	ComplexF64	qr_pivot	256	3.283962
+Jabr (Zig)	4	ComplexF64	qr_pivot	512	18.084832
+Jabr (Zig)	4	ComplexF64	qr_pivot	1024	112.492634
+Jabr (Zig)	4	ComplexF64	lq	64	0.082901
+Jabr (Zig)	4	ComplexF64	lq	128	0.409502
+Jabr (Zig)	4	ComplexF64	lq	256	2.627738
+Jabr (Zig)	4	ComplexF64	lq	512	10.900323
+Jabr (Zig)	4	ComplexF64	lq	1024	63.552102
+Jabr (Zig)	4	ComplexF32	cholesky	64	0.021706
+Jabr (Zig)	4	ComplexF32	cholesky	128	0.097786
+Jabr (Zig)	4	ComplexF32	cholesky	256	0.502658
+Jabr (Zig)	4	ComplexF32	cholesky	512	2.047117
+Jabr (Zig)	4	ComplexF32	cholesky	1024	12.548694
+Jabr (Zig)	4	ComplexF32	ldlt	64	0.033819
+Jabr (Zig)	4	ComplexF32	ldlt	128	0.164510
+Jabr (Zig)	4	ComplexF32	ldlt	256	0.788200
+Jabr (Zig)	4	ComplexF32	ldlt	512	4.084439
+Jabr (Zig)	4	ComplexF32	ldlt	1024	19.835029
+Jabr (Zig)	4	ComplexF32	lu	64	0.025811
+Jabr (Zig)	4	ComplexF32	lu	128	0.161352
+Jabr (Zig)	4	ComplexF32	lu	256	0.768763
+Jabr (Zig)	4	ComplexF32	lu	512	3.030003
+Jabr (Zig)	4	ComplexF32	lu	1024	17.318175
+Jabr (Zig)	4	ComplexF32	qr	64	0.066080
+Jabr (Zig)	4	ComplexF32	qr	128	0.279828
+Jabr (Zig)	4	ComplexF32	qr	256	1.431116
+Jabr (Zig)	4	ComplexF32	qr	512	9.828705
+Jabr (Zig)	4	ComplexF32	qr	1024	50.279726
+Jabr (Zig)	4	ComplexF32	qr_pivot	64	0.105336
+Jabr (Zig)	4	ComplexF32	qr_pivot	128	0.437356
+Jabr (Zig)	4	ComplexF32	qr_pivot	256	2.316854
+Jabr (Zig)	4	ComplexF32	qr_pivot	512	12.409602
+Jabr (Zig)	4	ComplexF32	qr_pivot	1024	74.545635
+Jabr (Zig)	4	ComplexF32	lq	64	0.068256
+Jabr (Zig)	4	ComplexF32	lq	128	0.368741
+Jabr (Zig)	4	ComplexF32	lq	256	1.535526
+Jabr (Zig)	4	ComplexF32	lq	512	10.117096
+Jabr (Zig)	4	ComplexF32	lq	1024	53.137428
+LAPACK	4	Float64	cholesky	64	0.016998
+LAPACK	4	Float64	cholesky	128	0.081715
+LAPACK	4	Float64	cholesky	256	0.218728
+LAPACK	4	Float64	cholesky	512	0.883935
+LAPACK	4	Float64	cholesky	1024	4.340164
+LAPACK	4	Float64	ldlt	64	0.021170
+LAPACK	4	Float64	ldlt	128	0.078579
+LAPACK	4	Float64	ldlt	256	0.420730
+LAPACK	4	Float64	ldlt	512	2.159661
+LAPACK	4	Float64	ldlt	1024	10.131022
+LAPACK	4	Float64	lu	64	0.022056
+LAPACK	4	Float64	lu	128	0.094994
+LAPACK	4	Float64	lu	256	0.442623
+LAPACK	4	Float64	lu	512	1.976958
+LAPACK	4	Float64	lu	1024	9.011637
+LAPACK	4	Float64	qr	64	0.075476
+LAPACK	4	Float64	qr	128	0.230748
+LAPACK	4	Float64	qr	256	1.075033
+LAPACK	4	Float64	qr	512	3.341524
+LAPACK	4	Float64	qr	1024	17.502420
+LAPACK	4	Float64	qr_pivot	64	0.047053
+LAPACK	4	Float64	qr_pivot	128	0.492944
+LAPACK	4	Float64	qr_pivot	256	1.719072
+LAPACK	4	Float64	qr_pivot	512	11.456074
+LAPACK	4	Float64	qr_pivot	1024	57.226470
+LAPACK	4	Float64	lq	64	0.035677
+LAPACK	4	Float64	lq	128	0.455346
+LAPACK	4	Float64	lq	256	1.238641
+LAPACK	4	Float64	lq	512	5.426331
+LAPACK	4	Float64	lq	1024	26.835164
+LAPACK	4	Float32	cholesky	64	0.014767
+LAPACK	4	Float32	cholesky	128	0.055370
+LAPACK	4	Float32	cholesky	256	0.210399
+LAPACK	4	Float32	cholesky	512	0.659906
+LAPACK	4	Float32	cholesky	1024	2.887936
+LAPACK	4	Float32	ldlt	64	0.021534
+LAPACK	4	Float32	ldlt	128	0.061069
+LAPACK	4	Float32	ldlt	256	0.271227
+LAPACK	4	Float32	ldlt	512	1.731374
+LAPACK	4	Float32	ldlt	1024	8.821320
+LAPACK	4	Float32	lu	64	0.020013
+LAPACK	4	Float32	lu	128	0.082754
+LAPACK	4	Float32	lu	256	0.351712
+LAPACK	4	Float32	lu	512	1.630482
+LAPACK	4	Float32	lu	1024	6.998934
+LAPACK	4	Float32	qr	64	0.069350
+LAPACK	4	Float32	qr	128	0.188183
+LAPACK	4	Float32	qr	256	0.613912
+LAPACK	4	Float32	qr	512	2.982441
+LAPACK	4	Float32	qr	1024	13.800172
+LAPACK	4	Float32	qr_pivot	64	0.047707
+LAPACK	4	Float32	qr_pivot	128	0.300810
+LAPACK	4	Float32	qr_pivot	256	1.031292
+LAPACK	4	Float32	qr_pivot	512	6.262570
+LAPACK	4	Float32	qr_pivot	1024	34.337502
+LAPACK	4	Float32	lq	64	0.036681
+LAPACK	4	Float32	lq	128	0.288383
+LAPACK	4	Float32	lq	256	1.178067
+LAPACK	4	Float32	lq	512	4.722297
+LAPACK	4	Float32	lq	1024	25.935245
+LAPACK	4	ComplexF64	cholesky	64	0.028967
+LAPACK	4	ComplexF64	cholesky	128	0.100099
+LAPACK	4	ComplexF64	cholesky	256	0.403547
+LAPACK	4	ComplexF64	cholesky	512	2.096122
+LAPACK	4	ComplexF64	cholesky	1024	10.057508
+LAPACK	4	ComplexF64	ldlt	64	0.088840
+LAPACK	4	ComplexF64	ldlt	128	0.269245
+LAPACK	4	ComplexF64	ldlt	256	1.303707
+LAPACK	4	ComplexF64	ldlt	512	5.878805
+LAPACK	4	ComplexF64	ldlt	1024	25.666531
+LAPACK	4	ComplexF64	lu	64	0.047988
+LAPACK	4	ComplexF64	lu	128	0.257749
+LAPACK	4	ComplexF64	lu	256	1.049852
+LAPACK	4	ComplexF64	lu	512	4.323293
+LAPACK	4	ComplexF64	lu	1024	24.611347
+LAPACK	4	ComplexF64	qr	64	0.200786
+LAPACK	4	ComplexF64	qr	128	0.633751
+LAPACK	4	ComplexF64	qr	256	2.376549
+LAPACK	4	ComplexF64	qr	512	11.205424
+LAPACK	4	ComplexF64	qr	1024	65.777122
+LAPACK	4	ComplexF64	qr_pivot	64	0.140946
+LAPACK	4	ComplexF64	qr_pivot	128	0.840568
+LAPACK	4	ComplexF64	qr_pivot	256	3.600863
+LAPACK	4	ComplexF64	qr_pivot	512	17.600130
+LAPACK	4	ComplexF64	qr_pivot	1024	142.856580
+LAPACK	4	ComplexF64	lq	64	0.098580
+LAPACK	4	ComplexF64	lq	128	1.112301
+LAPACK	4	ComplexF64	lq	256	3.885780
+LAPACK	4	ComplexF64	lq	512	17.733181
+LAPACK	4	ComplexF64	lq	1024	92.800829
+LAPACK	4	ComplexF32	cholesky	64	0.027976
+LAPACK	4	ComplexF32	cholesky	128	0.082411
+LAPACK	4	ComplexF32	cholesky	256	0.304617
+LAPACK	4	ComplexF32	cholesky	512	1.321133
+LAPACK	4	ComplexF32	cholesky	1024	5.832188
+LAPACK	4	ComplexF32	ldlt	64	0.078525
+LAPACK	4	ComplexF32	ldlt	128	0.235406
+LAPACK	4	ComplexF32	ldlt	256	0.928609
+LAPACK	4	ComplexF32	ldlt	512	4.220231
+LAPACK	4	ComplexF32	ldlt	1024	16.839677
+LAPACK	4	ComplexF32	lu	64	0.038811
+LAPACK	4	ComplexF32	lu	128	0.197866
+LAPACK	4	ComplexF32	lu	256	0.707096
+LAPACK	4	ComplexF32	lu	512	3.052655
+LAPACK	4	ComplexF32	lu	1024	13.815886
+LAPACK	4	ComplexF32	qr	64	0.183497
+LAPACK	4	ComplexF32	qr	128	0.602226
+LAPACK	4	ComplexF32	qr	256	2.077658
+LAPACK	4	ComplexF32	qr	512	7.779351
+LAPACK	4	ComplexF32	qr	1024	39.100639
+LAPACK	4	ComplexF32	qr_pivot	64	0.169354
+LAPACK	4	ComplexF32	qr_pivot	128	0.654603
+LAPACK	4	ComplexF32	qr_pivot	256	3.282470
+LAPACK	4	ComplexF32	qr_pivot	512	13.790402
+LAPACK	4	ComplexF32	qr_pivot	1024	80.660137
+LAPACK	4	ComplexF32	lq	64	0.182234
+LAPACK	4	ComplexF32	lq	128	0.788399
+LAPACK	4	ComplexF32	lq	256	2.412978
+LAPACK	4	ComplexF32	lq	512	10.706364
+LAPACK	4	ComplexF32	lq	1024	58.325262
+MKL	4	Float64	cholesky	64	0.010381
+MKL	4	Float64	cholesky	128	0.060202
+MKL	4	Float64	cholesky	256	0.118582
+MKL	4	Float64	cholesky	512	0.421235
+MKL	4	Float64	cholesky	1024	2.395228
+MKL	4	Float64	ldlt	64	0.019730
+MKL	4	Float64	ldlt	128	0.114503
+MKL	4	Float64	ldlt	256	0.296691
+MKL	4	Float64	ldlt	512	1.080960
+MKL	4	Float64	ldlt	1024	5.135605
+MKL	4	Float64	lu	64	0.023848
+MKL	4	Float64	lu	128	0.076383
+MKL	4	Float64	lu	256	0.265841
+MKL	4	Float64	lu	512	1.017145
+MKL	4	Float64	lu	1024	5.848317
+MKL	4	Float64	qr	64	0.085553
+MKL	4	Float64	qr	128	0.243043
+MKL	4	Float64	qr	256	0.823782
+MKL	4	Float64	qr	512	3.327686
+MKL	4	Float64	qr	1024	17.438323
+MKL	4	Float64	qr_pivot	64	0.046503
+MKL	4	Float64	qr_pivot	128	0.255667
+MKL	4	Float64	qr_pivot	256	1.087087
+MKL	4	Float64	qr_pivot	512	4.730127
+MKL	4	Float64	qr_pivot	1024	31.705812
+MKL	4	Float64	lq	64	0.049882
+MKL	4	Float64	lq	128	0.243039
+MKL	4	Float64	lq	256	0.737992
+MKL	4	Float64	lq	512	2.964663
+MKL	4	Float64	lq	1024	13.969360
+MKL	4	Float32	cholesky	64	0.022306
+MKL	4	Float32	cholesky	128	0.132487
+MKL	4	Float32	cholesky	256	0.108104
+MKL	4	Float32	cholesky	512	0.340963
+MKL	4	Float32	cholesky	1024	1.612834
+MKL	4	Float32	ldlt	64	0.016441
+MKL	4	Float32	ldlt	128	0.112372
+MKL	4	Float32	ldlt	256	0.317413
+MKL	4	Float32	ldlt	512	1.161130
+MKL	4	Float32	ldlt	1024	5.266182
+MKL	4	Float32	lu	64	0.025324
+MKL	4	Float32	lu	128	0.067593
+MKL	4	Float32	lu	256	0.192769
+MKL	4	Float32	lu	512	0.665329
+MKL	4	Float32	lu	1024	3.339459
+MKL	4	Float32	qr	64	0.085020
+MKL	4	Float32	qr	128	0.247159
+MKL	4	Float32	qr	256	0.694805
+MKL	4	Float32	qr	512	2.509198
+MKL	4	Float32	qr	1024	12.225071
+MKL	4	Float32	qr_pivot	64	0.070370
+MKL	4	Float32	qr_pivot	128	0.221044
+MKL	4	Float32	qr_pivot	256	1.425569
+MKL	4	Float32	qr_pivot	512	6.081432
+MKL	4	Float32	qr_pivot	1024	28.201594
+MKL	4	Float32	lq	64	0.052183
+MKL	4	Float32	lq	128	0.236794
+MKL	4	Float32	lq	256	0.710101
+MKL	4	Float32	lq	512	2.279138
+MKL	4	Float32	lq	1024	9.396378
+MKL	4	ComplexF64	cholesky	64	0.037255
+MKL	4	ComplexF64	cholesky	128	0.168210
+MKL	4	ComplexF64	cholesky	256	0.240578
+MKL	4	ComplexF64	cholesky	512	1.125720
+MKL	4	ComplexF64	cholesky	1024	8.029383
+MKL	4	ComplexF64	ldlt	64	0.056706
+MKL	4	ComplexF64	ldlt	128	0.262024
+MKL	4	ComplexF64	ldlt	256	1.012963
+MKL	4	ComplexF64	ldlt	512	4.549458
+MKL	4	ComplexF64	ldlt	1024	22.982555
+MKL	4	ComplexF64	lu	64	0.043651
+MKL	4	ComplexF64	lu	128	0.199107
+MKL	4	ComplexF64	lu	256	0.585317
+MKL	4	ComplexF64	lu	512	3.241548
+MKL	4	ComplexF64	lu	1024	22.068405
+MKL	4	ComplexF64	qr	64	0.185537
+MKL	4	ComplexF64	qr	128	0.480294
+MKL	4	ComplexF64	qr	256	1.615562
+MKL	4	ComplexF64	qr	512	7.180941
+MKL	4	ComplexF64	qr	1024	42.906985
+MKL	4	ComplexF64	qr_pivot	64	0.113197
+MKL	4	ComplexF64	qr_pivot	128	0.718621
+MKL	4	ComplexF64	qr_pivot	256	2.935435
+MKL	4	ComplexF64	qr_pivot	512	14.223857
+MKL	4	ComplexF64	qr_pivot	1024	125.756773
+MKL	4	ComplexF64	lq	64	0.114265
+MKL	4	ComplexF64	lq	128	0.410614
+MKL	4	ComplexF64	lq	256	1.409632
+MKL	4	ComplexF64	lq	512	6.418878
+MKL	4	ComplexF64	lq	1024	52.642628
+MKL	4	ComplexF32	cholesky	64	0.024552
+MKL	4	ComplexF32	cholesky	128	0.138598
+MKL	4	ComplexF32	cholesky	256	0.148724
+MKL	4	ComplexF32	cholesky	512	0.634331
+MKL	4	ComplexF32	cholesky	1024	3.934885
+MKL	4	ComplexF32	ldlt	64	0.039440
+MKL	4	ComplexF32	ldlt	128	0.152458
+MKL	4	ComplexF32	ldlt	256	0.561461
+MKL	4	ComplexF32	ldlt	512	2.486711
+MKL	4	ComplexF32	ldlt	1024	12.394341
+MKL	4	ComplexF32	lu	64	0.027815
+MKL	4	ComplexF32	lu	128	0.115985
+MKL	4	ComplexF32	lu	256	0.357756
+MKL	4	ComplexF32	lu	512	1.797179
+MKL	4	ComplexF32	lu	1024	11.853415
+MKL	4	ComplexF32	qr	64	0.187282
+MKL	4	ComplexF32	qr	128	0.423848
+MKL	4	ComplexF32	qr	256	1.237728
+MKL	4	ComplexF32	qr	512	4.867169
+MKL	4	ComplexF32	qr	1024	27.788567
+MKL	4	ComplexF32	qr_pivot	64	0.100462
+MKL	4	ComplexF32	qr_pivot	128	0.543911
+MKL	4	ComplexF32	qr_pivot	256	2.158589
+MKL	4	ComplexF32	qr_pivot	512	10.522729
+MKL	4	ComplexF32	qr_pivot	1024	68.346959
+MKL	4	ComplexF32	lq	64	0.094835
+MKL	4	ComplexF32	lq	128	0.301800
+MKL	4	ComplexF32	lq	256	1.001533
+MKL	4	ComplexF32	lq	512	4.073340
+MKL	4	ComplexF32	lq	1024	26.296457
+RecursiveFactorization	4	Float64	lu	64	0.008710
+RecursiveFactorization	4	Float64	lu	128	0.053159
+RecursiveFactorization	4	Float64	lu	256	0.444604
+RecursiveFactorization	4	Float64	lu	512	1.885358
+RecursiveFactorization	4	Float64	lu	1024	6.807975
+RecursiveFactorization	4	Float32	lu	64	0.006603
+RecursiveFactorization	4	Float32	lu	128	0.038316
+RecursiveFactorization	4	Float32	lu	256	0.275762
+RecursiveFactorization	4	Float32	lu	512	2.103771
+RecursiveFactorization	4	Float32	lu	1024	3.806097
+faer	4	Float64	cholesky	64	0.007820
+faer	4	Float64	cholesky	128	0.079337
+faer	4	Float64	cholesky	256	0.269872
+faer	4	Float64	cholesky	512	0.981758
+faer	4	Float64	cholesky	1024	4.890096
+faer	4	Float64	ldlt	64	0.020569
+faer	4	Float64	ldlt	128	0.156285
+faer	4	Float64	ldlt	256	0.662797
+faer	4	Float64	ldlt	512	3.790710
+faer	4	Float64	ldlt	1024	18.277813
+faer	4	Float64	lu	64	0.050524
+faer	4	Float64	lu	128	0.162621
+faer	4	Float64	lu	256	0.628012
+faer	4	Float64	lu	512	2.387463
+faer	4	Float64	lu	1024	12.026545
+faer	4	Float64	qr	64	0.469586
+faer	4	Float64	qr	128	1.177617
+faer	4	Float64	qr	256	3.167720
+faer	4	Float64	qr	512	11.166844
+faer	4	Float64	qr	1024	36.581975
+faer	4	Float64	qr_pivot	64	0.145596
+faer	4	Float64	qr_pivot	128	0.486102
+faer	4	Float64	qr_pivot	256	2.395323
+faer	4	Float64	qr_pivot	512	12.743774
+faer	4	Float64	qr_pivot	1024	87.086350
+faer	4	Float32	cholesky	64	0.006161
+faer	4	Float32	cholesky	128	0.073649
+faer	4	Float32	cholesky	256	0.258221
+faer	4	Float32	cholesky	512	0.815667
+faer	4	Float32	cholesky	1024	3.475910
+faer	4	Float32	ldlt	64	0.025000
+faer	4	Float32	ldlt	128	0.149734
+faer	4	Float32	ldlt	256	0.590505
+faer	4	Float32	ldlt	512	2.781885
+faer	4	Float32	ldlt	1024	16.717403
+faer	4	Float32	lu	64	0.049368
+faer	4	Float32	lu	128	0.211839
+faer	4	Float32	lu	256	0.622436
+faer	4	Float32	lu	512	1.984069
+faer	4	Float32	lu	1024	7.740781
+faer	4	Float32	qr	64	0.522864
+faer	4	Float32	qr	128	1.432020
+faer	4	Float32	qr	256	3.261234
+faer	4	Float32	qr	512	9.833548
+faer	4	Float32	qr	1024	24.625030
+faer	4	Float32	qr_pivot	64	0.143425
+faer	4	Float32	qr_pivot	128	0.452251
+faer	4	Float32	qr_pivot	256	1.889422
+faer	4	Float32	qr_pivot	512	11.430340
+faer	4	Float32	qr_pivot	1024	54.826168
+faer	4	ComplexF64	cholesky	64	0.022587
+faer	4	ComplexF64	cholesky	128	0.158639
+faer	4	ComplexF64	cholesky	256	0.663605
+faer	4	ComplexF64	cholesky	512	2.918512
+faer	4	ComplexF64	cholesky	1024	13.406420
+faer	4	ComplexF64	ldlt	64	0.036647
+faer	4	ComplexF64	ldlt	128	0.246070
+faer	4	ComplexF64	ldlt	256	1.380342
+faer	4	ComplexF64	ldlt	512	6.954525
+faer	4	ComplexF64	ldlt	1024	32.190091
+faer	4	ComplexF64	lu	64	0.075549
+faer	4	ComplexF64	lu	128	0.304051
+faer	4	ComplexF64	lu	256	1.361837
+faer	4	ComplexF64	lu	512	6.198157
+faer	4	ComplexF64	lu	1024	39.065562
+faer	4	ComplexF64	qr	64	0.561404
+faer	4	ComplexF64	qr	128	1.750444
+faer	4	ComplexF64	qr	256	6.537699
+faer	4	ComplexF64	qr	512	23.277719
+faer	4	ComplexF64	qr	1024	99.396493
+faer	4	ComplexF64	qr_pivot	64	0.280773
+faer	4	ComplexF64	qr_pivot	128	1.268122
+faer	4	ComplexF64	qr_pivot	256	6.614310
+faer	4	ComplexF64	qr_pivot	512	34.557071
+faer	4	ComplexF64	qr_pivot	1024	227.436631
+faer	4	ComplexF32	cholesky	64	0.050947
+faer	4	ComplexF32	cholesky	128	0.209300
+faer	4	ComplexF32	cholesky	256	0.637140
+faer	4	ComplexF32	cholesky	512	2.202043
+faer	4	ComplexF32	cholesky	1024	8.031601
+faer	4	ComplexF32	ldlt	64	0.038152
+faer	4	ComplexF32	ldlt	128	0.210398
+faer	4	ComplexF32	ldlt	256	1.027687
+faer	4	ComplexF32	ldlt	512	4.943720
+faer	4	ComplexF32	ldlt	1024	21.591061
+faer	4	ComplexF32	lu	64	0.064945
+faer	4	ComplexF32	lu	128	0.252851
+faer	4	ComplexF32	lu	256	0.999106
+faer	4	ComplexF32	lu	512	3.947169
+faer	4	ComplexF32	lu	1024	18.638843
+faer	4	ComplexF32	qr	64	0.642558
+faer	4	ComplexF32	qr	128	1.484749
+faer	4	ComplexF32	qr	256	5.208446
+faer	4	ComplexF32	qr	512	14.140156
+faer	4	ComplexF32	qr	1024	57.673482
+faer	4	ComplexF32	qr_pivot	64	0.233595
+faer	4	ComplexF32	qr_pivot	128	0.831892
+faer	4	ComplexF32	qr_pivot	256	3.960850
+faer	4	ComplexF32	qr_pivot	512	20.298907
+faer	4	ComplexF32	qr_pivot	1024	107.509511
