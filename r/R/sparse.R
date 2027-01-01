@@ -24,7 +24,8 @@
   v
 }
 
-.jabr_sparse_canonical <- function(values, rowval, colptr, nrow, ncol) {
+.jabr_sparse_canonical <- function(values, rowval, colptr, nrow, ncol,
+                                   canonical = TRUE) {
   type <- if (is.complex(values)) "complex" else "double"
   values <- if (type == "complex") as.complex(values) else as.double(values)
   rowval <- .jabr_sparse_index_numeric(rowval, "rowval")
@@ -63,6 +64,16 @@
       if (end - start + 1 >= 2) {
         seg <- rowval[start:end]
         if (any(diff(seg) <= 0)) {
+          if (canonical) {
+            stop(sprintf(
+              paste(
+                "row indices in column %d are not strictly ascending (unsorted",
+                "or duplicate); convert the input with jabr_sparse_canonicalize(A)",
+                "(or Matrix's A <- as(A, \"CsparseMatrix\") for a Matrix object)"
+              ),
+              j
+            ), call. = FALSE)
+          }
           need_fix <- TRUE
           break
         }
@@ -70,26 +81,27 @@
     }
   }
   if (need_fix) {
-    # Sort each column's rows (values permuted along); duplicates are errors.
+    # Explicit canonicalization: sort each column, sum duplicate rows.
     rowval <- as.numeric(rowval)
+    new_rv <- numeric(0)
+    new_vx <- values[0]
+    new_cp <- numeric(ncol + 1L)
     for (j in seq_len(ncol)) {
       start <- colptr[j] + 1
       end <- colptr[j + 1L]
-      if (end > start) {
+      if (end >= start) {
         idx <- start:end
-        seg_i <- rowval[idx]
-        ord <- order(seg_i)
-        sr <- seg_i[ord]
-        if (any(diff(sr) == 0)) {
-          stop(sprintf(
-            "column %d has a duplicate row index (duplicates are not summed)",
-            j
-          ), call. = FALSE)
-        }
-        rowval[idx] <- sr
-        values[idx] <- values[idx][ord]
+        sr <- rowval[idx]
+        ur <- sort(unique(sr))
+        uv <- vapply(ur, function(r) sum(values[idx][sr == r]), values[1L])
+        new_rv <- c(new_rv, ur)
+        new_vx <- c(new_vx, uv)
       }
+      new_cp[j + 1L] <- length(new_rv)
     }
+    rowval <- new_rv
+    values <- new_vx
+    colptr <- new_cp
   }
   list(
     values = values, rowval = rowval, colptr = colptr,
@@ -97,7 +109,7 @@
   )
 }
 
-.jabr_sparse_matrix_input <- function(A) {
+.jabr_sparse_matrix_input <- function(A, canonical = TRUE) {
   if (isS4(A)) {
     is_csparse <- inherits(A, "dgCMatrix") || inherits(A, "zgCMatrix")
     is_rsparse <- inherits(A, "dgRMatrix") || inherits(A, "zgRMatrix")
@@ -124,7 +136,13 @@
             call. = FALSE
           )
         }
-        return(.jabr_sparse_canonical(values, i, p, nr, nc))
+        return(.jabr_sparse_canonical(values, i, p, nr, nc, canonical))
+      }
+      if (canonical) {
+        stop(paste(
+          "a row-compressed Matrix (dgRMatrix) needs a transposing copy; convert",
+          "it explicitly with as(A, \"CsparseMatrix\") or jabr_sparse_canonicalize(A)"
+        ), call. = FALSE)
       }
       j <- attr(A, "j")
       if (is.null(j)) j <- integer(0)
@@ -162,7 +180,7 @@
         vals <- values
         cp <- numeric(nc + 1L)
       }
-      return(.jabr_sparse_canonical(vals, rv, cp, nr, nc))
+      return(.jabr_sparse_canonical(vals, rv, cp, nr, nc, canonical))
     }
     stop(
       "unsupported sparse Matrix class; use dgCMatrix/dgRMatrix or a CSC list",
@@ -187,7 +205,11 @@
     ), call. = FALSE)
   }
   values <- A$values
-  if (is.logical(values)) values <- as.double(values)
+  if (is.logical(values)) {
+    stop("sparse values are logical; convert them explicitly with as.double()",
+      call. = FALSE
+    )
+  }
   if (!is.numeric(values) && !is.complex(values)) {
     stop("sparse values must be numeric or complex", call. = FALSE)
   }
@@ -212,7 +234,7 @@
   # The index base is fixed by colptr[1] (0 or 1); rowval must use the same
   # base, so out-of-range indices are reported instead of silently re-based.
   rv_base <- cp_base
-  .jabr_sparse_canonical(values, rv - rv_base, cp - cp_base, nr, nc)
+  .jabr_sparse_canonical(values, rv - rv_base, cp - cp_base, nr, nc, canonical)
 }
 
 .jabr_sparse_make_solver <- function(ptr, type, rows, cols) {
@@ -272,6 +294,23 @@
     }
   }
   .jabr_extract_rhs(out, cols, rhs$is_vector)
+}
+
+#' Canonicalize sparse CSC input
+#'
+#' Returns a canonical 0-based CSC list (`colptr`, `rowval`, `values`, `nrow`,
+#' `ncol`) built from a CSC list or a dgCMatrix/dgRMatrix (or zgC/zgR): each
+#' column's row indices are sorted (values permuted along) and duplicate row
+#' indices are summed. The input is not modified. The sparse factorizations
+#' reject non-canonical input and name this function.
+#' @param A a CSC list or a Matrix package sparse matrix.
+#' @export
+jabr_sparse_canonicalize <- function(A) {
+  csc <- .jabr_sparse_matrix_input(A, canonical = FALSE)
+  list(
+    colptr = csc$colptr, rowval = csc$rowval, values = csc$values,
+    nrow = csc$nrow, ncol = csc$ncol
+  )
 }
 
 jabr_sparse_cholesky <- function(A, check = TRUE) {

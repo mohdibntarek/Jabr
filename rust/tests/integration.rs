@@ -996,25 +996,32 @@ fn sparse_invalid_inputs_and_errors() {
         vec![4.0, 1.0, 1.0, 4.0]
     )
     .is_err());
-    // Unsorted rows are sorted with their values and solve correctly.
-    let uns = SparseMatrix::from_csc(
-        2,
-        2,
-        vec![0, 2, 4],
-        vec![1, 0, 1, 0],
-        vec![1.0, 4.0, 3.0, 1.0],
-    )
-    .unwrap();
+    // Non-canonical input (unsorted or duplicate rows) is rejected with a
+    // pointer to `canonicalize`, which sorts and sums duplicates on new arrays.
+    for (colptr, rows) in [
+        (vec![0, 2, 4], vec![1, 0, 1, 0]),
+        (vec![0, 3, 4], vec![0, 0, 0, 1]),
+        (vec![0, 3, 4], vec![1, 0, 1, 1]),
+    ] {
+        let err = SparseMatrix::from_csc(2, 2, colptr, rows, vec![4.0, 1.0, 1.0, 4.0]).unwrap_err();
+        assert_eq!(err.status, jabr::Status::InvalidArgument);
+        assert!(
+            err.to_string().contains("SparseMatrix::canonicalize"),
+            "{err}"
+        );
+    }
+    let (ucp, urv, uvx) = (
+        vec![0, 3, 5],
+        vec![1, 0, 0, 1, 0],
+        vec![1.0, 3.0, 1.0, 3.0, 1.0],
+    );
+    let uns = SparseMatrix::canonicalize(2, 2, &ucp, &urv, &uvx).unwrap();
+    assert_eq!(uns.colptr(), &[0, 2, 4]);
     assert_eq!(uns.rowval(), &[0, 1, 0, 1]);
     assert_eq!(uns.values(), &[4.0, 1.0, 1.0, 3.0]);
+    assert_eq!(urv, [1, 0, 0, 1, 0]);
     let x = ws.sparse_lu(&uns).unwrap().solve_vec(&[5.0, 4.0]).unwrap();
     check_sparse_residual(&uns, &x, &[5.0, 4.0]);
-    // Duplicate row index in a column (sorted or not) is rejected.
-    for rows in [vec![0, 0, 0, 1], vec![1, 0, 1, 1]] {
-        let err = SparseMatrix::from_csc(2, 2, vec![0, 3, 4], rows, vec![4.0, 1.0, 1.0, 4.0])
-            .unwrap_err();
-        assert_eq!(err.status, jabr::Status::InvalidArgument);
-    }
     // Lower-only input matches the full matrix; upper-only is rejected.
     let lower =
         SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0), (1, 0, 1.0), (1, 1, 3.0)]).unwrap();

@@ -210,17 +210,18 @@ and return `(Q, R)`, `(P, L, U)`, etc., see the
 `*SparseCSC[T]` once into an opaque native handle and then solve any number of
 right-hand sides. `T` is any `Scalar` built into `libjabr`.
 
-**Input.** `NewSparseCSC(rows, cols, colPtr, rowVal, values)` copies and
-validates 0-based CSC arrays: `colPtr` has `cols+1` entries starting at 0 and
-ending at `len(values)`, and every row index is in `[0, rows)`. Row indices may
-be unsorted within a column; the copies are sorted (values permuted along), so
-the caller's slices are never modified. A duplicate row index within a column
-returns a `StatusInvalidArgument` error: entries are never summed.
-`NewSparseCSCFromTriplets(rows, cols, []SparseTriplet[T])` builds from
-`(Row, Col, Value)` entries in any order and does sum duplicates.
-`WrapSparseCSC` validates caller-owned slices without copying them, so it
-requires sorted rows. The factor methods revalidate the struct, which has
-exported fields.
+**Input.** `NewSparseCSC(rows, cols, colPtr, rowVal, values)` validates
+0-based CSC slices and wraps them without copying (Go's `int` has the size of
+C's `size_t`, so libjabr reads the caller's slices directly; keep them
+unmodified while the matrix is used): `colPtr` has `cols+1` entries starting
+at 0 and ending at `len(values)`, and every row index is in `[0, rows)`. Row
+indices must be strictly ascending within each column: unsorted or duplicate
+rows return a `StatusInvalidArgument` error naming `CanonicalizeCSC`.
+`CanonicalizeCSC(rows, cols, colPtr, rowVal, values)` returns a new canonical
+`SparseCSC` (each column sorted, duplicate rows summed) and never modifies its
+inputs. `NewSparseCSCFromTriplets(rows, cols, []SparseTriplet[T])` builds from
+`(Row, Col, Value)` entries in any order and also sums duplicates. The factor
+methods revalidate the struct, which has exported fields.
 
 | Method | Factorization | Input |
 |---|---|---|

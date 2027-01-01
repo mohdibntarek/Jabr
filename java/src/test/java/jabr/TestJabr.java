@@ -1,6 +1,19 @@
 package jabr;
 
 public final class TestJabr {
+    /** Copies CSC heap arrays into native segments and wraps them (tests only). */
+    static SparseMatrix csc(int rows, int cols, int[] cp, int[] rv, double[] vx) {
+        java.lang.foreign.Arena a = java.lang.foreign.Arena.ofAuto();
+        var l = java.lang.foreign.ValueLayout.JAVA_LONG;
+        var cps = a.allocate(l, Math.max(cp.length, 1));
+        var rvs = a.allocate(l, rv.length);
+        var vxs = a.allocate(java.lang.foreign.ValueLayout.JAVA_DOUBLE, vx.length);
+        for (int k = 0; k < cp.length; ++k) cps.setAtIndex(l, k, cp[k]);
+        for (int k = 0; k < rv.length; ++k) rvs.setAtIndex(l, k, rv[k]);
+        for (int k = 0; k < vx.length; ++k) vxs.setAtIndex(java.lang.foreign.ValueLayout.JAVA_DOUBLE, k, vx[k]);
+        return new SparseMatrix(rows, cols, cps.asSlice(0, cp.length * 8L), rvs, vxs);
+    }
+
     private static void check(boolean ok, String msg) {
         if (!ok) throw new AssertionError(msg);
     }
@@ -170,7 +183,7 @@ public final class TestJabr {
             }
             check(aliasRejected, "gemm rejects an output aliasing an input");
             // Sparse direct factorizations.
-            SparseMatrix spdS = new SparseMatrix(3, 3,
+            SparseMatrix spdS = csc(3, 3,
                     new int[] {0, 2, 5, 7},
                     new int[] {0, 1, 0, 1, 2, 1, 2},
                     new double[] {4, 1, 1, 4, 1, 1, 4});
@@ -183,52 +196,66 @@ public final class TestJabr {
             check(SparseMatrix.fromDense(spd).nnz() == 7, "sparse fromDense");
             check(SparseMatrix.fromDense(spd).toDense().get(0, 0) == 4.0, "sparse fromDense value");
             try {
-                new SparseMatrix(3, 3, new int[] {1, 2, 5, 7},
+                csc(3, 3, new int[] {1, 2, 5, 7},
                         new int[] {0, 1, 0, 1, 2, 1, 2},
                         new double[] {4, 1, 1, 4, 1, 1, 4});
                 check(false, "sparse bad colptr[0] should throw");
             } catch (IllegalArgumentException e) {
                 check(e.getMessage().contains("colptr"), "sparse bad colptr message");
             }
-            // Unsorted rows are sorted on a copy (values permuted along).
-            int[] unsortedRows = {1, 0, 2, 1, 0, 1, 2};
-            SparseMatrix unsortedS = new SparseMatrix(3, 3, new int[] {0, 2, 5, 7},
-                    unsortedRows, new double[] {1, 4, 1, 4, 1, 1, 4});
-            check(unsortedRows[0] == 1 && unsortedS.rowval()[0] == 0
+            // Non-canonical input is rejected naming canonicalize, which sorts
+            // and sums duplicates into new arrays.
+            int[][] badRows = {{1, 0, 2, 1, 0, 1, 2}, {0, 0, 2, 1, 0, 1, 2}};
+            for (int[] br : badRows) {
+                try {
+                    csc(3, 3, new int[] {0, 2, 5, 7}, br, new double[] {1, 4, 1, 4, 1, 1, 4});
+                    check(false, "sparse non-canonical rowval should throw");
+                } catch (IllegalArgumentException e) {
+                    check(e.getMessage().contains("SparseMatrix.canonicalize"), "sparse non-canonical message");
+                }
+            }
+            int[] unsortedRows = {1, 0, 0, 2, 1, 0, 1, 2};
+            SparseMatrix unsortedS = SparseMatrix.canonicalize(3, 3, new int[] {0, 3, 6, 8},
+                    unsortedRows, new double[] {1, 3, 1, 1, 4, 1, 1, 4});
+            check(unsortedRows[0] == 1 && unsortedS.nnz() == 7 && unsortedS.rowval()[0] == 0
                     && unsortedS.values()[0] == 4.0 && unsortedS.get(1, 1) == 4.0,
-                    "sparse unsorted rows sorted");
+                    "sparse canonicalize sorts and sums");
             try (SparseLUFactor ulu = new SparseLUFactor(unsortedS)) {
                 double[] ux = ulu.solve(new double[] {1, 2, 3});
                 Matrix ud = unsortedS.toDense();
                 for (int i = 0; i < 3; ++i) {
                     double r = -(i + 1);
                     for (int j = 0; j < 3; ++j) r += ud.get(i, j) * ux[j];
-                    check(Math.abs(r) < 1e-12, "sparse unsorted solve");
+                    check(Math.abs(r) < 1e-12, "sparse canonicalized solve");
                 }
             }
-            try {
-                new SparseMatrix(2, 1, new int[] {0, 3}, new int[] {1, 0, 1},
-                        new double[] {1, 1, 1});
-                check(false, "sparse duplicate rowval should throw");
-            } catch (IllegalArgumentException e) {
-                check(e.getMessage().contains("duplicate"), "sparse duplicate message");
+            // Native segments are read in place.
+            try (java.lang.foreign.Arena ar = java.lang.foreign.Arena.ofConfined()) {
+                var cp = ar.allocateFrom(java.lang.foreign.ValueLayout.JAVA_LONG, 0, 2, 4);
+                var rv = ar.allocateFrom(java.lang.foreign.ValueLayout.JAVA_LONG, 0, 1, 0, 1);
+                var vx = ar.allocateFrom(java.lang.foreign.ValueLayout.JAVA_DOUBLE, 4, 1, 1, 3);
+                try (SparseLUFactor sl = new SparseLUFactor(new SparseMatrix(2, 2, cp, rv, vx))) {
+                    double[] sx = sl.solve(new double[] {5, 4});
+                    check(Math.abs(4 * sx[0] + sx[1] - 5) < 1e-12
+                            && Math.abs(sx[0] + 3 * sx[1] - 4) < 1e-12, "sparse segment solve");
+                }
             }
             // Lower-only equals the full matrix; upper-only is rejected.
-            try (SparseCholeskyFactor lc = new SparseCholeskyFactor(new SparseMatrix(2, 2,
+            try (SparseCholeskyFactor lc = new SparseCholeskyFactor(csc(2, 2,
                     new int[] {0, 2, 3}, new int[] {0, 1, 1}, new double[] {4, 1, 3}))) {
                 double[] lx = lc.solve(new double[] {5, 4});
                 check(Math.abs(4 * lx[0] + lx[1] - 5) < 1e-12
                         && Math.abs(lx[0] + 3 * lx[1] - 4) < 1e-12, "sparse cholesky lower-only");
             }
             try {
-                new SparseCholeskyFactor(new SparseMatrix(2, 2, new int[] {0, 1, 3},
+                new SparseCholeskyFactor(csc(2, 2, new int[] {0, 1, 3},
                         new int[] {0, 0, 1}, new double[] {4, 1, 3}));
                 check(false, "sparse cholesky upper-only should throw");
             } catch (JabrException e) {
                 check(e.status == 4, "sparse cholesky upper-only status");
             }
             try {
-                new SparseMatrix(3, 3, new int[] {0, 2, 5, 5},
+                csc(3, 3, new int[] {0, 2, 5, 5},
                         new int[] {0, 1, 0, 1, 2, 1},
                         new double[] {4, 1, 1, 4, 1, 1});
                 check(false, "sparse bad nnz should throw");
@@ -289,7 +316,7 @@ public final class TestJabr {
                 }
             }
 
-            SparseMatrix tallS = new SparseMatrix(4, 2,
+            SparseMatrix tallS = csc(4, 2,
                     new int[] {0, 4, 7},
                     new int[] {0, 1, 2, 3, 1, 2, 3},
                     new double[] {1, 1, 1, 1, 1, 2, 3});
@@ -320,7 +347,7 @@ public final class TestJabr {
                         "ws sparse qr");
             }
 
-            SparseMatrix indefinite = new SparseMatrix(2, 2,
+            SparseMatrix indefinite = csc(2, 2,
                     new int[] {0, 2, 4},
                     new int[] {0, 1, 0, 1},
                     new double[] {1, 2, 2, 1});
@@ -333,7 +360,7 @@ public final class TestJabr {
             try (SparseCholeskyFactor uc = new SparseCholeskyFactor(indefinite, false)) {
                 check(!uc.success() && uc.info() == 2, "sparse unchecked cholesky info");
             }
-            SparseMatrix rect = new SparseMatrix(2, 3, new int[] {0, 1, 2, 3},
+            SparseMatrix rect = csc(2, 3, new int[] {0, 1, 2, 3},
                     new int[] {0, 1, 0}, new double[] {1, 1, 1});
             try {
                 new SparseLUFactor(rect);

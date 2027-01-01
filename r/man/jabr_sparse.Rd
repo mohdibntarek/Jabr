@@ -5,6 +5,7 @@
 \alias{jabr_sparse_lu}
 \alias{jabr_sparse_qr}
 \alias{jabr_sparse_free}
+\alias{jabr_sparse_canonicalize}
 \alias{free}
 \alias{free.jabr_sparse_factor}
 \alias{solve.jabr_sparse_factor}
@@ -21,6 +22,7 @@ jabr_sparse_lu(A)
 jabr_sparse_qr(A)
 
 jabr_sparse_free(F)
+jabr_sparse_canonicalize(A)
 free(x, ...)
 
 \method{free}{jabr_sparse_factor}(x, ...)
@@ -28,14 +30,20 @@ free(x, ...)
 }
 \arguments{
 \item{A}{A sparse matrix in compressed sparse column format: either a
-Matrix package \code{dgCMatrix}/\code{dgRMatrix}, or a list with components
+Matrix package \code{dgCMatrix} (\code{dgRMatrix} only for
+\code{jabr_sparse_canonicalize}; convert it with
+\code{as(A, "CsparseMatrix")} for the factorizations), or a list with components
 \code{colptr}, \code{rowval}, \code{values}, \code{nrow} and \code{ncol}.
 The \code{colptr} and \code{rowval} components may use 0-based or 1-based
 indices; the base is taken from \code{colptr[1]} (0 or 1) and
-\code{rowval} must use the same base. Row indices may be unsorted within a
-column (they are sorted, values permuted along); a duplicate row index within
-a column is an error (duplicates are never summed). Values may be double or
-complex.}
+\code{rowval} must use the same base. The factorizations require canonical
+input (row indices strictly ascending within each column) and stop with an
+error naming \code{jabr_sparse_canonicalize} otherwise; that function returns
+a canonical 0-based CSC list with each column sorted and duplicate rows
+summed. Values may be double or complex (logical values are rejected; convert
+them with \code{as.double}). R has no \code{size_t} vectors, so the index
+vectors are converted to the C ABI index type for each factorization call;
+the values are passed as is.}
 \item{check}{Logical scalar; if \code{TRUE} (the default), sparse Cholesky
 reports non-positive pivots as an error. With \code{FALSE} the factorization
 succeeds and \code{info} holds the 1-based column of the first non-positive

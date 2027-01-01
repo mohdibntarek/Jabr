@@ -84,13 +84,18 @@ non-converging eigen or SVD iteration throws with `isNoConvergence()`
 once into an opaque native handle and then solve any number of right-hand
 sides.
 
-**Input.** `new SparseMatrix(rows, cols, colptr, rowval, values)` copies and
-validates 0-based CSC arrays: `colptr` has `cols + 1` entries starting at 0 and
-ending at `values.length`, and every row index is in `[0, rows)`. Row indices
-may be unsorted within a column; the copies are sorted (values permuted along),
-so the caller's arrays are never modified. A duplicate row index within a
-column throws `IllegalArgumentException`: entries are never summed.
-`SparseMatrix.fromDense(a)` keeps the nonzeros of a `Matrix` or `double[][]`.
+**Input.** `SparseMatrix.canonicalize(rows, cols, colptr, rowval, values)` wraps native
+`MemorySegment`s in the C ABI layout (`size_t`/`long` indices, doubles) that
+libjabr reads in place; keep them alive and unmodified while the matrix is
+used. `colptr` has `cols + 1` entries starting at 0 and ending at `nnz`, and
+every row index is in `[0, rows)`. Row indices must be strictly ascending
+within each column: unsorted or duplicate rows throw
+`IllegalArgumentException` naming `SparseMatrix.canonicalize`. Java heap
+arrays cannot reach native code without a copy, so
+`SparseMatrix.canonicalize(rows, cols, int[] colptr, int[] rowval, double[]
+values)` is the explicit conversion: it copies them into native memory, sorting
+each column and summing duplicate rows. `SparseMatrix.fromDense(a)` keeps the
+nonzeros of a `Matrix` or `double[][]`.
 
 | Call | Factorization | Input |
 |---|---|---|
@@ -111,21 +116,21 @@ the factor. Failures throw `JabrException` (`isNotPositiveDefinite()`,
 
 ```java
 // Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
-SparseMatrix a = new SparseMatrix(3, 3, new int[] {0, 2, 4, 5},
+SparseMatrix a = SparseMatrix.canonicalize(3, 3, new int[] {0, 2, 4, 5},
     new int[] {0, 1, 1, 2, 2}, new double[] {4, 1, 4, 1, 4});
 try (SparseCholeskyFactor chol = new SparseCholeskyFactor(a)) {
     double[] x = chol.solve(new double[] {1, 2, 3}); // [0.1786, 0.2857, 0.6786]
     System.out.println(java.util.Arrays.toString(x));
 }
 
-SparseMatrix t = new SparseMatrix(4, 2, new int[] {0, 4, 7},
+SparseMatrix t = SparseMatrix.canonicalize(4, 2, new int[] {0, 4, 7},
     new int[] {0, 1, 2, 3, 1, 2, 3}, new double[] {1, 1, 1, 1, 1, 2, 3});
 try (SparseQRFactor qr = new SparseQRFactor(t)) {
     double[] ls = qr.solve(new double[] {1, 2, 2, 4}); // least squares: [0.9, 0.9]
     System.out.println(java.util.Arrays.toString(ls));
 }
 
-SparseMatrix d = new SparseMatrix(2, 2, new int[] {0, 1, 2}, new int[] {0, 1},
+SparseMatrix d = SparseMatrix.canonicalize(2, 2, new int[] {0, 1, 2}, new int[] {0, 1},
     new double[] {1, -1});
 try (SparseCholeskyFactor u = new SparseCholeskyFactor(d, false)) {
     System.out.println(u.info() + " " + u.success()); // 2 false

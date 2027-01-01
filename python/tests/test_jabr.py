@@ -1575,7 +1575,16 @@ def _sparse_csc_inputs(a, *, include_scipy=True):
         except ImportError:
             sp = None
         if sp is not None:
-            out.extend([sp.csc_matrix(a), sp.csr_matrix(a)])
+            zero_copy = sp.csc_matrix(a)
+            zero_copy.indices = zero_copy.indices.astype(np.intp)
+            zero_copy.indptr = zero_copy.indptr.astype(np.intp)
+            out.extend(
+                [
+                    zero_copy,
+                    jabr.as_sparse_csc(sp.csc_matrix(a)),
+                    jabr.as_sparse_csc(sp.csr_matrix(a)),
+                ]
+            )
     return out
 
 
@@ -1624,25 +1633,25 @@ def test_sparse_cholesky_and_ldlt():
 
     # Lower-triangle-only input equals full input; upper-only is rejected.
     L = np.tril(A)
-    with jabr.SparseCholeskyFactor(L) as F:
+    with jabr.SparseCholeskyFactor(jabr.as_sparse_csc(L)) as F:
         assert np.linalg.norm(A @ F.solve(b) - b) < 1e-10
-    with jabr.SparseLDLTFactor(L) as F:
+    with jabr.SparseLDLTFactor(jabr.as_sparse_csc(L)) as F:
         assert np.linalg.norm(A @ F.solve(b) - b) < 1e-10
     with pytest.raises(jabr.InvalidArgument):
-        jabr.SparseCholeskyFactor(np.triu(A))
+        jabr.SparseCholeskyFactor(jabr.as_sparse_csc(np.triu(A)))
     # Indefinite: checked Cholesky fails, unchecked reports info, LDLT solves.
     S = np.array([[4.0, 1.0, 0.0], [1.0, -3.0, 1.0], [0.0, 1.0, 2.0]])
     with pytest.raises(jabr.PosDefError):
-        jabr.SparseCholeskyFactor(S)
-    with jabr.SparseCholeskyFactor(S, check=False) as F:
+        jabr.SparseCholeskyFactor(jabr.as_sparse_csc(S))
+    with jabr.SparseCholeskyFactor(jabr.as_sparse_csc(S), check=False) as F:
         assert F.info == 2 and not F.issuccess()
-    with jabr.SparseLDLTFactor(S) as F:
+    with jabr.SparseLDLTFactor(jabr.as_sparse_csc(S)) as F:
         assert np.linalg.norm(S @ F.solve(b) - b) < 1e-10
 
     # check/dtype/workspace/threads keywords and context-manager cleanup.
     ws = jabr.Workspace(np.float64, max_threads=1)
     with jabr.SparseCholeskyFactor(
-        A, check=True, dtype="f64", workspace=ws, threads=1
+        jabr.as_sparse_csc(A), check=True, dtype="f64", workspace=ws, threads=1
     ) as F:
         assert np.linalg.norm(A @ F.solve(b) - b) < 1e-10
     assert F.closed
@@ -1707,18 +1716,25 @@ def test_sparse_lu_and_qr():
 
     # Invalid input and invalid factor construction.
     with pytest.raises(jabr.DimensionMismatch):
-        jabr.SparseCholeskyFactor(np.ones((2, 3)))
+        jabr.SparseCholeskyFactor(jabr.as_sparse_csc(np.ones((2, 3))))
     with pytest.raises(jabr.DimensionMismatch):
-        jabr.SparseLUFactor(np.ones((3, 2)))
+        jabr.SparseLUFactor(jabr.as_sparse_csc(np.ones((3, 2))))
     with pytest.raises(jabr.DimensionMismatch):
-        jabr.SparseQRFactor(np.ones((2, 3)))
+        jabr.SparseQRFactor(jabr.as_sparse_csc(np.ones((2, 3))))
     with pytest.raises(jabr.PosDefError):
-        jabr.SparseCholeskyFactor(np.array([[1.0, 2.0], [2.0, 1.0]]))
+        jabr.SparseCholeskyFactor(
+            jabr.as_sparse_csc(np.array([[1.0, 2.0], [2.0, 1.0]]))
+        )
     with pytest.raises(jabr.SingularError):
-        jabr.SparseLUFactor(np.array([[1.0, 2.0], [2.0, 4.0]]))
-    with pytest.raises((ValueError, TypeError)):
-        jabr.SparseCSC([1.0, 2.0], [0, 2], [0, 1, 2], (2, 2))
-    F = jabr.SparseLUFactor(M)
+        jabr.SparseLUFactor(jabr.as_sparse_csc(np.array([[1.0, 2.0], [2.0, 4.0]])))
+    with pytest.raises((ValueError, TypeError, jabr.InvalidArgument)):
+        jabr.SparseCSC(
+            np.array([1.0, 2.0]),
+            np.array([0, 2], dtype=np.intp),
+            np.array([0, 1, 2], dtype=np.intp),
+            (2, 2),
+        )
+    F = jabr.SparseLUFactor(jabr.as_sparse_csc(M))
     with pytest.raises(ValueError):
         F.solve(np.ones(2))
     with pytest.raises(NotImplementedError):
@@ -1729,14 +1745,14 @@ def test_sparse_lu_and_qr():
 def test_sparse_builtin_csc_and_dtypes():
     A = np.array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
     b = np.array([1.0, 2.0, 3.0])
-    # Unsorted entries are sorted (inputs untouched); duplicates are rejected.
-    vals = np.array([1.0, 4.0, 1.0, 4.0, 1.0, 1.0, 4.0])
-    rows = np.array([1, 0, 2, 1, 0, 1, 2])
-    csc = jabr.SparseCSC(vals, rows, np.array([0, 2, 5, 7]), (3, 3))
-    assert np.array_equal(rows, [1, 0, 2, 1, 0, 1, 2])
-    assert np.array_equal(vals, [1.0, 4.0, 1.0, 4.0, 1.0, 1.0, 4.0])
+    # SparseCSC wraps exact-typed arrays without copying; non-canonical input
+    # is rejected naming canonicalize_csc, which sorts and sums duplicates.
+    vals = np.array([4.0, 1.0, 1.0, 4.0, 1.0, 1.0, 4.0])
+    rows = np.array([0, 1, 0, 1, 2, 1, 2], dtype=np.intp)
+    ptr = np.array([0, 2, 5, 7], dtype=np.intp)
+    csc = jabr.SparseCSC(vals, rows, ptr, (3, 3))
+    assert csc.data is vals and csc.indices is rows and csc.indptr is ptr
     assert csc.shape == (3, 3) and csc.nnz == 7
-    assert np.array_equal(csc.rowval, [0, 1, 0, 1, 2, 1, 2])
     assert np.allclose(csc.toarray(), A)
     assert np.allclose(csc.colptr, csc.indptr)
     assert np.allclose(csc.rowval, csc.indices)
@@ -1744,34 +1760,53 @@ def test_sparse_builtin_csc_and_dtypes():
     F = jabr.SparseCholeskyFactor(csc, dtype=np.float64)
     assert np.linalg.norm(A @ F.solve(b) - b) < 1e-10
     F.close()
-
-    with pytest.raises(jabr.InvalidArgument):
-        jabr.SparseCSC(
-            np.array([2.0, 2.0, 1.0, 4.0]),
-            np.array([0, 0, 1, 1]),
-            np.array([0, 2, 4]),
-            (2, 2),
-        )
+    for bad_rows in ([1, 0, 0, 1, 2, 1, 2], [0, 0, 0, 1, 2, 1, 2]):
+        with pytest.raises(jabr.InvalidArgument, match="canonicalize_csc"):
+            jabr.SparseCSC(vals, np.array(bad_rows, dtype=np.intp), ptr, (3, 3))
+    with pytest.raises(TypeError, match="intp"):
+        jabr.SparseCSC(vals, rows.astype(np.int32), ptr, (3, 3))
+    with pytest.raises(TypeError, match="NumPy array"):
+        jabr.SparseCSC(list(vals), rows, ptr, (3, 3))
+    with pytest.raises(TypeError, match="as_sparse_csc"):
+        jabr.SparseLUFactor(A)
+    raw_rows = [1, 0, 0, 2, 1, 0, 1, 2]
+    raw_vals = [1.0, 3.0, 1.0, 1.0, 4.0, 1.0, 1.0, 4.0]
+    canon = jabr.canonicalize_csc(raw_vals, raw_rows, [0, 3, 6, 8], (3, 3))
+    assert raw_rows[0] == 1 and canon.nnz == 7
+    assert np.array_equal(canon.rowval, [0, 1, 0, 1, 2, 1, 2])
+    assert np.allclose(canon.toarray(), A)
+    with jabr.SparseCholeskyFactor(canon) as Fc:
+        assert np.linalg.norm(A @ Fc.solve(b) - b) < 1e-10
+    # Integer/boolean duplicates are summed in float64 (no OR, no overflow).
+    for vals, total in (([True, True], 2.0), (np.array([100, 100], np.int8), 200.0)):
+        summed = jabr.canonicalize_csc(vals, [0, 0], [0, 2], (1, 1))
+        assert summed.data.dtype == np.float64 and summed.data[0] == total
     try:
         import scipy.sparse as sp
     except ImportError:
         sp = None
     if sp is not None:
-        # Non-canonical SciPy CSC/CSR with duplicates is rejected; COO sums.
+        # Non-canonical SciPy CSC/CSR is rejected (naming the fixes); COO sums.
         raw = (np.array([2.0, 2.0, 5.0]), np.array([0, 0, 1]), np.array([0, 2, 3]))
         for ctor in (sp.csc_matrix, sp.csr_matrix):
-            with pytest.raises(jabr.InvalidArgument):
+            with pytest.raises(jabr.InvalidArgument, match="canonicalize_csc"):
+                jabr.as_sparse_csc(ctor(raw, shape=(2, 2)))
+            with pytest.raises(TypeError, match="as_sparse_csc"):
                 jabr.SparseLUFactor(ctor(raw, shape=(2, 2)))
+            with jabr.SparseLUFactor(
+                jabr.canonicalize_csc(ctor(raw, shape=(2, 2)))
+            ) as Fd:
+                assert Fd.shape == (2, 2)
         coo = sp.coo_matrix(
             (np.array([2.0, 2.0, 5.0]), (np.array([0, 0, 1]), np.array([0, 0, 1]))),
             shape=(2, 2),
         )
-        with jabr.SparseLUFactor(coo) as Fc:
+        with jabr.SparseLUFactor(jabr.as_sparse_csc(coo)) as Fc:
             assert np.allclose(Fc.solve(np.array([4.0, 5.0])), [1.0, 1.0])
     assert np.allclose(jabr.as_sparse_csc(A).toarray(), A)
 
     if jabr.has_type(np.float32):
-        F32 = jabr.SparseCholeskyFactor(A, dtype=np.float32)
+        F32 = jabr.SparseCholeskyFactor(jabr.as_sparse_csc(A), dtype=np.float32)
         assert F32.dtype == np.dtype(np.float32)
         x32 = F32.solve(b)
         assert x32.dtype == np.dtype(np.float32)
@@ -1782,7 +1817,7 @@ def test_sparse_builtin_csc_and_dtypes():
     import gc
 
     for _ in range(4):
-        f = jabr.SparseLDLTFactor(A)
+        f = jabr.SparseLDLTFactor(jabr.as_sparse_csc(A))
         assert np.allclose(A @ f.solve(b), b)
         del f
         gc.collect()
@@ -1814,11 +1849,11 @@ def test_sparse_complex_factorizations():
             [0.0, 1.0 + 2.0j, 4.0],
         ]
     )
-    F = jabr.SparseLUFactor(G)
+    F = jabr.SparseLUFactor(jabr.as_sparse_csc(G))
     assert np.linalg.norm(G @ F.solve(b) - b) < 1e-10
     F.close()
     Q = G.astype(np.complex128)
-    Fq = jabr.SparseQRFactor(Q)
+    Fq = jabr.SparseQRFactor(jabr.as_sparse_csc(Q))
     x = Fq.solve(b)
     assert np.linalg.norm(Q.conj().T @ (Q @ x - b)) < 1e-10
     Fq.close()

@@ -5485,34 +5485,30 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
       }
       rawRows[p] = r;
     }
-    const rowvalOut = new Uint32Array(nnz);
-    const valuesOut = new (typedArrayFor(dtype))(nnz * comps);
     for (let j = 0; j < cols; j++) {
-      const start = cp[j];
-      const end = cp[j + 1];
-      const count = end - start;
-      if (count === 0) continue;
-      const order = new Array(count);
-      for (let k = 0; k < count; k++) order[k] = k;
-      order.sort((a, b) => rawRows[start + a] - rawRows[start + b] || a - b);
-      let last = -1;
-      for (let k = 0; k < count; k++) {
-        const src = start + order[k];
-        const r = rawRows[src];
-        if (k > 0 && r === last) {
+      for (let p = cp[j] + 1; p < cp[j + 1]; p++) {
+        if (rawRows[p] <= rawRows[p - 1]) {
           throw new InvalidArgument(
-            `SparseMatrixCSC: duplicate row index ${r + base} in column ${j + base}`
+            `SparseMatrixCSC: row indices in column ${j + base} are not strictly ascending (unsorted or duplicate); convert the input with jabr.canonicalizeCSC(...) (sorts rows and sums duplicates into new arrays)`
           );
         }
-        last = r;
-        rowvalOut[start + k] = r;
-        writeScalarAt(valuesOut, (start + k) * comps, dtype, sourceValueAt(src));
       }
     }
+    const Ctor = typedArrayFor(dtype);
+    const exact = base === 0 && colptr instanceof Uint32Array && rowval instanceof Uint32Array && values instanceof Ctor;
+    let valuesOut;
+    if (exact) {
+      valuesOut = values;
+    } else {
+      valuesOut = new Ctor(nnz * comps);
+      for (let p = 0; p < nnz; p++) writeScalarAt(valuesOut, p * comps, dtype, sourceValueAt(p));
+    }
+    const cpOut = exact ? colptr : cp;
+    const rowvalOut = exact ? rowval : rawRows;
     this.rows = rows;
     this.cols = cols;
     this.dtype = dtype;
-    this.colptr = cp;
+    this.colptr = cpOut;
     this.rowval = rowvalOut;
     this.values = valuesOut;
     this.data = valuesOut;
@@ -5526,6 +5522,53 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
   }
   get nzval() {
     return this.values;
+  }
+  /**
+   * Build a canonical matrix from possibly non-canonical 0-based CSC arrays:
+   * each column's row indices are sorted (values permuted along) and
+   * duplicate row indices are summed. The inputs are not modified; the result
+   * owns new arrays.
+   */
+  static canonicalize(rows, cols, colptr, rowval, values, options = {}) {
+    const dtype = options.dtype ?? inferSparseDtype(values);
+    checkDtype2(dtype);
+    const comps = components(dtype);
+    const typed = values instanceof Float32Array || values instanceof Float64Array;
+    const nnz = rowval.length;
+    if (!Number.isInteger(cols) || cols < 0 || colptr.length !== cols + 1) {
+      throw new DimensionMismatch("canonicalizeCSC: colptr must have cols + 1 entries");
+    }
+    if ((typed ? values.length / comps : values.length) !== nnz) {
+      throw new DimensionMismatch("canonicalizeCSC: values length must match rowval");
+    }
+    if (Number(colptr[0]) !== 0 || Number(colptr[cols]) !== nnz) {
+      throw new InvalidArgument("canonicalizeCSC: colptr must start at 0 and end at nnz");
+    }
+    const at = (p) => typed ? readScalarAt(values, p * comps, dtype) : values[p];
+    const cp = [0];
+    const rv = [];
+    const vx = [];
+    for (let j = 0; j < cols; j++) {
+      const start = Number(colptr[j]);
+      const end = Number(colptr[j + 1]);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || end < start || end > nnz) {
+        throw new InvalidArgument("canonicalizeCSC: colptr must be non-decreasing and <= nnz");
+      }
+      const order = [];
+      for (let p = start; p < end; p++) order.push(p);
+      order.sort((a, b) => Number(rowval[a]) - Number(rowval[b]) || a - b);
+      for (let k = 0; k < order.length; k++) {
+        const r = Number(rowval[order[k]]);
+        if (k > 0 && r === rv[rv.length - 1]) {
+          vx[vx.length - 1] = addScalar(dtype, vx[vx.length - 1], at(order[k]));
+        } else {
+          rv.push(r);
+          vx.push(at(order[k]));
+        }
+      }
+      cp.push(rv.length);
+    }
+    return new _SparseMatrixCSC(rows, cols, cp, rv, vx, { dtype });
   }
   /** Build a canonical CSC matrix from a dense matrix (or nested array). */
   static fromDense(source, options = {}) {
@@ -5748,13 +5791,13 @@ var SparseFactorization = class {
     const sol = this.solve(rhs);
     if (isMatrixLike(rhs)) {
       if (!isMatrixLike(sol)) throw new InvalidArgument("expected a matrix solution");
-      if (rhs.rows !== sol.rows || rhs.cols !== sol.cols) {
+      if (rhs.rows < sol.rows || rhs.cols !== sol.cols) {
         throw new DimensionMismatch(
           `ldivInto: solution is ${sol.rows}\xD7${sol.cols}, rhs is ${rhs.rows}\xD7${rhs.cols}`
         );
       }
-      for (let i = 0; i < rhs.rows; i++) {
-        for (let j = 0; j < rhs.cols; j++) rhs.set(i, j, sol.get(i, j));
+      for (let i = 0; i < sol.rows; i++) {
+        for (let j = 0; j < sol.cols; j++) rhs.set(i, j, sol.get(i, j));
       }
       return rhs;
     }
@@ -7824,7 +7867,16 @@ var Jabr = class {
     }
   }
   /**
-   * Build a normalized 0-based CSC sparse matrix from explicit CSC arrays
+   * Explicitly canonicalize CSC arrays (`rows, cols, colptr, rowval, values[,
+   * options]`): sorts each column's rows and sums duplicates into a new matrix.
+   */
+  canonicalizeCSC(rows, cols, colptr, rowval, values, options = {}) {
+    const s = SparseMatrixCSC.canonicalize(rows, cols, colptr, rowval, values, options);
+    s._jabr = this;
+    return s;
+  }
+  /**
+   * Build a canonical 0-based CSC sparse matrix from explicit CSC arrays
    * (`jabr.sparse(rows, cols, colptr, rowval, values[, options])` or the
    * Julia-style `(colptr, rowval, values, rows, cols[, options])`), an object
    * `{ rows, cols, colptr, rowval, values }`, a dense matrix, or a nested array.

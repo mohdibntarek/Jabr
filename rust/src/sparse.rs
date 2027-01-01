@@ -26,8 +26,9 @@ fn dim_error(op: &'static str, msg: impl Into<String>) -> Error {
 /// A validated 0-based compressed sparse column (CSC) matrix.
 ///
 /// Column `j` occupies `colptr[j]..colptr[j+1]` in `rowval` and `values`, and
-/// row indices are strictly ascending inside every column (constructors sort
-/// unsorted columns and reject duplicate row indices).
+/// row indices are strictly ascending inside every column (canonical form:
+/// sorted, no duplicates). Constructors reject non-canonical input; convert it
+/// with [`SparseMatrix::canonicalize`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SparseMatrix<T: Scalar> {
     rows: usize,
@@ -38,11 +39,11 @@ pub struct SparseMatrix<T: Scalar> {
 }
 
 impl<T: Scalar> SparseMatrix<T> {
-    /// Builds a validated CSC matrix from its arrays, taking ownership.
-    /// Row indices may be unsorted inside a column; each column is sorted
-    /// (values permuted along). Duplicate row indices in a column are
-    /// rejected with `InvalidArgument`, never summed (use
-    /// [`SparseMatrix::from_triplets`] to sum duplicates).
+    /// Builds a validated CSC matrix from its arrays, taking ownership of the
+    /// vectors (no copy). Row indices must be strictly ascending inside each
+    /// column: unsorted or duplicate row indices are rejected with
+    /// `InvalidArgument` (convert such input with
+    /// [`SparseMatrix::canonicalize`]).
     pub fn from_csc(
         rows: usize,
         cols: usize,
@@ -50,45 +51,54 @@ impl<T: Scalar> SparseMatrix<T> {
         rowval: Vec<usize>,
         values: Vec<T>,
     ) -> Result<Self, Error> {
-        let mut mat = Self {
+        let mat = Self {
             rows,
             cols,
             colptr,
             rowval,
             values,
         };
-        mat.sort_columns();
         mat.validate("SparseMatrix::from_csc")?;
         Ok(mat)
     }
 
-    /// Sorts each column's row indices (permuting values along) when the
-    /// column structure is well formed; malformed input is left for
-    /// `validate` to report.
-    fn sort_columns(&mut self) {
-        let nnz = self.rowval.len();
-        if self.cols == usize::MAX || self.colptr.len() != self.cols + 1 || self.values.len() != nnz
-        {
-            return;
-        }
+    /// Builds a canonical CSC matrix from possibly non-canonical borrowed
+    /// arrays: each column's row indices are sorted (values permuted along)
+    /// and duplicate row indices are summed. The inputs are not modified; the
+    /// result owns newly allocated arrays.
+    pub fn canonicalize(
+        rows: usize,
+        cols: usize,
+        colptr: &[usize],
+        rowval: &[usize],
+        values: &[T],
+    ) -> Result<Self, Error> {
+        const OP: &str = "SparseMatrix::canonicalize";
+        Self::check_csc(OP, (rows, cols), colptr, rowval, values.len(), false)?;
+        let mut out_ptr = Vec::with_capacity(cols + 1);
+        let mut out_row = Vec::with_capacity(rowval.len());
+        let mut out_val: Vec<T> = Vec::with_capacity(values.len());
+        out_ptr.push(0);
         let mut perm: Vec<usize> = Vec::new();
-        for j in 0..self.cols {
-            let (start, end) = (self.colptr[j], self.colptr[j + 1]);
-            if end < start || end > nnz {
-                return;
-            }
-            let seg = &self.rowval[start..end];
-            if seg.windows(2).all(|w| w[0] < w[1]) {
-                continue;
-            }
+        for j in 0..cols {
             perm.clear();
-            perm.extend(start..end);
-            perm.sort_by_key(|&p| self.rowval[p]);
-            let rows: Vec<usize> = perm.iter().map(|&p| self.rowval[p]).collect();
-            let vals: Vec<T> = perm.iter().map(|&p| self.values[p]).collect();
-            self.rowval[start..end].copy_from_slice(&rows);
-            self.values[start..end].copy_from_slice(&vals);
+            perm.extend(colptr[j]..colptr[j + 1]);
+            perm.sort_by_key(|&p| rowval[p]);
+            let mut k = 0;
+            while k < perm.len() {
+                let r = rowval[perm[k]];
+                let mut v = values[perm[k]];
+                k += 1;
+                while k < perm.len() && rowval[perm[k]] == r {
+                    v = v + values[perm[k]];
+                    k += 1;
+                }
+                out_row.push(r);
+                out_val.push(v);
+            }
+            out_ptr.push(out_row.len());
         }
+        Self::from_csc(rows, cols, out_ptr, out_row, out_val)
     }
 
     /// Alias for [`SparseMatrix::from_csc`].
@@ -165,39 +175,57 @@ impl<T: Scalar> SparseMatrix<T> {
     /// Validates the CSC structure and returns a descriptive error when it is
     /// malformed.
     pub fn validate(&self, op: &'static str) -> Result<(), Error> {
-        if self.cols == usize::MAX || self.colptr.len() != self.cols + 1 {
+        Self::check_csc(
+            op,
+            (self.rows, self.cols),
+            &self.colptr,
+            &self.rowval,
+            self.values.len(),
+            true,
+        )
+    }
+
+    fn check_csc(
+        op: &'static str,
+        (rows, cols): (usize, usize),
+        colptr: &[usize],
+        rowval: &[usize],
+        nvalues: usize,
+        canonical: bool,
+    ) -> Result<(), Error> {
+        if cols == usize::MAX || colptr.len() != cols + 1 {
             return Err(Error::new(
                 op,
                 Status::DimensionMismatch,
                 format!(
                     "colptr has {} entries, expected {}",
-                    self.colptr.len(),
-                    self.cols.saturating_add(1)
+                    colptr.len(),
+                    cols.saturating_add(1)
                 ),
             ));
         }
-        if self.rowval.len() != self.values.len() {
+        if rowval.len() != nvalues {
             return Err(Error::new(
                 op,
                 Status::DimensionMismatch,
                 format!(
                     "rowval length {} does not match values length {}",
-                    self.rowval.len(),
-                    self.values.len()
+                    rowval.len(),
+                    nvalues
                 ),
             ));
         }
-        if self.colptr[0] != 0 {
+        if colptr[0] != 0 {
             return Err(Error::new(
                 op,
                 Status::InvalidArgument,
-                format!("colptr[0] must be 0, got {}", self.colptr[0]),
+                format!("colptr[0] must be 0, got {}", colptr[0]),
             ));
         }
-        for j in 0..self.cols {
-            let start = self.colptr[j];
-            let end = self.colptr[j + 1];
-            if end < start || end > self.rowval.len() {
+        for j in 0..cols {
+            let start = colptr[j];
+            let end = colptr[j + 1];
+            if end < start || end > rowval.len() {
                 return Err(Error::new(
                     op,
                     Status::InvalidArgument,
@@ -207,30 +235,23 @@ impl<T: Scalar> SparseMatrix<T> {
             let mut last = 0usize;
             let mut first = true;
             for p in start..end {
-                let r = self.rowval[p];
-                if r >= self.rows {
+                let r = rowval[p];
+                if r >= rows {
                     return Err(Error::new(
                         op,
                         Status::InvalidArgument,
                         format!(
                             "row index {r} at position {p} is out of range for {} rows",
-                            self.rows
+                            rows
                         ),
                     ));
                 }
-                if !first && r == last {
-                    return Err(Error::new(
-                        op,
-                        Status::InvalidArgument,
-                        format!("duplicate row index {r} in column {j}"),
-                    ));
-                }
-                if !first && r < last {
+                if canonical && !first && r <= last {
                     return Err(Error::new(
                         op,
                         Status::InvalidArgument,
                         format!(
-                            "row indices in column {j} must be strictly ascending (got {last} then {r})"
+                            "row indices in column {j} are not strictly ascending (got {last} then {r}: unsorted or duplicate); convert the arrays with SparseMatrix::canonicalize first"
                         ),
                     ));
                 }
@@ -238,14 +259,14 @@ impl<T: Scalar> SparseMatrix<T> {
                 first = false;
             }
         }
-        if self.colptr[self.cols] != self.rowval.len() {
+        if colptr[cols] != rowval.len() {
             return Err(Error::new(
                 op,
                 Status::InvalidArgument,
                 format!(
                     "colptr[cols] = {} does not match nnz {}",
-                    self.colptr[self.cols],
-                    self.rowval.len()
+                    colptr[cols],
+                    rowval.len()
                 ),
             ));
         }

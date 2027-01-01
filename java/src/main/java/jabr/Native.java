@@ -297,21 +297,14 @@ final class Native {
 
     /** Builds a temporary 0-based CSC descriptor borrowing arrays copied into {@code arena}. */
     static MemorySegment sparseCsc(Arena arena, SparseMatrix a) {
-        int nnz = a.values.length;
+        int nnz = a.nnz();
         MemorySegment data = MemorySegment.NULL;
         MemorySegment rowval = MemorySegment.NULL;
+        // The matrix's native segments are read in place (zero copy).
+        MemorySegment colptr = a.colptrSeg;
         if (nnz != 0) {
-            data = arena.allocate((long) nnz * 8L, 8);
-            rowval = arena.allocate((long) nnz * 8L, 8);
-            for (int k = 0; k < nnz; ++k) {
-                data.set(JAVA_DOUBLE, (long) k * 8L, a.values[k]);
-                rowval.set(JAVA_LONG, (long) k * 8L, a.rowval[k]);
-            }
-        }
-        long cpLen = (long) a.cols + 1L;
-        MemorySegment colptr = arena.allocate(cpLen * 8L, 8);
-        for (int j = 0; j <= a.cols; ++j) {
-            colptr.set(JAVA_LONG, (long) j * 8L, a.colptr[j]);
+            data = a.valuesSeg;
+            rowval = a.rowvalSeg;
         }
         keepAlive(arena, data);
         keepAlive(arena, colptr);

@@ -1,4 +1,5 @@
 using LinearAlgebra
+using Random
 
 function _sparse_lap2(n::Int; T=Float64)
     N = n * n
@@ -44,14 +45,23 @@ end
     @test_throws DimensionMismatch Jabr.SparseMatrixCSC([1], [1], [1.0], 2, 3) * ones(2)
     # structural validation: duplicates/out-of-range indices throw
     @test_throws ArgumentError Jabr.SparseMatrixCSC(2, 2, [1, 3, 3], [1, 1], [1.0, 2.0])
-    # unsorted rows are sorted (values permuted with them); duplicates found
-    # after sorting throw
-    U = Jabr.SparseMatrixCSC(3, 1, [1, 3], [3, 1], [30.0, 10.0])
-    @test U.rowval == [1, 3] && U.nzval == [10.0, 30.0]
-    @test Matrix(U) == reshape([10.0, 0.0, 30.0], 3, 1)
+    # non-canonical input (unsorted or duplicate rows) is rejected; the
+    # explicit `canonicalize` sorts rows and sums duplicates on copies
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(3, 1, [1, 3], [3, 1], [30.0, 10.0])
     @test_throws ArgumentError Jabr.SparseMatrixCSC(
         3, 1, [1, 4], [2, 1, 2], [1.0, 2.0, 3.0]
     )
+    rv0 = [2, 1, 2]
+    nz0 = [1.0, 2.0, 3.0]
+    U = Jabr.canonicalize(3, 1, [1, 4], rv0, nz0)
+    @test U.rowval == [1, 2] && U.nzval == [2.0, 4.0]
+    @test rv0 == [2, 1, 2] && nz0 == [1.0, 2.0, 3.0]
+    @test Matrix(Jabr.canonicalize(2, 1, [1, 3], [1, 1], [1.0, -1.0])) == zeros(2, 1)
+    # the raw constructor is zero-copy
+    rvc = [1, 3]
+    nzc = [10.0, 30.0]
+    C0 = Jabr.SparseMatrixCSC(3, 1, [1, 3], rvc, nzc)
+    @test C0.rowval === rvc && C0.nzval === nzc
     @test_throws ArgumentError Jabr.SparseMatrixCSC(2, 2, [1, 2, 3], [1, 3], [1.0, 2.0])
     @test_throws ArgumentError Jabr.SparseMatrixCSC(2, 2, [1, 3, 2], [1, 2], [1.0, 2.0])
     @test_throws ArgumentError Jabr.SparseMatrixCSC([1, 3], [1, 1], [1.0, 2.0], 2, 2)
@@ -328,8 +338,155 @@ end
     # the raw CSC constructor never reorders the caller's arrays
     rv = [3, 1, 2]
     nz = [30.0, 10.0, 20.0]
-    S = Jabr.SparseMatrixCSC(3, 1, [1, 4], rv, nz)
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(3, 1, [1, 4], rv, nz)
+    S = Jabr.canonicalize(3, 1, [1, 4], rv, nz)
     @test rv == [3, 1, 2] && nz == [30.0, 10.0, 20.0]
     @test S.rowval == [1, 2, 3] && S.nzval == [10.0, 20.0, 30.0]
     @test_throws MethodError Jabr.colamd(A; aggressive=false)
+end
+
+@testset "sparse review round 4 regressions" begin
+    # logdet = log(det): negative real determinants throw, complex ones are complex
+    M = [0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 2.0]
+    S = Jabr.SparseMatrixCSC(M)
+    @test_throws DomainError Jabr.logdet(Jabr.lu(S))
+    @test_throws DomainError logdet(Jabr.ldlt(S))
+    Mc = ComplexF64[2 1im 0; 0 3 1; 1 0 1 + 1im]
+    @test Jabr.logdet(Jabr.lu(Jabr.SparseMatrixCSC(Mc))) ≈ logdet(Mc)
+    @test Jabr.logdet(Jabr.cholesky(_sparse_lap2(3))) ≈ logdet(Matrix(_sparse_lap2(3)))
+    # KLU determinant includes the sign of the per-block AMD column orders
+    rng = Random.Xoshiro(2)
+    Mk = [rand(rng) < 0.1 ? randn(rng) : 0.0 for i in 1:60, j in 1:60] + 1.5I
+    Fk = Jabr.lu(Jabr.SparseMatrixCSC(Mk); method=:klu)
+    @test prod(Jabr._perm_sign(b) for b in Fk.blkiq) == -1  # exercises the block sign
+    @test Jabr.det(Fk) ≈ det(Mk)
+    @test Jabr.logabsdet(Fk)[2] ≈ logabsdet(Mk)[2]
+    # in-place LQ solve honors the column permutation
+    W = [sin(2i + 3j) * (abs(i - j) < 4) + 3 * (i == j) for i in 1:5, j in 1:9]
+    pw = [9, 3, 1, 7, 5, 2, 8, 4, 6]
+    Fl = Jabr.lq(Jabr.SparseMatrixCSC(W); perm=pw)
+    bw = collect(1.0:5.0)
+    x = zeros(9)
+    Jabr.solve!(x, Fl, bw)
+    @test x ≈ pinv(W) * bw
+    # F.Q / F.p follow LinearAlgebra.lq
+    @test Fl.L * Matrix(Fl.Q)[1:5, :] ≈ W[:, Fl.p]
+    # tall QR with an exactly zero (non-trailing) pivot and rtol = 0: the solve
+    # is the minimum-norm least-squares solution, not a truncated substitution
+    Mt = zeros(9, 5)
+    Mt[1:2, 1:3] = [1.0 2.0 -1.0; 0.5 -1.0 3.0]
+    Mt[:, 4:5] = [cos(i + j) for i in 1:9, j in 1:2]
+    bt = [sin(i) for i in 1:9]
+    for m in (:simplicial, :multifrontal, :supernodal, :dense)
+        Ft = Jabr.qr(Jabr.SparseMatrixCSC(Mt); method=m, ordering=:natural)
+        @test Ft \ bt ≈ pinv(Mt) * bt
+        Fw = Jabr.qr(Jabr.SparseMatrixCSC(copy(Mt')); method=m)
+        @test Fw \ bt[1:5] ≈ pinv(copy(Mt')) * bt[1:5]
+    end
+    # rank-revealing QR: LinearAlgebra-style default tolerance; rtol = 0 exact
+    Q = [sin(i * j + i^2) for i in 1:12, j in 1:6]
+    Q[:, 4] .= Q[:, 1] .+ Q[:, 2]
+    bq = [cos(2i) for i in 1:12]
+    Fr = Jabr.qr(Jabr.SparseMatrixCSC(Q); pivot=:rank_revealing)
+    @test Fr.rtol ≈ 6 * eps(Float64)
+    @test Jabr.rank(Fr) == rank(Q) == 5
+    @test Fr \ bq ≈ pinv(Q) * bq
+    @test Jabr.qr(Jabr.SparseMatrixCSC(Q); pivot=:rank_revealing, rtol=0).rtol == 0
+    @test Jabr.qr(Jabr.SparseMatrixCSC(Q)).rtol == 0
+    @test_throws ArgumentError Jabr.qr(Jabr.SparseMatrixCSC(Q); rtol=-1.0)
+    # stdlib-style property names
+    @test Fr.p == Fr.pcol == Fr.q == Jabr.q(Fr)
+    @test Matrix(Fr.Q)[:, 1:6] * Matrix(Fr.R) ≈ Q[Fr.prow, Fr.pcol]
+    A = _sparse_lap2(3)
+    Ma = Matrix(A)
+    Fu = Jabr.lu(A)
+    @test Fu.Rs === Fu.R
+    @test Matrix(Fu.L) * Matrix(Fu.U) ≈ (Fu.Rs .* Ma .* Fu.C')[Fu.p, Fu.q]
+    Fc = Jabr.cholesky(A; method=:simplicial)
+    @test Matrix(Fc.L) * Matrix(Fc.U) ≈ Ma[Fc.p, Fc.p]
+    # an explicit parallel = true on a serial-only path throws
+    b = collect(1.0:9.0)
+    @test_throws ArgumentError Jabr.lu(A; method=:klu, parallel=true)
+    @test_throws ArgumentError Jabr.lu(A; method=:gilbert_peierls, parallel=true)
+    @test_throws ArgumentError Jabr.cholesky(A; method=:simplicial, parallel=true)
+    @test_throws ArgumentError Jabr.ldlt(A; method=:bunch_kaufman, parallel=true)
+    @test_throws ArgumentError Jabr.qr(A; method=:simplicial, parallel=true)
+    @test_throws ArgumentError Jabr.qr(A; pivot=:rank_revealing, parallel=true)
+    @test_throws ArgumentError Jabr.ldiv!(Jabr.lu(A), copy(b); parallel=true)
+    @test_throws ArgumentError Jabr.amd(A; parallel=true)
+    @test Ma * (Jabr.lu(A; method=:multifrontal, parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.cholesky(A; method=:mtl5, parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.lu(A; method=:klu, parallel=:auto) \ b) ≈ b
+    # threaded backends accept parallel = true; `:auto` selectors never throw
+    @test Ma * (Jabr.cholesky(A; method=:ngpeyton, parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.ldlt(A; method=:bunch_kaufman_supernodal, parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.qr(A; parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.factorize(A; parallel=true) \ b) ≈ b
+    Mu = copy(Ma)
+    Mu[1, 2] = -0.5   # nonsymmetric: factorize selects LU
+    @test Mu * (Jabr.factorize(Jabr.SparseMatrixCSC(Mu); parallel=true) \ b) ≈ b
+    Bm = [b 2b]
+    @test Ma * \(Jabr.lu(A), Bm; parallel=true) ≈ Bm
+    @test Matrix(transpose(A; parallel=true)) == Matrix(A; parallel=true)'
+end
+
+@testset "sparse review round 6 regressions" begin
+    # `lu` defaults to `method = :auto`, which accepts `parallel = true`
+    A = _sparse_lap2(8)
+    n = size(A, 1)
+    pr = [mod(7k, n) + 1 for k in 0:(n - 1)]  # scrambles the banded order
+    Ms = Matrix(A)[pr, pr]
+    S = Jabr.SparseMatrixCSC(Ms)
+    b = collect(1.0:n)
+    F = Jabr.lu(S)
+    @test Ms * (F \ b) ≈ b
+    @test F.p == F.q  # SPD: the Cholesky-based split, no row pivoting
+    @test Matrix(F.L) * Matrix(F.U) ≈ (F.R .* Ms .* F.C')[F.p, F.q]
+    @test Ms * (Jabr.lu(S; parallel=true) \ b) ≈ b
+    Mu = copy(Ms)
+    Mu[1, 2] += 0.7
+    Su = Jabr.SparseMatrixCSC(Mu)
+    @test Mu * (Jabr.lu(Su; parallel=true) \ b) ≈ b
+    @test Mu * (Jabr.lu_factorize(Jabr.lu_analyze(Su), Su; parallel=true) \ b) ≈ b
+    @test_throws ArgumentError Jabr.lu_factorize(nothing, Su)
+    # `ldiv!` overwrites the RHS for every factor, as the dense `ldiv!`
+    Fq = Jabr.qr(Su)
+    bq = copy(b)
+    @test Jabr.ldiv!(Fq, bq) === bq && Mu * bq ≈ b
+    Bq = [b 2b]
+    @test Jabr.ldiv!(Fq, Bq; parallel=true) === Bq && Mu * Bq ≈ [b 2b]
+    Tm = [sin(i + 2j) * (abs(i - j) < 3) + 3 * (i == j) for i in 1:12, j in 1:6]
+    bt = collect(1.0:12.0)
+    bt2 = copy(bt)
+    Jabr.ldiv!(Jabr.qr(Jabr.SparseMatrixCSC(Tm)), bt2)
+    @test bt2[1:6] ≈ Tm \ bt
+    W = Jabr.SparseMatrixCSC(copy(Tm'))
+    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.qr(W), bt[1:6])
+    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.lq(W), bt[1:6])
+    for Fx in (F, Jabr.lu(Su; method=:klu), Fq, Jabr.cholesky(S), Jabr.ldlt(S))
+        Mx = Fx isa Union{Jabr.LuFactor,Jabr.KluFactor,Jabr.QrFactor} && Fx !== F ? Mu : Ms
+        y = copy(b)
+        LinearAlgebra.ldiv!(Fx, y)
+        @test Mx * y ≈ b
+    end
+    # symmetric/Hermitian views: O(nnz) materialization, Hermitian diagonal is
+    # real, complex symmetric views are mirrored without conjugation
+    Mc = ComplexF64[
+        (abs(i - j) < 3) * complex(sin(i + j), cos(i * j)) for i in 1:9, j in 1:9
+    ]
+    Mc += 6I
+    Mc[1, 1] += 0.5im
+    Pc = Jabr.SparseMatrixCSC(Mc)
+    bc = ComplexF64.(1:9)
+    for up in (:U, :L)
+        Mh = Matrix(Hermitian(Mc, up))
+        Vh = Jabr.hermitian(Pc, up)
+        @test Mh * (Jabr.lu(Vh) \ bc) ≈ bc
+        @test Jabr.factorize(Vh) isa Jabr.LdltBunchKaufmanFactor
+        @test Mh * (Jabr.factorize(Vh) \ bc) ≈ bc
+        Msy = Matrix(Symmetric(Mc, up))
+        Vs = Jabr.symmetric(Pc, up)
+        @test Msy * (Jabr.lu(Vs) \ bc) ≈ bc
+        @test Msy * (Jabr.factorize(Vs) \ bc) ≈ bc
+    end
 end

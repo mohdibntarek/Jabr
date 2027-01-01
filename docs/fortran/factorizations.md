@@ -107,13 +107,14 @@ any number of right-hand sides.
 
 **Input.** `sparse_csc` holds the C ABI arrays directly: `rows`, `cols`,
 `nnz`, `colptr(cols + 1)` and `rowval(nnz)` (`integer(c_size_t)`, **0-based**)
-and `data(nnz)`. `colptr` starts at 0 and ends at `nnz`, and every row index is
-in `[0, rows)`. Row indices may be unsorted within a column: the factor
-constructors sort a private copy (values permuted along) and never modify `a`.
-A duplicate row index within a column is rejected with status
-`JABR_INVALID_ARGUMENT`; entries are never summed.
-`jabr_sparse_from_dense(a)` builds a `sparse_csc` from the nonzeros of a dense
-array.
+and `data(nnz)`; the factor constructors pass them to libjabr in place (no
+copy). `colptr` starts at 0 and ends at `nnz`, and every row index is in
+`[0, rows)`. Row indices must be strictly ascending within each column:
+unsorted or duplicate rows give status `JABR_INVALID_ARGUMENT`, and solving
+such a factor stops with a message naming `jabr_sparse_canonicalize(a)`, which
+returns a new canonical `sparse_csc` (each column sorted, duplicate rows
+summed) without modifying `a`. `jabr_sparse_from_dense(a)` builds a
+`sparse_csc` from the nonzeros of a dense array.
 
 | Call | Factorization | Input |
 |---|---|---|

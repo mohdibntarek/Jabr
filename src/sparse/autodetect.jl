@@ -157,12 +157,28 @@ function factorize(A::SparseMatrixCSC; kwargs...)
             istril(A) && istriu(A) && return Diagonal(_sparse_diagonal(A))
             return SparseTriangular(A, istriu(A))
         end
+        # Hermitian: always a pivoted (Bunch–Kaufman) LDLᵀ, since the
+        # unpivoted `ldlt(:auto)` backends are not backward stable on general
+        # indefinite matrices. With an explicit `parallel = true` select the
+        # threaded pivoted backend (the simplicial one would throw). The LU
+        # default `method = :auto` accepts any `parallel` value.
         if ishermitian(A)
-            return ldlt(A; merge((method=:bunch_kaufman,), kwargs)...)
+            forced = _parallel_forced(get(kwargs, :parallel, :auto))
+            bk = forced ? :bunch_kaufman_supernodal : :bunch_kaufman
+            return ldlt(A; merge((method=bk,), kwargs)...)
         end
         return lu(A; kwargs...)
     end
     return qr(A; kwargs...)
+end
+
+# A sparse symmetric/Hermitian view selects as its (O(nnz)) materialized
+# matrix: Bunch–Kaufman `ldlt` when Hermitian, else (complex symmetric) `lu`.
+function factorize(
+    A::Union{SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}};
+    kwargs...,
+)
+    return factorize(_full_sparse(A); kwargs...)
 end
 
 # --- `\` and `ldiv!` on the raw matrix types ---------------------------------

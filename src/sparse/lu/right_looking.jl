@@ -213,7 +213,7 @@ function right_looking_array_lu(
     @inbounds for t in 1:length(Li)
         Li[t] = pinv[Li[t]]
     end
-    L = SparseMatrixCSC(n, n, Lp, Li, Lx)
+    L = _csc_sort_rows!(n, n, Lp, Li, Lx)
 
     # Assemble U from flat COO triplets via stable counting sort by column
     # (rows for each column are already in ascending pivot-position order).
@@ -237,6 +237,6 @@ function right_looking_array_lu(
         Ux[pos] = Uv[t]
         ufill[col] = pos + 1
     end
-    U = SparseMatrixCSC(n, n, Up, Ui, Ux)
+    U = _csc_sort_rows!(n, n, Up, Ui, Ux)
     return LuFactor(L, U, p, invperm(p), q, invperm(q))
 end

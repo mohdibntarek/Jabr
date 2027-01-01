@@ -867,7 +867,7 @@ check("sparse Matrix package input", {
     }
     Sr <- tryCatch(as(S, "RsparseMatrix"), error = function(e) NULL)
     if (!is.null(Sr) && inherits(Sr, "dgRMatrix")) {
-      Fr <- jabr_sparse_cholesky(Sr)
+      Fr <- jabr_sparse_cholesky(jabr_sparse_canonicalize(Sr))
       ok <- ok && max(abs(A_sp %*% solve(Fr, b_sp) - b_sp)) < 1e-9
       free(Fr)
     }
@@ -882,7 +882,9 @@ check("sparse nonsymmetric dgRMatrix input and mixed index bases", {
     Sg <- methods::as(Matrix::Matrix(M_sp, sparse = TRUE), "generalMatrix")
     Sr <- tryCatch(methods::as(Sg, "RsparseMatrix"), error = function(e) NULL)
     if (!is.null(Sr) && inherits(Sr, "dgRMatrix")) {
-      Fr <- jabr_sparse_lu(Sr)
+      # dgRMatrix needs a transposing copy: rejected, converted explicitly.
+      ok <- ok && inherits(try(jabr_sparse_lu(Sr), silent = TRUE), "try-error")
+      Fr <- jabr_sparse_lu(jabr_sparse_canonicalize(Sr))
       ok <- ok && max(abs(M_sp %*% solve(Fr, b_sp) - b_sp)) < 1e-9
       free(Fr)
     }
@@ -934,22 +936,27 @@ check("sparse complex factorizations", {
   }
 })
 
-check("sparse CSC rules: unsorted sorted, duplicates rejected", {
-  rv <- c(1, 0, 2, 1, 0, 1, 2)
-  vals <- c(1, 4, 1, 4, 1, 1, 4)
-  uns <- list(
-    colptr = c(0, 2, 5, 7), rowval = rv, values = vals,
+check("sparse CSC rules: non-canonical rejected, canonicalize sorts and sums", {
+  rv <- c(1, 0, 0, 2, 1, 0, 1, 2)
+  vals <- c(1, 3, 1, 1, 4, 1, 1, 4)
+  raw <- list(
+    colptr = c(0, 3, 6, 8), rowval = rv, values = vals,
     nrow = 3L, ncol = 3L
   )
-  Fu <- jabr_sparse_cholesky(uns)
-  ok <- max(abs(A_sp %*% solve(Fu, b_sp) - b_sp)) < 1e-9 &&
-    identical(uns$rowval, c(1, 0, 2, 1, 0, 1, 2))
-  Fu$free()
+  msg <- tryCatch(jabr_sparse_cholesky(raw), error = function(e) conditionMessage(e))
+  ok <- is.character(msg) && grepl("jabr_sparse_canonicalize", msg)
   dup <- list(
     colptr = c(0, 2, 3), rowval = c(0, 0, 1), values = c(2, 2, 5),
     nrow = 2L, ncol = 2L
   )
-  ok && inherits(try(jabr_sparse_lu(dup), silent = TRUE), "try-error")
+  ok <- ok && inherits(try(jabr_sparse_lu(dup), silent = TRUE), "try-error")
+  canon <- jabr_sparse_canonicalize(raw)
+  ok <- ok && identical(as.numeric(canon$rowval), c(0, 1, 0, 1, 2, 1, 2)) &&
+    identical(raw$rowval, rv)
+  Fu <- jabr_sparse_cholesky(canon)
+  ok <- ok && max(abs(A_sp %*% solve(Fu, b_sp) - b_sp)) < 1e-9
+  Fu$free()
+  ok
 })
 
 check("sparse lower-only, upper-only and unchecked Cholesky info", {

@@ -26,5 +26,5 @@ export(
   jabr_gemm, jabr_gemmt, jabr_syrk, jabr_herk, jabr_syr2k, jabr_her2k,
   jabr_symm, jabr_hemm, jabr_trmm, jabr_trsm,
   jabr_sparse_cholesky, jabr_sparse_ldlt, jabr_sparse_lu, jabr_sparse_qr,
-  jabr_sparse_free, free
+  jabr_sparse_free, jabr_sparse_canonicalize, free
 )
