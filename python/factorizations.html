@@ -394,7 +394,7 @@ A = jabr.<span class="hl-type">SparseCSC</span>(
     (<span class="hl-number">3</span>, <span class="hl-number">3</span>),
 )
 <span class="hl-keyword">with</span> jabr.<span class="hl-type">SparseCholeskyFactor</span>(A) <span class="hl-keyword">as</span> F:
-    <span class="hl-builtin">print</span>(F.<span class="hl-fn">solve</span>(np.<span class="hl-fn">array</span>([<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>])))   <span class="hl-comment"># [0.1786 0.2857 0.6786]</span>
+    <span class="hl-builtin">print</span>(F.<span class="hl-fn">solve</span>(np.<span class="hl-fn">array</span>([<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>])))   <span class="hl-comment"># [0.17857143 0.28571429 0.67857143]</span>
 
 T = np.<span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">3.0</span>]])
 <span class="hl-keyword">with</span> jabr.<span class="hl-type">SparseQRFactor</span>(jabr.<span class="hl-fn">as_sparse_csc</span>(T)) <span class="hl-keyword">as</span> Q:
