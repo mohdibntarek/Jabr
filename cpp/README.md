@@ -26,7 +26,7 @@ the first use builds `libjabr` with the pinned Zig release, downloaded once
 into the user cache (`JABR_ZIG` uses your own Zig):
 
 ```sh
-g++ -std=c++17 -Icpp/include cpp/examples/usage.cpp -o usage -ldl
+g++ -std=c++17 -I"$PWD/cpp/include" cpp/examples/usage.cpp -o usage -ldl
 ./usage
 ```
 
@@ -46,7 +46,8 @@ C++17 requirement and `dl` linkage on Linux/BSD.
 
 The header loads `libjabr` dynamically (`dlopen`/`LoadLibraryW`), so no
 architecture-specific library name or link flag is needed. On first use it
-finds the repository's `native/` directory, reuses a fresh
+finds the repository's `native/` directory (next to `cpp/include`, from the
+header's absolute compile-time path, or `JABR_NATIVE_DIR`), reuses a fresh
 `native/zig-out/lib/libjabr.*`, or runs `zig build lib` automatically. The
 default build uses all scalar types (`-Dtypes=all`); set `JABR_TYPES` to
 restrict it. Environment controls:

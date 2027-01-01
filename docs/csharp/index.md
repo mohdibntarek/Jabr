@@ -27,12 +27,40 @@ dotnet pack csharp/Jabr.csproj        # produce a NuGet package
 `JABR_LIB=/path/to/libjabr.so` (or a directory containing it) selects a
 prebuilt library.
 
+### Packing for other machines
+
+The loader finds `native/` from `Loader.cs`'s compile-time path
+(`[CallerFilePath]`), which the compiler stores in `Jabr.dll`. A package packed
+in `C:\src\Jabr` would check `C:\src\Jabr\native` on every machine it runs on,
+where any signed-in user can create that folder. The loader refuses such a
+tree unless only you (or an administrator) own it, but a package meant for other
+machines should not carry the path at all. Map it away when packing:
+
+```sh
+dotnet pack csharp/Jabr.csproj -c Release -p:PathMap="$(pwd)=/_/"
+```
+
+(`-p:PathMap="$PWD=/_/"` in PowerShell.) The stored path becomes
+`/_/csharp/src/Loader.cs`, which finds no `native/` tree (on Windows it is not
+even an absolute path), so the package uses `JABR_LIB` or `JABR_NATIVE_DIR`.
+`-p:ContinuousIntegrationBuild=true` maps paths the same way when the build has
+source roots (for example from Source Link). This project turns source-control
+queries off, so pass `PathMap` explicitly.
+
 ## Automatic Zig build and environment controls
 
 `Loader.cs` resolves the native library on first use:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
+2. Otherwise the repository's `native/` next to `csharp/src` (from
+   `Loader.cs`'s compile-time path) or `JABR_NATIVE_DIR` is used; the working
+   directory and the application's parent directories, where anyone could
+   plant a `native/` tree, are never searched. That path is the build machine's, so a discovered tree, its parent and the
+   directories above them must be owned by you (or root) and not writable by
+   other users (on Windows: owned by you, Administrators, SYSTEM or
+   TrustedInstaller), or loading fails with an error naming `JABR_NATIVE_DIR` and
+   `JABR_LIB`. Its
+   `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
    is current relative to `native/build.zig`, `native/include/jabr.h` and
    `native/src/**/*.zig`; when `JABR_TYPES` is explicit, Zig's `libjabr.types`
    record must match.

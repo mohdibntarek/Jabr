@@ -264,6 +264,265 @@ fn absolute(p: PathBuf) -> PathBuf {
     p
 }
 
+/// Whether the library this crate recorded at build time (`JABR_DEFAULT_LIB`)
+/// may be loaded. That path is the build machine's: a program built in
+/// `C:\src\Jabr` or under `/tmp` checks the same path on every machine it
+/// runs on, where another user could plant a library. As in the other
+/// loaders and native/tools/fetch-zig.sh, the library, its directory and
+/// every directory above them must be owned by this user or root and not
+/// writable by other users or by a group other than this user's private one;
+/// above the library's directory, a sticky directory owned by root or this
+/// user (such as `/tmp`) is fine, and inside a user namespace so is the
+/// overflow user (nobody) that unmapped owners show as. On Windows each must
+/// be owned, by SID, by this user, Administrators, SYSTEM or TrustedInstaller.
+/// `None` when trusted, otherwise why not.
+mod trust {
+    use std::path::Path;
+
+    /// `check(path, ancestor)` on the path, its parent and each directory
+    /// above them (`ancestor` from the parent's parent on).
+    fn walk(real: &Path, mut check: impl FnMut(&Path, bool) -> Option<String>) -> Option<String> {
+        real.ancestors()
+            .enumerate()
+            .find_map(|(depth, p)| check(p, depth >= 2))
+    }
+
+    #[cfg(unix)]
+    pub fn untrusted(real: &Path) -> Option<String> {
+        use std::ffi::{c_char, c_int, CStr};
+        use std::os::unix::fs::MetadataExt;
+
+        extern "C" {
+            fn geteuid() -> u32;
+            fn getpwuid_r(
+                uid: u32,
+                pwd: *mut u8,
+                buf: *mut c_char,
+                len: usize,
+                result: *mut *mut u8,
+            ) -> c_int;
+            fn getgrgid_r(
+                gid: u32,
+                grp: *mut u8,
+                buf: *mut c_char,
+                len: usize,
+                result: *mut *mut u8,
+            ) -> c_int;
+        }
+
+        // The name (the first field of struct passwd and struct group on
+        // every POSIX libc) of a uid or gid, or None.
+        fn name(id: u32, group: bool) -> Option<String> {
+            let mut entry = [0u64; 16]; // room for either struct
+            let mut size = 16384;
+            while size <= 1 << 20 {
+                let mut buf = vec![0 as c_char; size];
+                let mut result: *mut u8 = std::ptr::null_mut();
+                let entry_ptr = entry.as_mut_ptr().cast::<u8>();
+                let rc = unsafe {
+                    if group {
+                        getgrgid_r(id, entry_ptr, buf.as_mut_ptr(), size, &mut result)
+                    } else {
+                        getpwuid_r(id, entry_ptr, buf.as_mut_ptr(), size, &mut result)
+                    }
+                };
+                if rc == 0 {
+                    if result.is_null() {
+                        return None;
+                    }
+                    let first = unsafe { *result.cast::<*const c_char>() };
+                    return Some(
+                        unsafe { CStr::from_ptr(first) }
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+                if rc != 34 {
+                    // not ERANGE (34 on Linux, macOS and the BSDs)
+                    return None;
+                }
+                size *= 2;
+            }
+            None
+        }
+
+        // The overflow uid inside a user namespace (anything but the
+        // identity map), or None outside one.
+        fn overflow_uid() -> Option<u32> {
+            let map = std::fs::read_to_string("/proc/self/uid_map").ok()?;
+            let lines: Vec<&str> = map.lines().collect();
+            if lines.len() == 1
+                && lines[0].split_whitespace().collect::<Vec<_>>() == ["0", "0", "4294967295"]
+            {
+                return None;
+            }
+            Some(
+                std::fs::read_to_string("/proc/sys/kernel/overflowuid")
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(65534),
+            )
+        }
+
+        let me = unsafe { geteuid() };
+        let overflow = overflow_uid();
+        walk(real, |p, ancestor| {
+            let m = match std::fs::metadata(p) {
+                Ok(m) => m,
+                Err(e) => return Some(format!("{} could not be checked ({e})", p.display())),
+            };
+            let owner_ok = m.uid() == me || m.uid() == 0 || (ancestor && overflow == Some(m.uid()));
+            if !owner_ok {
+                return Some(format!(
+                    "{} is owned by another user (uid {})",
+                    p.display(),
+                    m.uid()
+                ));
+            }
+            if ancestor && m.mode() & 0o1000 != 0 {
+                return None; // sticky
+            }
+            if m.mode() & 0o002 != 0 {
+                return Some(format!("other users can write to {}", p.display()));
+            }
+            // Group-writable is fine for this user's private group (named
+            // after it), which a umask of 002 (the default for such groups on
+            // Debian and Ubuntu) gives every checkout.
+            if m.mode() & 0o020 != 0 {
+                let private =
+                    matches!((name(m.gid(), true), name(me, false)), (Some(g), Some(u)) if g == u);
+                if !private {
+                    return Some(format!("its group can write to {}", p.display()));
+                }
+            }
+            None
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn untrusted(real: &Path) -> Option<String> {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn GetNamedSecurityInfoW(
+                name: *const u16,
+                object_type: i32,
+                info: u32,
+                owner: *mut *mut c_void,
+                group: *mut *mut c_void,
+                dacl: *mut *mut c_void,
+                sacl: *mut *mut c_void,
+                sd: *mut *mut c_void,
+            ) -> u32;
+            fn ConvertSidToStringSidW(sid: *mut c_void, text: *mut *mut u16) -> i32;
+            fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+            fn GetTokenInformation(
+                token: *mut c_void,
+                class: i32,
+                info: *mut c_void,
+                len: u32,
+                returned: *mut u32,
+            ) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+            fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        }
+        const SE_FILE_OBJECT: i32 = 1;
+        const OWNER_SECURITY_INFORMATION: u32 = 1;
+        const TOKEN_QUERY: u32 = 8;
+        const TOKEN_USER: i32 = 1;
+        // SYSTEM, Administrators and TrustedInstaller (their names are
+        // localized).
+        const TRUSTED: [&str; 3] = [
+            "S-1-5-18",
+            "S-1-5-32-544",
+            "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212",
+        ];
+
+        unsafe fn sid_string(sid: *mut c_void) -> Option<String> {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            if sid.is_null() || ConvertSidToStringSidW(sid, &mut text) == 0 {
+                return None;
+            }
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            Some(s)
+        }
+
+        let me = unsafe {
+            let mut token: *mut c_void = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Some("this process's user could not be read".to_string());
+            }
+            // TOKEN_USER (a SID pointer and attributes) and the SID it points into.
+            let mut info = [0u64; 32];
+            let mut returned = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TOKEN_USER,
+                info.as_mut_ptr().cast(),
+                std::mem::size_of_val(&info) as u32,
+                &mut returned,
+            );
+            CloseHandle(token);
+            let sid = if ok != 0 {
+                sid_string(info[0] as usize as *mut c_void)
+            } else {
+                None
+            };
+            match sid {
+                Some(s) => s,
+                None => return Some("this process's user could not be read".to_string()),
+            }
+        };
+        walk(real, |p, _| {
+            let wide: Vec<u16> = p
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut owner: *mut c_void = std::ptr::null_mut();
+            let mut sd: *mut c_void = std::ptr::null_mut();
+            let rc = unsafe {
+                GetNamedSecurityInfoW(
+                    wide.as_ptr(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    &mut owner,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut sd,
+                )
+            };
+            if rc != 0 {
+                return Some(format!(
+                    "the owner of {} could not be read (error {rc})",
+                    p.display()
+                ));
+            }
+            let sid = unsafe { sid_string(owner) };
+            unsafe { LocalFree(sd) };
+            match sid {
+                Some(s) if s == me || TRUSTED.contains(&s.as_str()) => None,
+                Some(s) => Some(format!("{} is owned by another account ({s})", p.display())),
+                None => Some(format!("the owner of {} could not be read", p.display())),
+            }
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn untrusted(_real: &Path) -> Option<String> {
+        None
+    }
+}
+
 fn find_lib_in(dir: &Path) -> Option<PathBuf> {
     for name in lib_names() {
         let p = dir.join(name);
@@ -314,6 +573,25 @@ fn resolve_path() -> Result<PathBuf, Error> {
     }
     let default = PathBuf::from(env!("JABR_DEFAULT_LIB"));
     if default.is_file() {
+        // The build machine's path: used only if no other user can have put
+        // a library there (see `trust`); an error otherwise, never a silent
+        // fallback to another library.
+        let why = match default.canonicalize() {
+            Ok(real) => trust::untrusted(&real),
+            Err(e) => Some(format!("it could not be resolved ({e})")),
+        };
+        if let Some(why) = why {
+            return Err(Error::new(
+                "load",
+                crate::error::Status::InvalidArgument,
+                format!(
+                    "not loading {} (the libjabr path recorded when this crate was built): {why}, \
+                     so someone else could have put a different library there; set JABR_LIB to \
+                     a libjabr only you can write to",
+                    default.display()
+                ),
+            ));
+        }
         return Ok(default);
     }
     // A deployed program may ship libjabr next to itself (or in lib/ there).

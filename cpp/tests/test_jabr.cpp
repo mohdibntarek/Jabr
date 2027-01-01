@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -36,6 +37,42 @@ static MatrixF64 tridiag(int n) {
         }
     }
     return m;
+}
+
+// A native/ tree found from the header's compile-time path that other users
+// could replace is refused (POSIX permissions; Windows checks owners only).
+static void testTrust() {
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path() / ("jabr-trust-" + std::to_string(::getpid()));
+    const fs::path native = root / "mid" / "native";
+    fs::create_directories(native);
+    fs::permissions(root, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
+                              fs::perms::others_read | fs::perms::others_exec);
+    fs::permissions(root / "mid", fs::perms::owner_all | fs::perms::group_read |
+                                      fs::perms::group_exec | fs::perms::others_read |
+                                      fs::perms::others_exec);
+    auto refused = [&](const char* what) {
+        try {
+            detail::require_trusted(native);
+            return std::string();
+        } catch (const Error& e) {
+            return std::string(e.what()) + " (" + what + ")";
+        }
+    };
+    check(refused("private tree").empty(), "a private native/ tree is trusted");
+    fs::permissions(root, fs::perms::others_write, fs::perm_options::add);
+    check(refused("world-writable ancestor").find("other users can write") != std::string::npos,
+          "a world-writable ancestor is refused");
+    fs::permissions(root, fs::perms::sticky_bit, fs::perm_options::add);
+    check(refused("sticky ancestor").empty(), "a sticky ancestor (like /tmp) is trusted");
+    fs::permissions(root / "mid", fs::perms::others_write | fs::perms::sticky_bit,
+                    fs::perm_options::add);
+    check(refused("sticky parent").find("other users can write") != std::string::npos,
+          "a world-writable parent is refused even when sticky");
+    fs::remove_all(root, ec);
+#endif
 }
 
 static void testInfo() {
@@ -786,6 +823,7 @@ int main() {
             check(threw, "gemm rejects an output aliasing an input");
         }
         testInfo();
+        testTrust();
         testMatrixAndBlas();
         testFactorizations();
         testSparse();

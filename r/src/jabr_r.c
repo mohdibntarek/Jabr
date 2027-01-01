@@ -1393,7 +1393,9 @@ static size_t *sparse_index_array(SEXP x, R_xlen_t n, const char *what) {
         const double *p = REAL(x);
         for (i = 0; i < n; i++) {
             double v = p[i];
-            if (!R_FINITE(v) || v < 0 || v != floor(v)) {
+            /* The upper bound keeps the cast defined; any valid index is
+             * far below it. */
+            if (!R_FINITE(v) || v < 0 || v != floor(v) || v > (double)R_XLEN_T_MAX) {
                 Rf_error("%s must contain non-negative integer indices", what);
             }
             out[i] = (size_t)v;

@@ -79,7 +79,12 @@ The crate loads the shared library dynamically at runtime (`dlopen` on Unix,
 `LoadLibrary` on Windows), so it does not bake in a platform library name or
 assume an architecture. At runtime it uses `JABR_LIB` if set, else the library
 `build.rs` found, else a `libjabr` next to the executable (or in `lib/` there);
-otherwise loading is an error. Only `dl`/`kernel32` are linked. Requesting an
+otherwise loading is an error. The library `build.rs` found is recorded as a
+build-machine path, which a program shipped elsewhere checks on every machine
+it runs on, so it is loaded only if it, its directory and the directories above
+them are owned by you (or root) and not writable by other users (on Windows:
+owned by you, Administrators, SYSTEM or TrustedInstaller); otherwise loading fails
+with an error (set `JABR_LIB`) rather than falling back to another library. Only `dl`/`kernel32` are linked. Requesting an
 uncompiled scalar type returns a clear error when constructing a workspace.
 
 ## Quick start

@@ -249,6 +249,7 @@ def test_sparse() raises:
     var ws = Workspace(1)
     var f_lu = ws.sparse_lu(csc)
     check(f_lu.success(), "sparse lu")
+    check(f_lu.rows() == 3 and f_lu.cols() == 3, "sparse lu shape")
     var lu_sol = f_lu.solve_vec(rhs)
     var lu_res = matmul(spd, Matrix(3, 1, lu_sol))
     for i in range(3):

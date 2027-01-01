@@ -130,7 +130,12 @@ Inf values give `JABR_INVALID_ARGUMENT`. The
 generic `f%solve(b)` (also `jabr_sparse_solve(f, b)`) takes a vector or a
 matrix (column by column) and stops the program on a failed or freed factor.
 `sparse_factor` has no finalizer: call `f%free()` (or `jabr_sparse_free(f)`)
-to release the handle. With `check=.false.`, Cholesky replaces non-positive
+to release the handle. Assignment (`g = f`) shares the factor: freeing it
+through any copy frees it for all of them, and later solves through any copy
+stop with an error instead of using freed memory. That check is not
+synchronized: solves through one factor (or its copies) may run concurrently,
+but `free` must not race with them or with another `free`.
+With `check=.false.`, Cholesky replaces non-positive
 pivots instead of failing: `f%status()` is `JABR_OK`, `f%info()` is the
 1-based column of the first such pivot and `f%success()` is `.false.`; such a
 factor does not represent `A` and its solves are meaningless.

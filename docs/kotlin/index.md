@@ -67,7 +67,10 @@ java --enable-native-access=ALL-UNNAMED \
 
 The Java `Loader` resolves `libjabr` on first use: `JABR_LIB` first; otherwise
 `native/zig-out/lib/libjabr.*` when current; otherwise `zig build lib
--Dtypes=<types>` with `JABR_ZIG`. `JABR_TYPES` defaults to `all`.
+-Dtypes=<types>` with `JABR_ZIG`. `JABR_TYPES` defaults to `all`. The
+`native/` directory is `JABR_NATIVE_DIR` or the repository's `native/` next
+to `java-build/` (or Maven's `java/target`), which must be owned by you (or
+root) and not writable by other users, nor may the directories above it.
 
 | Variable | Meaning |
 |---|---|

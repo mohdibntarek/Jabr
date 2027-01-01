@@ -163,7 +163,9 @@ the Julia package's automatic Zig build workflow:
   `all`), `JABR_ZIG` (Zig executable), `JABR_LIB` (explicit shared
   library), `JABR_AUTO_BUILD=0` (disable source-checkout auto-building),
   `JABR_REBUILD=1` (force rebuild on import), `JABR_NATIVE_DIR` (override the
-  `native/` directory).
+  `native/` directory). Without it, a source checkout uses exactly the
+  `native/` next to `python/jabr`; the working directory and other parent
+  directories, where anyone could plant a `native/` tree, are never searched.
 - Source checkouts with no library at all build automatically on first import
   with the pinned Zig (downloaded once; `zig` on `PATH` with
   `JABR_ZIG_DOWNLOAD=0`); installed wheels carry their platform's shared

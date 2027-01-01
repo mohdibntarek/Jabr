@@ -29,15 +29,20 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The report job instantiates and runs the PR's own code (its Manifest, src/
+# and test scripts), so it only reads the repository. The job that comments
+# gets write access but runs none of that code: it posts the report text the
+# first job uploaded.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   jet-report:
     name: "JET: Report"
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out each tree manually.
@@ -59,12 +64,12 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           git log -1 --format='%H %s'
 
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9 # v2
         with:
           version: '1.12.6'
           arch: x64
 
-      - uses: julia-actions/cache@v2
+      - uses: julia-actions/cache@d10a6fd8f31b12404a54613ebad242900567f2b9 # v2
         with:
           cache-name: jet-report
           cache-artifacts: true
@@ -115,13 +120,39 @@ jobs:
         run: julia --startup-file=no --project=test test/jet_compare.jl ../main_jet.json ../pr_jet.json --full
         working-directory: pr
 
+      - name: Upload JET report text
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jet-diff
+          path: pr/jet_diff.md
+          if-no-files-found: error
+          retention-days: 7
+
+  jet-comment:
+    name: "JET: Comment"
+    needs: jet-report
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # pull-requests: write for the PR comment; contents: write for the commit
+    # comment on main.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: jet-diff
+          path: jet
+
       - name: Post JET comparison comment (PR)
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v8
         with:
           script: |
             const fs = require('fs');
-            const body = fs.readFileSync('pr/jet_diff.md', 'utf8');
+            const body = fs.readFileSync('jet/jet_diff.md', 'utf8');
             const tagged = body + '\n\n<!-- auto-pr-comment: jet-report -->';
 
             const comments = await github.rest.issues.listComments({
@@ -163,7 +194,7 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const body = fs.readFileSync('pr/jet_diff.md', 'utf8');
+            const body = fs.readFileSync('jet/jet_diff.md', 'utf8');
             await github.rest.repos.createCommitComment({
               owner: context.repo.owner,
               repo: context.repo.repo,

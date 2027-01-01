@@ -5,7 +5,6 @@ import contextlib
 import errno
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -416,7 +415,9 @@ def main():
     if not script.is_file():
         raise SystemExit(f"Mojo file not found: {script}")
     lib = resolve_library()
-    mojo = os.environ.get("JABR_MOJO") or shutil.which("mojo")
+    # Absolute PATH entries only, as for zig: never a "." or empty entry
+    # (the current directory), where a planted mojo could hide.
+    mojo = os.environ.get("JABR_MOJO") or path_lookup("mojo")
     if not mojo:
         raise SystemExit(
             "Mojo compiler not found in PATH; set JABR_MOJO or install Mojo 1.3+"

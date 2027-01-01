@@ -1039,8 +1039,10 @@ struct SparseFactor:
     """Opaque handle to a native sparse direct factorization."""
 
     var handle: SparseFactorHandle
-    var rows: Int
-    var cols: Int
+    # Private: they size the buffers passed to the native solve, so changing
+    # them would let it read or write out of bounds. Use rows() and cols().
+    var _rows: Int
+    var _cols: Int
     var info_count: Int
 
     def __init__(
@@ -1051,8 +1053,8 @@ struct SparseFactor:
         info_count: Int,
     ):
         self.handle = handle^
-        self.rows = rows
-        self.cols = cols
+        self._rows = rows
+        self._cols = cols
         self.info_count = info_count
 
     def __deinit__(deinit self):
@@ -1069,6 +1071,12 @@ struct SparseFactor:
             )
             self.handle = None
 
+    def rows(self) -> Int:
+        return self._rows
+
+    def cols(self) -> Int:
+        return self._cols
+
     def success(self) -> Bool:
         if self.handle:
             return self.info_count == 0
@@ -1080,10 +1088,10 @@ struct SparseFactor:
     def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
         if not self.handle:
             raise Error("Sparse.solve: factor has been freed")
-        if len(b) != self.rows:
+        if len(b) != self._rows:
             raise Error("Sparse.solve: wrong RHS length")
-        var x = _zeros(self.cols)
-        if self.cols == 0:
+        var x = _zeros(self._cols)
+        if self._cols == 0:
             return x^
         var status = external_call["jabr_f64_sparse_factor_solve", c_int](
             self.handle.value(), b.unsafe_ptr(), x.unsafe_ptr()
@@ -1096,15 +1104,15 @@ struct SparseFactor:
     def solve_mat(self, b: Matrix) raises -> Matrix:
         if not self.handle:
             raise Error("Sparse.solve: factor has been freed")
-        if b.rows != self.rows:
+        if b.rows != self._rows:
             raise Error("Sparse.solve: wrong RHS rows")
-        var out = Matrix(self.cols, b.cols)
+        var out = Matrix(self._cols, b.cols)
         for j in range(b.cols):
-            var col = _zeros(self.rows)
-            for i in range(self.rows):
+            var col = _zeros(self._rows)
+            for i in range(self._rows):
                 col[i] = b[i, j]
             var x = self.solve_vec(col)
-            for i in range(self.cols):
+            for i in range(self._cols):
                 out[i, j] = x[i]
         return out^
 

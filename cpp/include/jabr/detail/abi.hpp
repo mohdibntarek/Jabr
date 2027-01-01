@@ -24,11 +24,20 @@
 
 #ifdef _WIN32
 #include <windows.h>
+// After windows.h: the owner check in require_trusted.
+#include <aclapi.h>
+#include <sddl.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "advapi32.lib")
+#endif
 #else
 #include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -306,6 +315,156 @@ inline bool is_native_dir(const std::filesystem::path& dir) {
     return true;
 }
 
+// Like Java's Loader.requireTrusted and native/tools/fetch-zig.sh: the
+// native/ tree found from this header's compile-time path (which a package
+// built elsewhere carries to every machine: a planted C:\src\Jabr\native or
+// /tmp/.../native there would be used), its parent and every directory above
+// them must be owned by this user or root and not writable by other users or
+// by a group other than this user's private one; above the parent, a sticky
+// directory owned by root or this user (such as /tmp) is fine, and in a user
+// namespace so is the overflow user (nobody) that unmapped owners show as.
+// On Windows each must be owned, by SID, by this user, Administrators,
+// SYSTEM or TrustedInstaller. "" when trusted, otherwise why not.
+#ifdef _WIN32
+inline std::string sid_string(PSID sid) {
+    LPWSTR s = nullptr;
+    if (sid == nullptr || !ConvertSidToStringSidW(sid, &s))
+        return "";
+    std::string out;
+    for (const wchar_t* c = s; *c; ++c)
+        out += static_cast<char>(*c); // S-1-... is ASCII
+    LocalFree(s);
+    return out;
+}
+
+inline std::string current_user_sid() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return "";
+    DWORD len = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+    std::string out;
+    if (len > 0) {
+        std::vector<std::uint64_t> buf((len + 7) / 8); // TOKEN_USER holds pointers
+        if (GetTokenInformation(token, TokenUser, buf.data(), len, &len))
+            out = sid_string(reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid);
+    }
+    CloseHandle(token);
+    return out;
+}
+
+inline std::string untrusted_path(const std::filesystem::path& p, bool, const std::string& me) {
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc =
+        GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT,
+                              OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd);
+    if (rc != ERROR_SUCCESS)
+        return "the owner of " + p.string() + " could not be read (error " + std::to_string(rc) +
+               ")";
+    const std::string sid = sid_string(owner);
+    LocalFree(sd);
+    // SYSTEM, Administrators, TrustedInstaller.
+    for (const char* ok : {"S-1-5-18", "S-1-5-32-544",
+                           "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212"})
+        if (sid == ok)
+            return "";
+    if (!sid.empty() && sid == me)
+        return "";
+    return p.string() + " is owned by another account (" + (sid.empty() ? "unknown" : sid) + ")";
+}
+#else
+// The overflow uid inside a user namespace (anything but the identity map),
+// or -1 outside one.
+inline long overflow_uid() {
+    std::ifstream map("/proc/self/uid_map");
+    if (!map)
+        return -1;
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(map, line);)
+        lines.push_back(line);
+    if (lines.size() == 1) {
+        std::istringstream ls(lines[0]);
+        unsigned long long inside = 1, outside = 1, count = 0;
+        if (ls >> inside >> outside >> count && inside == 0 && outside == 0 &&
+            count == 4294967295ULL)
+            return -1;
+    }
+    long uid = -1;
+    std::ifstream in("/proc/sys/kernel/overflowuid");
+    return (in >> uid) && uid >= 0 ? uid : 65534;
+}
+
+// Whether gid is this user's private group (named after the user), which a
+// umask of 002 (the default for such groups on Debian and Ubuntu) makes
+// group-writable.
+inline bool private_group(gid_t gid) {
+    std::vector<char> buf(16384);
+    for (;;) {
+        struct passwd pw;
+        struct passwd* pwp = nullptr;
+        struct group gr;
+        struct group* grp = nullptr;
+        int e = getpwuid_r(geteuid(), &pw, buf.data(), buf.size(), &pwp);
+        if (e == 0 && pwp != nullptr) {
+            const std::string user = pwp->pw_name;
+            e = getgrgid_r(gid, &gr, buf.data(), buf.size(), &grp);
+            if (e == 0)
+                return grp != nullptr && user == grp->gr_name;
+        }
+        if (e != ERANGE || buf.size() >= (1u << 20))
+            return false;
+        buf.resize(buf.size() * 2);
+    }
+}
+
+inline std::string untrusted_path(const std::filesystem::path& p, bool ancestor, long overflow) {
+    struct stat st;
+    if (::stat(p.c_str(), &st) != 0)
+        return p.string() + " could not be checked (" + std::strerror(errno) + ")";
+    const bool owner_ok = st.st_uid == geteuid() || st.st_uid == 0 ||
+                          (ancestor && overflow >= 0 && static_cast<long>(st.st_uid) == overflow);
+    if (!owner_ok)
+        return p.string() + " is owned by another user (uid " + std::to_string(st.st_uid) + ")";
+    if (ancestor && (st.st_mode & S_ISVTX))
+        return "";
+    if (st.st_mode & S_IWOTH)
+        return "other users can write to " + p.string();
+    if ((st.st_mode & S_IWGRP) && !private_group(st.st_gid))
+        return "its group can write to " + p.string();
+    return "";
+}
+#endif
+
+inline void require_trusted(const std::filesystem::path& dir) {
+    std::error_code ec;
+    const auto real = std::filesystem::canonical(dir, ec);
+    std::string why;
+    if (ec) {
+        why = "it could not be resolved (" + ec.message() + ")";
+    } else {
+#ifdef _WIN32
+        const std::string me = current_user_sid();
+#else
+        const long me = overflow_uid();
+#endif
+        why = untrusted_path(real, false, me);
+        auto a = real.parent_path();
+        if (why.empty())
+            why = untrusted_path(a, false, me);
+        while (why.empty() && a.parent_path() != a) {
+            a = a.parent_path();
+            why = untrusted_path(a, true, me);
+        }
+    }
+    if (!why.empty())
+        throw Error("load", Status::InvalidArgument, 0,
+                    "not using the native/ directory " + (ec ? dir : real).string() + ": " + why +
+                        ", so someone else could replace libjabr or build.zig there; set "
+                        "JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or "
+                        "JABR_LIB");
+}
+
 inline std::filesystem::path find_native_dir() {
     if (const char* env = std::getenv("JABR_NATIVE_DIR")) {
         // A blank value counts as unset, as in the other loaders.
@@ -329,32 +488,27 @@ inline std::filesystem::path find_native_dir() {
                             "src/capi.zig and src/jabr.zig)");
         }
     }
-    std::error_code ec;
-    std::filesystem::path here = std::filesystem::absolute(__FILE__, ec);
-    if (!ec) {
-        std::filesystem::path p = here.parent_path();
-        for (int i = 0; i < 8 && !p.empty(); ++i) {
-            if (is_native_dir(p / "native"))
-                return p / "native";
-            if (p.filename() == "native" && is_native_dir(p))
-                return p;
-            auto parent = p.parent_path();
-            if (parent == p)
-                break;
-            p = parent;
+    // Exactly the repository layout: cpp/include/jabr/detail/abi.hpp ->
+    // native/. Never an arbitrary ancestor (a header under /tmp would find a
+    // planted /tmp/native) and never a relative __FILE__ (from a relative -I
+    // path), which would be resolved against the working directory.
+    const auto here = std::filesystem::path(__FILE__).lexically_normal();
+    // An installed copy (<prefix>/include/jabr/detail) does not qualify.
+    if (here.is_absolute()) {
+        auto dir = here.parent_path();
+        bool layout = true;
+        for (const char* name : {"detail", "jabr", "include", "cpp"}) {
+            layout = layout && dir.filename() == name;
+            dir = dir.parent_path();
+        }
+        if (layout && is_native_dir(dir / "native")) {
+            require_trusted(dir / "native");
+            return dir / "native";
         }
     }
-    std::filesystem::path cwd = std::filesystem::current_path(ec);
-    if (!ec) {
-        if (is_native_dir(cwd / "native"))
-            return cwd / "native";
-        if (is_native_dir(cwd.parent_path() / "native"))
-            return cwd.parent_path() / "native";
-        // Running from inside native/ itself (is_native_dir checks every
-        // Jabr file, so an unrelated Zig project never qualifies).
-        if (is_native_dir(cwd))
-            return cwd;
-    }
+    // Never the working directory: whoever controls it could plant a native/
+    // tree whose library would be loaded, or whose build.zig `zig build`
+    // would run. Set JABR_NATIVE_DIR or JABR_LIB instead.
     return {};
 }
 

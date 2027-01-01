@@ -10,6 +10,7 @@ import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
+import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
 import java.net.URISyntaxException;
@@ -21,6 +22,9 @@ import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
@@ -134,34 +138,212 @@ final class Loader {
             throw new JabrException("JABR_NATIVE_DIR=" + p.toAbsolutePath().normalize()
                     + " is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
         }
+        // The known layouts only, relative to these classes: javac -d
+        // <repo>/java-build (as documented), or Maven's <repo>/java/target
+        // (classes/ or a jar). Never the working directory or an open-ended
+        // climb. The code location is arbitrary, though (java-build under
+        // /tmp would find a planted /tmp/native), so the tree must also be
+        // one only this user (or root) can change.
         List<Path> candidates = new ArrayList<>();
         try {
-            Path loc = Paths.get(Loader.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            Path p = Files.isDirectory(loc) ? loc : loc.getParent();
-            for (int i = 0; i < 10 && p != null; ++i) {
-                if (isNativeDir(p.resolve("native"))) {
-                    candidates.add(p.resolve("native"));
-                    break;
-                }
-                if (p.getFileName() != null && p.getFileName().toString().equals("native") && isNativeDir(p)) {
-                    candidates.add(p);
-                    break;
-                }
-                p = p.getParent();
+            Path loc = Paths.get(Loader.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                    .toAbsolutePath().normalize();
+            Path base = Files.isDirectory(loc) ? loc : loc.getParent();
+            if (base != null) {
+                candidates.add(base.resolveSibling("native"));
+                Path target = hasName(base, "classes") ? base.getParent() : base;
+                if (hasName(target, "target") && hasName(target.getParent(), "java"))
+                    candidates.add(target.getParent().resolveSibling("native"));
             }
         } catch (URISyntaxException | RuntimeException ignored) {
         }
-        Path cwd = Paths.get("").toAbsolutePath();
-        candidates.add(cwd.resolve("native"));
-        candidates.add(cwd.resolve("..").resolve("native"));
-        // Running from inside native/ itself (isNativeDir checks every Jabr
-        // file, so an unrelated Zig project never qualifies).
-        candidates.add(cwd);
         for (Path c : candidates) {
-            Path n = c.toAbsolutePath().normalize();
-            if (isNativeDir(n)) return n;
+            if (isNativeDir(c)) {
+                requireTrusted(c);
+                return c;
+            }
         }
         return null;
+    }
+
+    private static boolean hasName(Path p, String name) {
+        return p != null && p.getFileName() != null && p.getFileName().toString().equals(name);
+    }
+
+    // Like native/tools/fetch-zig.sh: a discovered native/ tree, its parent
+    // and every directory above them must be owned by this user or root and
+    // not writable by others or by a group other than this user's private
+    // one (above the parent, a sticky directory owned by root or this user,
+    // such as /tmp, is fine). Whoever could write to any of them could put
+    // another libjabr or build.zig in its place. On Windows each must be
+    // owned (by SID) by this user, Administrators, SYSTEM or TrustedInstaller.
+    static void requireTrusted(Path dir) {
+        String why;
+        Path real = dir;
+        try {
+            real = dir.toRealPath();
+            boolean posix = Files.getFileAttributeView(real, PosixFileAttributeView.class) != null;
+            int overflow = posix ? overflowUid() : -1;
+            why = untrusted(real, false, -1);
+            if (why == null) why = untrusted(real.getParent(), false, -1);
+            for (Path a = real.getParent().getParent(); why == null && a != null; a = a.getParent())
+                why = untrusted(a, true, overflow);
+        } catch (IOException | RuntimeException | LinkageError e) {
+            why = real + "'s owner and permissions could not be checked (" + e + ")";
+        }
+        if (why != null)
+            throw new JabrException("not using the native/ directory " + real + ": " + why
+                    + ", so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR"
+                    + " to a Jabr native/ directory only you can write to, or JABR_LIB");
+    }
+
+    // Inside a user namespace (a Flatpak sandbox, a rootless container,
+    // unprivileged Apptainer), a directory whose owner is not mapped into it,
+    // such as the host's root-owned /home, shows as the kernel's overflow
+    // user (nobody), which is then also trusted as the owner of a directory
+    // above the parent, as in fetch-zig.sh. -1 outside one (the identity map)
+    // or off Linux.
+    static int overflowUid() {
+        Path map = Path.of("/proc/self/uid_map");
+        if (!Files.isReadable(map)) return -1;
+        try {
+            List<String> lines = Files.readAllLines(map);
+            if (lines.size() == 1 && lines.get(0).trim().matches("0\\s+0\\s+4294967295")) return -1;
+            try {
+                // readAllLines: readString trusts the size /proc reports and truncates.
+                return Integer.parseInt(Files.readAllLines(Path.of("/proc/sys/kernel/overflowuid")).get(0).trim());
+            } catch (IOException | RuntimeException e) {
+                return 65534;
+            }
+        } catch (IOException e) {
+            return -1;
+        }
+    }
+
+    private static String untrusted(Path p, boolean ancestor, int overflow) throws IOException {
+        PosixFileAttributeView view = Files.getFileAttributeView(p, PosixFileAttributeView.class);
+        if (view == null) {
+            String sid = WinSid.owner(p);
+            return sid.equals(WinSid.CURRENT_USER) || WinSid.TRUSTED.contains(sid) ? null
+                    : p + " is owned by another account (" + Files.getOwner(p).getName() + ", " + sid + ")";
+        }
+        String owner = Files.getOwner(p).getName();
+        String me = System.getProperty("user.name", "");
+        boolean ownerOk = owner.equals(me) || owner.equals("root")
+                || (ancestor && overflow >= 0 && (Integer) Files.getAttribute(p, "unix:uid") == overflow);
+        if (!ownerOk) return p + " is owned by another user (" + owner + ")";
+        if (ancestor && (((Integer) Files.getAttribute(p, "unix:mode")) & 01000) != 0) return null;
+        PosixFileAttributes attrs = view.readAttributes();
+        Set<PosixFilePermission> perms = attrs.permissions();
+        if (perms.contains(PosixFilePermission.OTHERS_WRITE)) return "other users can write to " + p;
+        // Group-writable is fine for this user's private group (named after
+        // it), which a umask of 002 (the default for such groups on Debian
+        // and Ubuntu) gives every checkout.
+        if (perms.contains(PosixFilePermission.GROUP_WRITE) && !attrs.group().getName().equals(me))
+            return "its group can write to " + p;
+        return null;
+    }
+
+    /**
+     * Owner SIDs on Windows, read through advapi32: Java only exposes an
+     * owner's localized account name ("VORDEFINIERT\Administratoren"), so
+     * names cannot identify the well-known accounts.
+     */
+    static final class WinSid {
+        /** SYSTEM, Administrators and TrustedInstaller. */
+        static final Set<String> TRUSTED = Set.of("S-1-5-18", "S-1-5-32-544",
+                "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212");
+        private static final int SE_FILE_OBJECT = 1, OWNER_SECURITY_INFORMATION = 1;
+        private static final int TOKEN_QUERY = 8, TOKEN_USER = 1;
+        private static final Linker LINKER = Linker.nativeLinker();
+        // Both are KnownDLLs, always loaded from System32.
+        private static final SymbolLookup ADVAPI32 = SymbolLookup.libraryLookup("advapi32", Arena.global());
+        private static final SymbolLookup KERNEL32 = SymbolLookup.libraryLookup("kernel32", Arena.global());
+        private static final MethodHandle GET_NAMED_SECURITY_INFO = handle(ADVAPI32, "GetNamedSecurityInfoW",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        private static final MethodHandle CONVERT_SID_TO_STRING = handle(ADVAPI32, "ConvertSidToStringSidW",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        private static final MethodHandle OPEN_PROCESS_TOKEN = handle(ADVAPI32, "OpenProcessToken",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
+        private static final MethodHandle GET_TOKEN_INFORMATION = handle(ADVAPI32, "GetTokenInformation",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
+        private static final MethodHandle GET_CURRENT_PROCESS = handle(KERNEL32, "GetCurrentProcess",
+                FunctionDescriptor.of(ADDRESS));
+        private static final MethodHandle CLOSE_HANDLE = handle(KERNEL32, "CloseHandle",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        private static final MethodHandle LOCAL_FREE = handle(KERNEL32, "LocalFree",
+                FunctionDescriptor.of(ADDRESS, ADDRESS));
+        /** This process's user. */
+        static final String CURRENT_USER = currentUser();
+
+        private WinSid() {}
+
+        private static MethodHandle handle(SymbolLookup lib, String name, FunctionDescriptor desc) {
+            return LINKER.downcallHandle(lib.find(name).orElseThrow(
+                    () -> new UnsatisfiedLinkError("no " + name + " in the Windows system libraries")), desc);
+        }
+
+        /** The string form (S-1-...) of the SID at sid. */
+        private static String sidString(MemorySegment sid) throws Throwable {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(ADDRESS);
+                if ((int) CONVERT_SID_TO_STRING.invokeExact(sid, out) == 0)
+                    throw new IOException("ConvertSidToStringSidW failed");
+                MemorySegment str = out.get(ADDRESS, 0);
+                try {
+                    return str.reinterpret(Integer.MAX_VALUE).getString(0, StandardCharsets.UTF_16LE);
+                } finally {
+                    MemorySegment ignored = (MemorySegment) LOCAL_FREE.invokeExact(str);
+                }
+            }
+        }
+
+        static String owner(Path p) throws IOException {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment owner = arena.allocate(ADDRESS);
+                MemorySegment sd = arena.allocate(ADDRESS);
+                int rc = (int) GET_NAMED_SECURITY_INFO.invokeExact(
+                        arena.allocateFrom(p.toString(), StandardCharsets.UTF_16LE), SE_FILE_OBJECT,
+                        OWNER_SECURITY_INFORMATION, owner, MemorySegment.NULL, MemorySegment.NULL,
+                        MemorySegment.NULL, sd);
+                if (rc != 0) throw new IOException("GetNamedSecurityInfoW failed (error " + rc + ")");
+                try {
+                    MemorySegment sid = owner.get(ADDRESS, 0);
+                    if (sid.equals(MemorySegment.NULL)) throw new IOException("it has no owner");
+                    return sidString(sid);
+                } finally {
+                    MemorySegment ignored = (MemorySegment) LOCAL_FREE.invokeExact(sd.get(ADDRESS, 0));
+                }
+            } catch (IOException e) {
+                throw e;
+            } catch (Throwable e) {
+                if (e instanceof Error err) throw err;
+                throw new IOException(e);
+            }
+        }
+
+        private static String currentUser() {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment token = arena.allocate(ADDRESS);
+                MemorySegment process = (MemorySegment) GET_CURRENT_PROCESS.invokeExact();
+                if ((int) OPEN_PROCESS_TOKEN.invokeExact(process, TOKEN_QUERY, token) == 0)
+                    throw new IllegalStateException("OpenProcessToken failed");
+                MemorySegment handle = token.get(ADDRESS, 0);
+                try {
+                    // TOKEN_USER (a SID pointer and attributes) and the SID it points into.
+                    MemorySegment info = arena.allocate(256, 8);
+                    MemorySegment len = arena.allocate(JAVA_INT);
+                    if ((int) GET_TOKEN_INFORMATION.invokeExact(handle, TOKEN_USER, info, (int) info.byteSize(), len) == 0)
+                        throw new IllegalStateException("GetTokenInformation failed");
+                    return sidString(info.get(ADDRESS, 0));
+                } finally {
+                    int ignored = (int) CLOSE_HANDLE.invokeExact(handle);
+                }
+            } catch (Throwable e) {
+                if (e instanceof Error err) throw err;
+                throw new IllegalStateException("could not read this process's user SID (" + e + ")", e);
+            }
+        }
     }
 
     private static String findLib(Path dir) {

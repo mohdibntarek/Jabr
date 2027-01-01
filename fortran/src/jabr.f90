@@ -305,10 +305,18 @@ module jabr
     real(c_double), allocatable :: data(:)
   end type sparse_csc
 
+  ! The native handle, shared by every copy of a sparse_factor: assignment
+  ! (g = f) copies only the pointer, so freeing through any copy clears it for
+  ! all of them, and no copy can solve with or free the handle again. The
+  ! small box itself is never deallocated (another copy may still point to it).
+  type :: sparse_handle
+    type(c_ptr) :: p = c_null_ptr
+  end type sparse_handle
+
   ! Opaque handle to a native sparse direct factorization.
   type :: sparse_factor
     private
-    type(c_ptr) :: handle = c_null_ptr
+    type(sparse_handle), pointer :: handle => null()
     integer :: rows = 0
     integer :: cols = 0
     integer(c_int) :: raw_status = JABR_OK
@@ -2583,6 +2591,7 @@ contains
     type(sparse_csc), intent(in) :: a
     type(sparse_csc) :: s
     integer :: j, p, q, cs, ce, nz
+    integer(c_size_t) :: cs8, ce8
     integer(c_size_t), allocatable :: r(:)
     real(c_double), allocatable :: v(:)
 
@@ -2595,9 +2604,13 @@ contains
     s%colptr(1) = 0
     nz = 0
     do j = 1, a%cols
-      cs = int(a%colptr(j))
-      ce = int(a%colptr(j + 1))
-      if (ce < cs .or. ce > a%nnz) call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+      ! Compare at full width before narrowing: int() would wrap a huge
+      ! column pointer into range.
+      cs8 = a%colptr(j)
+      ce8 = a%colptr(j + 1)
+      if (ce8 < cs8 .or. ce8 > a%nnz) call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+      cs = int(cs8)
+      ce = int(ce8)
       if (ce > cs) then
         if (any(a%rowval(cs + 1:ce) < 0) .or. any(a%rowval(cs + 1:ce) >= a%rows)) &
           call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
@@ -2628,13 +2641,14 @@ contains
   ! row indices.
   logical function sparse_is_canonical(a) result(ok)
     type(sparse_csc), intent(in) :: a
-    integer :: j, p, cs, ce
+    integer :: j, p
+    integer(c_size_t) :: cs, ce
     ok = .true.
     do j = 1, a%cols
-      cs = int(a%colptr(j))
-      ce = int(a%colptr(j + 1))
+      cs = a%colptr(j)
+      ce = a%colptr(j + 1)
       if (cs < 0 .or. ce < cs .or. ce > a%nnz) return
-      do p = cs + 2, ce
+      do p = int(cs) + 2, int(ce)
         if (a%rowval(p) <= a%rowval(p - 1)) then
           ok = .false.
           return
@@ -2697,7 +2711,7 @@ contains
 
     f%rows = a%rows
     f%cols = a%cols
-    f%handle = c_null_ptr
+    nullify(f%handle)
     f%raw_status = JABR_INVALID_ARGUMENT
     f%info_count = 0
     if (.not. valid_sparse_csc(a)) return
@@ -2727,7 +2741,10 @@ contains
       handle = c_null_ptr
     end if
     f%rejected = st == JABR_INVALID_ARGUMENT
-    f%handle = handle
+    if (c_associated(handle)) then
+      allocate(f%handle)
+      f%handle%p = handle
+    end if
     f%raw_status = st
     f%info_count = info
   end subroutine sparse_factor_construct
@@ -2741,8 +2758,15 @@ contains
       "range, NaN or Inf values, or a Cholesky/LDLT input storing only its strict upper triangle", &
       JABR_INVALID_ARGUMENT)
     if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
-    if (.not. c_associated(self%handle)) call fail(op, JABR_INVALID_ARGUMENT)
+    if (.not. sparse_live(self)) call fail(op // ": the factor has been freed", JABR_INVALID_ARGUMENT)
   end subroutine require_sparse_success
+
+  ! Whether the factor (or any copy of it) still holds its native handle.
+  logical function sparse_live(self) result(live)
+    class(sparse_factor), intent(in) :: self
+    live = .false.
+    if (associated(self%handle)) live = c_associated(self%handle%p)
+  end function sparse_live
 
   function sparse_solve_vec(self, b) result(x)
     class(sparse_factor), intent(in) :: self
@@ -2759,7 +2783,7 @@ contains
     bt = 0.0_c_double
     xt = 0.0_c_double
     if (self%rows > 0) bt(1:self%rows) = b
-    st = c_sparse_solve(self%handle, bt, xt)
+    st = c_sparse_solve(self%handle%p, bt, xt)
     call check_status("sparse.solve", st)
     x = xt(1:self%cols)
   end function sparse_solve_vec
@@ -2783,10 +2807,9 @@ contains
 
   subroutine sparse_factor_free_method(self)
     class(sparse_factor), intent(inout) :: self
-    if (c_associated(self%handle)) then
-      call c_sparse_free(self%handle)
-      self%handle = c_null_ptr
-    end if
+    if (.not. associated(self%handle)) return
+    if (c_associated(self%handle%p)) call c_sparse_free(self%handle%p)
+    self%handle%p = c_null_ptr
   end subroutine sparse_factor_free_method
 
   subroutine jabr_sparse_free(f)
@@ -2810,7 +2833,7 @@ contains
 
   logical function sparse_success(self) result(ok)
     class(sparse_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK .and. c_associated(self%handle) .and. &
+    ok = self%raw_status == JABR_OK .and. sparse_live(self) .and. &
          self%info_count == 0
   end function sparse_success
 

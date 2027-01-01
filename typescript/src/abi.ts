@@ -103,6 +103,27 @@ function joinsIn(dir: Dir): boolean {
   return dir === "in" || dir === "inout";
 }
 
+/**
+ * Koffi hands a typed array's memory straight to libjabr, so the array must
+ * cover every component the C side will touch.  Checked at call time: a typed
+ * array over a resizable or transferred ArrayBuffer can shrink after the
+ * Jabr object wrapping it was validated.
+ */
+function checkSpan(data: ArrayLike<unknown>, needed: number, what: string): void {
+  if (!Number.isSafeInteger(needed) || needed < 0 || data.length < needed) {
+    throw new JabrError(
+      `${what} buffer has ${data.length} components, need ${needed} (was it resized or transferred?)`,
+    );
+  }
+}
+
+function nonNegInt(v: number, what: string): number {
+  if (!Number.isSafeInteger(v) || v < 0) {
+    throw new JabrError(`internal: ${what} must be a non-negative integer, got ${v}`);
+  }
+  return v;
+}
+
 // ---------------------------------------------------------------------------
 // WebAssembly / WASI runtime
 // ---------------------------------------------------------------------------
@@ -873,6 +894,13 @@ export class NativeRuntime implements Runtime {
           const ref = arg.value;
           const tag = arg._tag;
           if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+          const comps = components(tag);
+          nonNegInt(ref.rows, "sparse rows");
+          nonNegInt(ref.cols, "sparse cols");
+          nonNegInt(ref.nnz, "sparse nnz");
+          checkSpan(ref.data, ref.nnz * comps, "sparse values");
+          checkSpan(ref.colptr, ref.cols + 1, "sparse colptr");
+          checkSpan(ref.rowval, ref.nnz, "sparse rowval");
           const Ctor = pointerSizeClass(this.state.koffi);
           const wide = Ctor === BigUint64Array;
           const cp = wide ? new BigUint64Array(ref.cols + 1) : new Uint32Array(ref.cols + 1);
@@ -887,7 +915,6 @@ export class NativeRuntime implements Runtime {
             if (wide) rv[i] = BigInt(v) as any;
             else rv[i] = v >>> 0;
           }
-          const comps = components(tag);
           const data =
             ref.data.length === ref.nnz * comps ? ref.data : ref.data.subarray(0, ref.nnz * comps);
           callArgs.push({
@@ -911,7 +938,18 @@ export class NativeRuntime implements Runtime {
           const ref = arg.value;
           const tag = arg._tag;
           if (!tag) throw new JabrError("internal: matrix argument missing dtype");
-          const view = ref.data.subarray(ref.offset * compsOf(tag));
+          const rows = nonNegInt(ref.rows, "matrix rows");
+          const cols = nonNegInt(ref.cols, "matrix cols");
+          const offset = nonNegInt(ref.offset, "matrix offset");
+          const ld = nonNegInt(ref.ld, "matrix ld");
+          const span =
+            rows === 0 || cols === 0
+              ? 0
+              : ref.layout === 0
+                ? (rows - 1) * ld + cols
+                : (cols - 1) * ld + rows;
+          checkSpan(ref.data, (offset + span) * compsOf(tag), "matrix");
+          const view = ref.data.subarray(offset * compsOf(tag));
           callArgs.push({
             data: view,
             rows: ref.rows,
@@ -929,7 +967,14 @@ export class NativeRuntime implements Runtime {
           const ref = arg.value;
           const tag = arg._tag;
           if (!tag) throw new JabrError("internal: vector argument missing dtype");
-          const view = ref.data.subarray(ref.offset * compsOf(tag));
+          const len = nonNegInt(ref.len, "vector length");
+          const offset = nonNegInt(ref.offset, "vector offset");
+          if (!Number.isSafeInteger(ref.inc)) {
+            throw new JabrError(`internal: vector increment must be an integer, got ${ref.inc}`);
+          }
+          const span = len === 0 ? 0 : (len - 1) * Math.abs(ref.inc) + 1;
+          checkSpan(ref.data, (offset + span) * compsOf(tag), "vector");
+          const view = ref.data.subarray(offset * compsOf(tag));
           callArgs.push({ data: view, len: ref.len, inc: ref.inc });
           break;
         }
@@ -1024,10 +1069,11 @@ export class NativeRuntime implements Runtime {
         }
         case "typedArray": {
           const dir = dirOf(arg.dir);
-          const countComps = arg.count * components(arg.tag);
+          const countComps = nonNegInt(arg.count, "array count") * components(arg.tag);
           let buf: RealTypedArray;
-          if (arg.value instanceof Float32Array || arg.value instanceof Float64Array) {
-            buf = arg.value;
+          if (arg.value instanceof typedArrayFor(arg.tag)) {
+            buf = arg.value as RealTypedArray;
+            checkSpan(buf, countComps, "array");
           } else {
             const Ctor = typedArrayFor(arg.tag);
             buf = new Ctor(countComps);
@@ -1052,6 +1098,7 @@ export class NativeRuntime implements Runtime {
           const Ctor = realTypedArrayFor(arg.tag);
           if (arg.value instanceof Ctor) {
             buf = arg.value as RealTypedArray;
+            checkSpan(buf, nonNegInt(arg.count, "array count"), "array");
           } else {
             buf = new Ctor(arg.count) as RealTypedArray;
             if (arg.value) {
@@ -1072,8 +1119,10 @@ export class NativeRuntime implements Runtime {
         case "u8Array": {
           const dir = dirOf(arg.dir);
           let buf: Uint8Array;
-          if (arg.value instanceof Uint8Array) buf = arg.value;
-          else {
+          if (arg.value instanceof Uint8Array) {
+            buf = arg.value;
+            checkSpan(buf, nonNegInt(arg.count, "array count"), "array");
+          } else {
             buf = new Uint8Array(arg.count);
             if (arg.value) {
               for (let i = 0; i < buf.length && i < arg.value.length; i++)

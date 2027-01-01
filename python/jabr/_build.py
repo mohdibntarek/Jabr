@@ -118,16 +118,16 @@ def find_native_dir():
             f"JABR_NATIVE_DIR={env!r} is not Jabr's native/ directory "
             "(it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)"
         )
+    # Source checkout: exactly python/jabr/_build.py -> repo/native. Neither
+    # the working directory nor an arbitrary ancestor (an install under /tmp
+    # would find /tmp/native): whoever controls them could plant a native/
+    # tree whose library would be loaded, or whose build.zig `zig build` runs.
+    # An installed copy (site-packages/jabr) does not qualify.
     here = Path(__file__).resolve()
-    candidates = []
-    # Source checkout: python/jabr/_build.py -> repo/native
-    for parent in here.parents:
-        candidates.append(parent / "native")
-    candidates.append(Path.cwd() / "native")
-    for p in candidates:
-        if is_native_dir(p):
-            return p
-    return None
+    if here.parents[0].name != "jabr" or here.parents[1].name != "python":
+        return None
+    p = here.parents[2] / "native"
+    return p if is_native_dir(p) else None
 
 
 def native_lib_path(native_dir=None):

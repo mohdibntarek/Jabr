@@ -36,7 +36,15 @@ prebuilt library.
 `Loader.java` resolves the native library on first use:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
+2. Otherwise the repository's `native/` next to the compiled classes
+   (`java-build/` at the repository root, or Maven's `java/target`) or
+   `JABR_NATIVE_DIR` is used. Because the classes can be anywhere, a
+   discovered tree, its parent and the directories above them must be owned
+   by you (or root) and not writable by other users (on Windows: owned by
+   you, Administrators, SYSTEM or TrustedInstaller, compared by SID), or
+   loading fails; the
+   working directory is never searched. Its
+   `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
    is current relative to `native/build.zig`, `native/include/jabr.h` and
    `native/src/**/*.zig`; when `JABR_TYPES` is explicit, Zig's `libjabr.types`
    record must match.

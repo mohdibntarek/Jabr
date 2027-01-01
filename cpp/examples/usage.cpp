@@ -1,6 +1,6 @@
 // Jabr C++ usage example. From the repository root:
 //
-//   g++ -std=c++17 -Icpp/include cpp/examples/usage.cpp -o usage -ldl
+//   g++ -std=c++17 -I"$PWD/cpp/include" cpp/examples/usage.cpp -o usage -ldl
 //   ./usage
 //
 // The header builds and loads libjabr automatically when it is missing or

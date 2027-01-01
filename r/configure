@@ -106,7 +106,10 @@ src=""
 native_env="$JABR_NATIVE_DIR"
 if [ -n "$native_env" ]; then
   src="$native_env"
-elif [ -f "../native/build.zig" ]; then
+# The repository's native/ only for the checkout's own r/ directory: a
+# package unpacked elsewhere (e.g. /tmp/jabr) must not pick up a native/ tree
+# someone planted next to it (/tmp/native), whose build.zig would run.
+elif [ "$(basename "$pkgdir")" = r ] && [ -f "../native/build.zig" ]; then
   src="../native"
 elif [ -f "tools/native/build.zig" ]; then
   src="tools/native"
