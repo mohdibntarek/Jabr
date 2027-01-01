@@ -12,7 +12,7 @@
 #     julia +1.12.6 --startup-file=no --project=. \
 #     benchmark/sparse_factorizations/bench.jl \
 #     --engine=jabr --cases=benchmark/sparse_factorizations/cases.tsv \
-#     --out=benchmark/sparse_factorizations/results/julia_auto.tsv
+#     --out=benchmark/sparse_factorizations/results/<machine>/julia_auto.tsv
 #
 # Engines:
 #   jabr         Jabr's pure-Julia sparse factorizations (`Jabr.cholesky`, ...)

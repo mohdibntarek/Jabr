@@ -34,7 +34,7 @@ taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   julia +1.12.6 --startup-file=no --project=. \
   benchmark/sparse_factorizations/bench.jl --engine=jabr \
   --cases=benchmark/sparse_factorizations/cases.tsv \
-  --out=benchmark/sparse_factorizations/results/julia_auto.tsv
+  --out=benchmark/sparse_factorizations/results/<machine>/julia_auto.tsv
 
 # Native libjabr C ABI sparse factorizations
 taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
@@ -42,14 +42,14 @@ taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   julia +1.12.6 --startup-file=no --project=. \
   benchmark/sparse_factorizations/bench.jl --engine=zig \
   --cases=benchmark/sparse_factorizations/cases.tsv \
-  --out=benchmark/sparse_factorizations/results/zig_auto.tsv
+  --out=benchmark/sparse_factorizations/results/<machine>/zig_auto.tsv
 
 # SuiteSparse via Julia SparseArrays (CHOLMOD/UMFPACK/SPQR)
 taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   julia +1.12.6 --startup-file=no --project=. \
   benchmark/sparse_factorizations/bench.jl --engine=suitesparse \
   --cases=benchmark/sparse_factorizations/cases.tsv \
-  --out=benchmark/sparse_factorizations/results/suitesparse.tsv
+  --out=benchmark/sparse_factorizations/results/<machine>/suitesparse.tsv
 ```
 
 On Windows use `native/zig-out/bin/jabr.dll` for `JABR_LIB` (the Julia loader
@@ -66,7 +66,7 @@ SMF_WRAP=/path/to/libsmf_wrap.so taskset -c 0 \
   julia +1.12.6 --startup-file=no --project=. \
   benchmark/sparse_factorizations/bench_smf.jl \
   --cases=benchmark/sparse_factorizations/cases_symmetric.tsv \
-  --out=benchmark/sparse_factorizations/results/smf_symmetric.tsv
+  --out=benchmark/sparse_factorizations/results/<machine>/smf_symmetric.tsv
 ```
 
 For example on Linux:
@@ -82,11 +82,11 @@ cc -O2 -fPIC -shared -I"$SMF_INCLUDE" \
 ```sh
 FAER_BENCH=/path/to/faer-bench python3 benchmark/sparse_factorizations/external_bench.py \
   --engine=faer --cases=benchmark/sparse_factorizations/cases.tsv \
-  --out=benchmark/sparse_factorizations/results/faer.tsv
+  --out=benchmark/sparse_factorizations/results/<machine>/faer.tsv
 
 EIGEN_BENCH=/path/to/eigen-bench python3 benchmark/sparse_factorizations/external_bench.py \
   --engine=eigen --cases=benchmark/sparse_factorizations/cases.tsv \
-  --out=benchmark/sparse_factorizations/results/eigen.tsv
+  --out=benchmark/sparse_factorizations/results/<machine>/eigen.tsv
 ```
 
 The binaries are black-box drivers built against the public faer 0.24.4 and
@@ -95,7 +95,7 @@ Eigen 3.4 sparse APIs; they accept `--family`, `--N`, `--factor`, `--threads`,
 
 ### MUMPS
 
-`results/mumps.tsv` was recorded on the same host and case list with the
+`results/intel-core-i9-12900k/mumps.tsv` was recorded on the same host and case list with the
 sequential MUMPS 5.9.2 backend from MUMPS.jl (`MUMPS.Sequential()`, ordering
 chosen by MUMPS, fresh analyze+factor per sample). MUMPS does not provide sparse
 QR, so those rows are unsupported.
@@ -104,10 +104,12 @@ QR, so those rows are unsupported.
 
 ```sh
 python3 benchmark/sparse_factorizations/summarize.py \
-  benchmark/sparse_factorizations/results
+  benchmark/sparse_factorizations/results/<machine>
 ```
 
-This writes `results/summary.md` with absolute medians, wins, and residuals.
+Results are kept per machine in `results/<machine>/`, next to a `run.toml`
+that names the machine (as in `benchmark/compare/results`) and the Jabr
+commit. This writes `results/<machine>/summary.md` with absolute medians, wins, and residuals.
 
 ## Recorded results
 
@@ -118,8 +120,8 @@ SMF 0.3.4. SuiteSparse's dense kernels call the OpenBLAS bundled with Julia
 (through libblastrampoline), limited to one thread by `OPENBLAS_NUM_THREADS=1`.
 The external engines were recorded when the sparse solvers were added (#97);
 the Jabr (Julia) and Jabr (Zig) timings were refreshed later the same day at
-commit f646abc (#109) on the same case list. See `results/summary.md` for the
-full table and `results/*.tsv` for raw timings and residuals.
+commit f646abc (#109) on the same case list. See `results/intel-core-i9-12900k/summary.md`
+for the full table and `results/intel-core-i9-12900k/*.tsv` for raw timings and residuals.
 
 Headline single-thread result on the 39 valid non-symmetric-factorization rows:
 Jabr Zig is faster than the best external engine on 36/39 rows (median 0.54x of

@@ -8,7 +8,7 @@
 #     julia +1.12.6 --startup-file=no --project=. \
 #     benchmark/sparse_factorizations/bench_smf.jl \
 #     --cases=benchmark/sparse_factorizations/cases.tsv \
-#     --out=benchmark/sparse_factorizations/results/smf.tsv
+#     --out=benchmark/sparse_factorizations/results/<machine>/smf.tsv
 
 using LinearAlgebra
 using Printf
