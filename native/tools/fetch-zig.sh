@@ -28,6 +28,11 @@ for d in $PATH; do
   esac
 done
 IFS=$old_ifs
+# An empty PATH would again mean the current directory (bash, busybox).
+if [ -z "$abs_path" ]; then
+  echo "fetch-zig: PATH has no absolute directories to find tools in" >&2
+  exit 1
+fi
 PATH=$abs_path
 export PATH
 

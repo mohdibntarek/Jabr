@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -23,7 +24,19 @@ static void set_error(const char *fmt, ...) {
 
 static void *open_library(const char *path) {
 #ifdef _WIN32
-    return (void *)LoadLibraryA(path);
+    /* Go strings are UTF-8, which LoadLibraryA would read in the ANSI code
+       page, failing for a non-ASCII path: convert it and use LoadLibraryW. */
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    wchar_t *wide = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    if (wide == NULL) return NULL;
+    void *lib = NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n) == n)
+        lib = (void *)LoadLibraryW(wide);
+    DWORD err = GetLastError();
+    free(wide);
+    SetLastError(err); /* reported by load_error */
+    return lib;
 #else
     return dlopen(path, RTLD_NOW);
 #endif
