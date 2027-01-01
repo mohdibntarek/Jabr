@@ -466,6 +466,8 @@ define_sparse_factor!(SparseQRFactor, "SparseQR");
 
 impl<T: Scalar> Workspace<T> {
     /// Sparse Cholesky factorization `A = L * L^H` with default options.
+    /// Only the lower triangle (diagonal included) of `a` is read;
+    /// strictly-upper entries are ignored.
     pub fn sparse_cholesky(&self, a: &SparseMatrix<T>) -> Result<SparseCholeskyFactor<T>, Error> {
         self.sparse_cholesky_with(a, SparseCholeskyOptions::default())
     }
@@ -494,7 +496,9 @@ impl<T: Scalar> Workspace<T> {
         Ok(SparseCholeskyFactor { handle })
     }
 
-    /// Sparse symmetric/Hermitian LDL^T factorization.
+    /// Sparse symmetric/Hermitian LDL^T factorization. Only the lower
+    /// triangle (diagonal included) of `a` is read; strictly-upper entries
+    /// are ignored.
     pub fn sparse_ldlt(&self, a: &SparseMatrix<T>) -> Result<SparseLDLTFactor<T>, Error> {
         if a.rows() != a.cols() {
             return Err(dim_error(

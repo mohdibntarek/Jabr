@@ -76,7 +76,8 @@ Linux, macOS and Windows.
   `Solve(Matrix)` and `Solve(double[,])`, exposes `Success`, `Info`, `Rows`,
   `Cols`, and frees its native handle deterministically via `Dispose()`/`Close()`.
   `Workspace` also provides `SparseCholesky`, `SparseLdlt`, `SparseLu` and
-  `SparseQr` convenience methods.
+  `SparseQr` convenience methods. Sparse Cholesky and LDLT read only the lower
+  triangle (diagonal included); strictly-upper entries are ignored.
 - **NumPy-style static API** (`NumPy`): `Zeros`, `Ones`, `Eye`, `Array`,
   `Matmul`, `Dot`, `Vdot`, `Outer`, `Norm`, `Trace`, `Solve`, `Inv`, `Det`,
   `Slogdet`, `Cholesky`, `Qr`, `QrPivoted`, `Lu`, `Lq`, `Ldlt`, `Eig`,

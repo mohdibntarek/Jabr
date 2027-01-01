@@ -70,7 +70,8 @@ Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
   .NET factors with repeated `Solve(Matrix)`, `Solve(double[])`,
   `Solve(double[,])`, `Success`, `Info`, `Dispose()` and `Close()`.
   `Workspace` provides `SparseCholesky`, `SparseLdlt`, `SparseLu` and
-  `SparseQr`.
+  `SparseQr`. Sparse Cholesky and LDLT read only the lower triangle
+  (diagonal included); strictly-upper entries are ignored.
 - **`LinearAlgebra` module**: free functions `zeros`, `ones`, `eye`, `array`,
   `array2D`, `transpose`, `adjoint`, `conjugate`, `mul`, `mulVec`, `solve`,
   `solveVec`, `inv`, `det`, `cholesky`, `lu`, `qr`, `qrPivoted`, `ldlt`,

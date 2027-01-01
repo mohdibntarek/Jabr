@@ -1382,8 +1382,9 @@ func TestSparseInvalidInput(t *testing.T) {
 		t.Fatalf("expected not positive definite error, got %v", err)
 	}
 	unchecked, err := ws.SparseCholeskyWith(indef, SparseCholeskyOptions{NoCheck: true})
-	if err != nil || !unchecked.Success() {
-		t.Fatalf("no-check Cholesky failed: %v", err)
+	// The first non-positive pivot (1-based column 2) is reported in Info.
+	if err != nil || unchecked.Success() || unchecked.Info() != 2 {
+		t.Fatalf("no-check Cholesky: err=%v info=%d", err, unchecked.Info())
 	}
 	unchecked.Close()
 

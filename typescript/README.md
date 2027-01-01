@@ -114,7 +114,9 @@ F.free(); // aliases: delete(), dispose(), Symbol.dispose (using)
 ```
 
 `SparseCholeskyFactor` accepts `{ check: false }` to defer non-positive pivots
-(the default throws `PosDefError`). All four sparse factor classes, plus the
+(the default throws `PosDefError`). Sparse Cholesky and LDLᵀ read only the
+lower triangle (diagonal included); strictly-upper entries are ignored. All
+four sparse factor classes, plus the
 `SparseMatrixCSC`/`SparseCSC` input type, are exported from the package root;
 factor handles are also released when the owning `Jabr` instance is closed.
 

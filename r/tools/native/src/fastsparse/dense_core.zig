@@ -332,12 +332,11 @@ fn rankKFixed(
     }
 }
 
-/// Optional OpenBLAS backends for wide narrow panels, resolved lazily from the
-/// host process (libopenblas is permissive, BSD-3-Clause); when absent the
-/// fixed-k/packed kernels below are used. Matches pure Julia's
-/// `symm_rankk_update!` behaviour exactly for b=3/6 elasticity panels.
-/// OpenBLAS ships both the LP64 (`i32` sizes) and the ILP64 (`_64_`-suffixed
-/// symbols, `i64` sizes) ABI; both are probed and the first found is used.
+/// Optional host BLAS/LAPACK backend signatures. In libjabr no host library
+/// is ever resolved (`FnSlot.get` always returns null and `noOpenblas` is
+/// true), so every `try*` wrapper reports unavailable and the native
+/// fixed-k/packed/blas3 kernels below handle all dense work. The LP64 (`i32`)
+/// and ILP64 (`_64_`, `i64`) signatures are kept for the disabled design.
 const SyrkFn = *const fn (
     i32, // CblasColMajor
     i32, // CblasLower
@@ -712,8 +711,8 @@ const Syr2kFn64 = *const fn (
 /// symbols on Julia's ILP64 OpenBLAS).
 var g_ilp64_state = @import("atomic.zig").Value(u8).init(0);
 
-/// Whether the host BLAS/LAPACK (announced by the Julia wrapper) exposes the
-/// ILP64 (`_64_`) symbol ABI. Forced false when no announcement is present.
+/// Whether the (disabled, never resolved) host BLAS/LAPACK would use the
+/// ILP64 (`_64_`) symbol ABI. Unused while no host symbol is resolved.
 fn hostBlasIlp64() bool {
     const s = g_ilp64_state.load(.acquire);
     if (s != 0) return s == 2;
@@ -1828,7 +1827,7 @@ pub fn RealFront(comptime R: type) type {
         }
 
         /// General block update on the column-major `c` (`ldc`):
-        /// `C[r0.., c0..] -= alpha·A·Bᵀ`, where `A`/`B` are the `len_r×k` /
+        /// `C[r0.., c0..] += alpha·A·Bᵀ` (beta = 1), where `A`/`B` are the `len_r×k` /
         /// `len_c×k` blocks of rows `a0..` / `b0..` of the column-major
         /// `a`/`b` (`lda`/`ldb`). Only `B` is packed (`len_c·k`); the
         /// destination is updated through its row-major view, so the whole
@@ -1855,7 +1854,7 @@ pub fn RealFront(comptime R: type) type {
         ) BlasError!void {
             const cbase = c0 * ldc + r0;
             // 102 = CblasColMajor, 111 = CblasNoTrans, 112 = CblasTrans:
-            // C -= alpha·A·Bᵀ with both operands already column-major, so
+            // C += alpha·A·Bᵀ with both operands already column-major, so
             // OpenBLAS needs no packing at all. Gated on the update size:
             // small updates are call-overhead dominated and stay on the
             // packed kernels (measured on block b=3 elasticity and 2-D

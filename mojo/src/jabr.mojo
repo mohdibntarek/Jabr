@@ -1065,14 +1065,14 @@ struct SparseFactor:
 
     def success(self) -> Bool:
         if self.handle:
-            return True
+            return self.info_count == 0
         return False
 
     def info(self) -> Int:
         return self.info_count
 
     def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
-        if not self.success():
+        if not self.handle:
             raise Error("Sparse.solve: factor has been freed")
         if len(b) != self.rows:
             raise Error("Sparse.solve: wrong RHS length")
@@ -1088,7 +1088,7 @@ struct SparseFactor:
         return x^
 
     def solve_mat(self, b: Matrix) raises -> Matrix:
-        if not self.success():
+        if not self.handle:
             raise Error("Sparse.solve: factor has been freed")
         if b.rows != self.rows:
             raise Error("Sparse.solve: wrong RHS rows")
@@ -1133,7 +1133,10 @@ def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFact
 
 
 def sparse_cholesky(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
-    """Sparse Cholesky factorization of a symmetric positive-definite CSC matrix."""
+    """Sparse Cholesky factorization of a symmetric positive-definite CSC matrix.
+
+    Only the lower triangle (diagonal included) is read; upper entries are ignored.
+    """
     return _sparse_cholesky_impl(a, check)^
 
 
@@ -1155,7 +1158,10 @@ def _sparse_ldlt_impl(a: SparseCSC) raises -> SparseFactor:
 
 
 def sparse_ldlt(a: SparseCSC) raises -> SparseFactor:
-    """Sparse LDL^T factorization of a symmetric CSC matrix."""
+    """Sparse LDL^T factorization of a symmetric CSC matrix.
+
+    Only the lower triangle (diagonal included) is read; upper entries are ignored.
+    """
     return _sparse_ldlt_impl(a)^
 
 

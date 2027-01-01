@@ -219,6 +219,7 @@ public class SparseFactor {
 }
 
 /// Sparse Cholesky factorization of a symmetric positive definite CSC matrix.
+/// Only the lower triangle (diagonal included) is read; upper entries are ignored.
 public final class SparseCholeskyFactor: SparseFactor {
     public init(_ matrix: SparseMatrix, check: Bool = true) throws {
         try Loader.ensureLibrary()
@@ -242,6 +243,7 @@ public final class SparseCholeskyFactor: SparseFactor {
 }
 
 /// Sparse LDL^T factorization of a symmetric CSC matrix.
+/// Only the lower triangle (diagonal included) is read; upper entries are ignored.
 public final class SparseLDLTFactor: SparseFactor {
     public init(_ matrix: SparseMatrix) throws {
         try Loader.ensureLibrary()

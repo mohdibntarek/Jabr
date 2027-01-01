@@ -207,7 +207,7 @@ type LQFactor(inner: Jabr.LQFactor) =
     member _.Reconstruct() = Matrix(inner.Reconstruct())
     member _.Det() = inner.Det()
 
-/// Sparse Cholesky factorization A = L*L^T.
+/// Sparse Cholesky factorization A = L*L^T (reads only the lower triangle of A).
 type SparseCholeskyFactor(inner: Jabr.SparseCholeskyFactor) =
     member _.Raw = inner
     member _.Success = inner.Success
@@ -224,7 +224,7 @@ type SparseCholeskyFactor(inner: Jabr.SparseCholeskyFactor) =
     interface IDisposable with
         member _.Dispose() = inner.Dispose()
 
-/// Sparse LDL^T factorization.
+/// Sparse LDL^T factorization (reads only the lower triangle of A).
 type SparseLDLTFactor(inner: Jabr.SparseLDLTFactor) =
     member _.Raw = inner
     member _.Success = inner.Success

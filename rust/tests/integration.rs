@@ -854,7 +854,9 @@ fn sparse_cholesky_and_ldlt() {
     let unchecked = ws
         .sparse_cholesky_with(&indef, SparseCholeskyOptions { no_check: true })
         .unwrap();
-    assert!(unchecked.success());
+    // The first non-positive pivot (1-based column 2) is reported in info.
+    assert!(!unchecked.success());
+    assert_eq!(unchecked.info(), 2);
 }
 
 #[test]

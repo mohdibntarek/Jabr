@@ -119,6 +119,26 @@ pub fn isHermitianFull(mat: *const matrices.Mat) bool {
     return 2 * lower + diag == mat.nzval.len;
 }
 
+/// True when `mat` (1-based CSC) stores strictly-upper entries but no
+/// strictly-lower ones: an upper-triangle-only input that the lower-triangle
+/// readers would otherwise silently reduce to its diagonal.
+pub fn isStrictUpperOnly(mat: *const matrices.Mat) bool {
+    const n = mat.colptr.len - 1;
+    var upper = false;
+    var j: usize = 1;
+    while (j <= n) : (j += 1) {
+        const c0: usize = @intCast(mat.colptr[j - 1] - 1);
+        const c1: usize = @intCast(mat.colptr[j] - 1);
+        var p: usize = c0;
+        while (p < c1) : (p += 1) {
+            const i: usize = @intCast(mat.rowval[p]);
+            if (i > j) return false;
+            if (i < j) upper = true;
+        }
+    }
+    return upper;
+}
+
 /// Symmetric-normalize `src` with Julia `_symmetricize`'s full-matrix alias
 /// fast path: when `src` already stores the complete symmetric matrix, borrow
 /// it instead of rebuilding; otherwise materialize a new matrix in `owned`.

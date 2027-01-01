@@ -2684,7 +2684,8 @@ contains
 
   logical function sparse_success(self) result(ok)
     class(sparse_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK .and. c_associated(self%handle)
+    ok = self%raw_status == JABR_OK .and. c_associated(self%handle) .and. &
+         self%info_count == 0
   end function sparse_success
 
   integer function sparse_info(self) result(n)

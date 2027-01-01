@@ -319,7 +319,8 @@ template <typename T> class SparseFactorBase {
 
 } // namespace detail
 
-/// Sparse Cholesky factorization A = L*L^H (lower factor, no pivoting).
+/// Sparse Cholesky factorization A = L*L^H (lower factor, no pivoting). Only the
+/// lower triangle (diagonal included) of A is read; strictly-upper entries are ignored.
 template <typename T> class SparseCholeskyFactor : public detail::SparseFactorBase<T> {
     using Base = detail::SparseFactorBase<T>;
 
@@ -342,7 +343,8 @@ template <typename T> class SparseCholeskyFactor : public detail::SparseFactorBa
     }
 };
 
-/// Sparse LDL^T factorization of a symmetric/Hermitian matrix.
+/// Sparse LDL^T factorization of a symmetric/Hermitian matrix. Only the lower
+/// triangle (diagonal included) of A is read; strictly-upper entries are ignored.
 template <typename T> class SparseLDLTFactor : public detail::SparseFactorBase<T> {
     using Base = detail::SparseFactorBase<T>;
 

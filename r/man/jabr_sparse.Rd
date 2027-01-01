@@ -47,8 +47,10 @@ The constructors return objects of class \code{jabr_sparse_factor} with
 components \code{kind}, \code{type}, \code{rows}, \code{cols}, \code{shape},
 \code{info} and \code{issuccess}, plus \code{solve(b)} and \code{free()}
 closures. For sparse Cholesky/LDLT/LU the input must be square; for sparse QR
-it must have at least as many rows as columns. Cholesky expects a full
-symmetric positive-definite sparse matrix (both triangles stored).
+it must have at least as many rows as columns. Cholesky and LDLT read
+only the lower triangle (diagonal included) of a symmetric/Hermitian input;
+strictly-upper entries are ignored, so either the full matrix or its lower
+triangle may be passed.
 
 \code{solve(F, b)} (also available as \code{F$solve(b)} and via
 \code{jabr_ldiv(F, b)}) returns the solution vector or matrix.

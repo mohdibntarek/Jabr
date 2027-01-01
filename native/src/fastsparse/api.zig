@@ -418,6 +418,10 @@ pub const CholeskyHandle = struct {
     f: ?chol_rightlooking.Factor,
     work: []Real,
     n: usize,
+    /// `check = false` only: 1-based column of the input (original
+    /// numbering) holding the first non-positive pivot, which was replaced by
+    /// `sqrt(abs(d))`; 0 when every pivot was positive.
+    info: usize = 0,
 
     pub fn solve(self: *const CholeskyHandle, b: []const Real, x: []Real) !void {
         if (b.len != self.n or x.len != self.n) return error.DimensionMismatch;
@@ -538,6 +542,9 @@ fn factorChol(
     const salloc = scratch_arena.allocator();
 
     var mat = try matFromView(salloc, v);
+    // Only the lower triangle is read; an upper-only input would silently
+    // factor its diagonal.
+    if (symmetrize.isStrictUpperOnly(&mat)) return error.InvalidArgument;
     var sym_owned: ?matrices.Mat = null;
     const base = try symmetrize.symmetrizeView(salloc, &mat, &sym_owned);
 
@@ -587,27 +594,34 @@ fn factorChol(
         setup_ptr = &fl_opt.?.setup;
     }
 
+    // `check = false` mirrors the dense convention: factor through
+    // non-positive pivots with `sqrt(abs(d))` but report the first one in
+    // `info`. The checked attempt locates it (the kernels only record the
+    // pivot when checking); the unchecked retry runs only on failure.
+    var info: usize = 0;
     var pivot_k: u64 = 0;
-    const f = try chol_rightlooking.factorize(
-        allocator,
-        ap,
-        sn_ptr,
-        setup_ptr,
-        .{
-            .style = style,
-            .check = check,
-            .p = p_slice,
-            .threads = 1,
-            .pivot_k = &pivot_k,
-            .plan = plan_ptr,
-        },
-    );
+    const opts: chol_rightlooking.Options = .{
+        .style = style,
+        .check = true,
+        .p = p_slice,
+        .threads = 1,
+        .pivot_k = &pivot_k,
+        .plan = plan_ptr,
+    };
+    const f = chol_rightlooking.factorize(allocator, ap, sn_ptr, setup_ptr, opts) catch |err| blk: {
+        if (err != error.NotPositiveDefinite or check or style != .chol) return err;
+        if (pivot_k == 0 or pivot_k > n) return err;
+        info = if (p_slice) |p| @intCast(p[@intCast(pivot_k)]) else @intCast(pivot_k);
+        var unchecked = opts;
+        unchecked.check = false;
+        break :blk try chol_rightlooking.factorize(allocator, ap, sn_ptr, setup_ptr, unchecked);
+    };
     errdefer {
         var ff = f;
         ff.deinit(allocator);
     }
     const work = try allocator.alloc(Real, n);
-    return .{ .allocator = allocator, .f = f, .work = work, .n = n };
+    return .{ .allocator = allocator, .f = f, .work = work, .n = n, .info = info };
 }
 pub fn cholesky(allocator: std.mem.Allocator, v: View, check: bool) !CholeskyHandle {
     return factorChol(allocator, v, .chol, check);

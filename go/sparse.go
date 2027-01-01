@@ -332,11 +332,14 @@ func (h *sparseFactorHandle[T]) close() error {
 }
 
 // SparseCholeskyFactor holds a sparse Cholesky factorization A = L*L^H.
+// Only the lower triangle (diagonal included) of A is read; strictly-upper
+// entries are ignored.
 type SparseCholeskyFactor[T Scalar] struct {
 	h *sparseFactorHandle[T]
 }
 
-// SparseLDLTFactor holds a sparse LDL^T/LDL^H factorization.
+// SparseLDLTFactor holds a sparse LDL^T/LDL^H factorization. Only the lower
+// triangle (diagonal included) of A is read; strictly-upper entries are ignored.
 type SparseLDLTFactor[T Scalar] struct {
 	h *sparseFactorHandle[T]
 }
