@@ -2607,9 +2607,13 @@ fn schurQR(
             const y = if (k == l) ht[k + (k + 1) * ld] else ht[(k - 1) + (k + 1) * ld];
             const gs = givensC(C, x, y);
             const c0 = if (k > 0) k - 1 else 0;
-            rotColsC(C, ht.ptr + k * ld + c0, ht.ptr + (k + 1) * ld + c0, n - c0, gs.c, ops.conj(gs.s));
+            // Eigenvalues only (no Z): as zlahqr with wantt = false, keep
+            // the rotations inside the active window [l, m).
+            const c_end = if (want_z) n else m;
+            rotColsC(C, ht.ptr + k * ld + c0, ht.ptr + (k + 1) * ld + c0, c_end - c0, gs.c, ops.conj(gs.s));
             const r1 = @min(k + 3, m);
-            rightRotStridedC(C, ht.ptr, ld, k, k + 1, r1, gs.c, gs.s);
+            const r0 = if (want_z) 0 else l;
+            rightRotStridedC(C, ht.ptr + r0 * ld, ld, k, k + 1, r1 - r0, gs.c, gs.s);
             if (want_z) rotColsC(C, z.? + k * ldz, z.? + (k + 1) * ldz, n, gs.c, gs.s);
         }
     }
