@@ -386,11 +386,11 @@ end
 # Method dispatch
 # ---------------------------------------------------------------------------
 
-# Backends with a genuinely threaded code path (level-parallel supernodes or
-# chunked dense kernels); an explicit `parallel = true` with any other method
-# throws (see `_check_parallel_method`).
-const _CHOL_PARALLEL = (:baspacho, :mtl5)
-const _LDLT_PARALLEL = (:ngpeyton, :baspacho, :mtl5)
+# Backends with a genuinely threaded code path (level-parallel supernodes,
+# threaded pivoted-front updates or chunked dense kernels); an explicit
+# `parallel = true` with any other method throws (see `_check_parallel_method`).
+const _CHOL_PARALLEL = (:ngpeyton, :baspacho, :mtl5)
+const _LDLT_PARALLEL = (:ngpeyton, :baspacho, :mtl5, :bunch_kaufman_supernodal)
 
 const METHOD_ALIASES = Dict{Symbol,Symbol}(
     :supernodal => :ngpeyton,
@@ -761,14 +761,14 @@ the 1-based permutation `p[new] = old` actually used.
 
 # `parallel`
 - `:auto` (default) — multithreading when `Threads.nthreads() > 1`, and the
-  thread-aware `:auto` method selection above. Only `:baspacho` (level-parallel
-  supernodes) and `:mtl5` (chunked dense kernels) have threaded code paths;
-  the other methods run serially.
+  thread-aware `:auto` method selection above. Only `:ngpeyton`/`:baspacho`
+  (level-parallel supernodes) and `:mtl5` (chunked dense kernels) have threaded
+  code paths; the other methods run serially.
 - `:none` / `false` — serial: the serial-optimal `:auto` method selection plus
   single-threaded computation (the BLAS thread count is dropped to 1 during the
   supernodal factorization, so the dense-BLAS-3 blocks do not oversubscribe).
 - `true` — request the parallel path. An explicit method without a threaded
-  implementation (`:simplicial`, `:ngpeyton`, `:blocked`, `:dense`) throws an
+  implementation (`:simplicial`, `:blocked`, `:dense`) throws an
   `ArgumentError` instead of silently running serially. Parallel-capable
   methods still run levels/blocks below their work thresholds serially.
 
@@ -1278,11 +1278,13 @@ permutation when pivoting is used); `Jabr.perm(F)` exposes it.
 
 # `parallel`
 - `:auto` — level-scheduled multithreading when `Threads.nthreads() > 1`
-  (the `:ngpeyton`, `:baspacho` and `:mtl5` supernodal backends only).
+  (the `:ngpeyton`, `:baspacho` and `:mtl5` supernodal backends, and the
+  threaded front updates of `:bunch_kaufman_supernodal`).
 - `:none` / `false` — serial (single-threaded supernodal factorization).
 - `true` — request the parallel path; a method without a threaded
-  implementation (`:simplicial`, the Bunch–Kaufman methods) throws an
-  `ArgumentError` instead of silently running serially.
+  implementation (`:simplicial`, the simplicial/reach Bunch–Kaufman methods)
+  throws an `ArgumentError` instead of silently running serially. `:auto`
+  never throws (it may pick a serial backend).
 
 # `shift`
 - `ε ≥ 0` — factor `A + εI` instead of `A` (diagonal regularization), e.g. to
@@ -1914,9 +1916,10 @@ with `F.Q * F.R ≈ A[F.prow, F.pcol]` (thin `R`: the first `n` columns of `Q`).
 - `:none` (default) / `false` — serial.
 - `:auto` — threaded compact-WY kernels of the `:supernodal` backend when
   `Threads.nthreads() > 1`.
-- `true` — request the parallel path; the serial-only kernels (`:simplicial`,
-  rectangular `:multifrontal`, `:dense`, `pivot = :rank_revealing`) throw an
-  `ArgumentError` instead of silently running serially.
+- `true` — request the parallel path; explicitly requested serial-only kernels
+  (`:simplicial`, rectangular `:multifrontal`, `:dense`,
+  `pivot = :rank_revealing`) throw an `ArgumentError` instead of silently
+  running serially. `method = :auto` never throws (it may pick a serial kernel).
 
 # `pivot`
 Numerical column pivoting (the analog of `lu`'s row `pivot`), independent of the
@@ -1972,7 +1975,7 @@ function qr(
             dense_input &&
             m > 0 &&
             n > 0
-            _resolve_serial(parallel, "the dense QR")
+            _serial_method(parallel, method, "the dense QR")
             return _dense_wide_qr(
                 A; method=wm, ordering=ordering, perm=perm, rtol=rtol, full=full, blas=blas
             )
@@ -2036,7 +2039,7 @@ function qr(
             q = collect(1:n)
         end
         if q !== nothing
-            _resolve_serial(parallel, "the dense QR")
+            _serial_method(parallel, method, "the dense QR")
             M = _dense_permuted_copy(A, q)
             @static if _DENSE_BACKEND_ZIG_COMPILED
                 if _effective_dense_backend(eltype(M)) === :zig
@@ -2059,13 +2062,13 @@ function qr(
         # Dense (or half-dense) input without an explicit permutation: skip the
         # colamd ordering (whose `_qr_natural_fill` guard is cubic on a dense
         # pattern) and go straight to the dense Householder backend.
-        _resolve_serial(parallel, "the dense QR")
+        _serial_method(parallel, method, "the dense QR")
         return dense_qr(S, collect(1:n); rtol=rtol, full=full, blas=blas)
     end
     q = _resolve_qr_perm(S, n, ordering, perm)
     C = _permute_columns_cached(S, q)
     if mth == :dense
-        _resolve_serial(parallel, "the dense QR")
+        _serial_method(parallel, method, "the dense QR")
         return dense_qr(C, q; rtol=rtol, full=full, blas=blas)
     end
     rect_mf = mth == :multifrontal && C.m != C.n
@@ -2075,7 +2078,7 @@ function qr(
         # Rectangular fronts are tall/narrow (or wide via transpose); the
         # simplicial Householder reach kernel is faster there. Square patterns
         # share the compressed supernodal frontal engine.
-        rect_mf && _resolve_serial(parallel, "the rectangular multifrontal QR")
+        rect_mf && _serial_method(parallel, method, "the rectangular multifrontal QR")
         rect_mf && return _with_blas(
             () -> simplicial_qr(C, sym, q; rtol=rtol, full=full), single_blas
         )
@@ -2095,7 +2098,7 @@ function qr(
             () -> supernodal_qr(C, sym, q; rtol=rtol, full=full, enabled=parallel_enabled),
             single_blas,
         )
-        _resolve_serial(parallel, "the simplicial QR")
+        _serial_method(parallel, method, "the simplicial QR")
         return _with_blas(() -> simplicial_qr(C, sym, q; rtol=rtol, full=full), single_blas)
     elseif mth == :supernodal
         return _with_blas(

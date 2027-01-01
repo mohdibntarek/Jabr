@@ -408,9 +408,8 @@ end
     b = collect(1.0:9.0)
     @test_throws ArgumentError Jabr.lu(A; method=:klu, parallel=true)
     @test_throws ArgumentError Jabr.lu(A; method=:gilbert_peierls, parallel=true)
-    @test_throws ArgumentError Jabr.cholesky(A; method=:ngpeyton, parallel=true)
     @test_throws ArgumentError Jabr.cholesky(A; method=:simplicial, parallel=true)
-    @test_throws ArgumentError Jabr.ldlt(A; method=:bunch_kaufman_supernodal, parallel=true)
+    @test_throws ArgumentError Jabr.ldlt(A; method=:bunch_kaufman, parallel=true)
     @test_throws ArgumentError Jabr.qr(A; method=:simplicial, parallel=true)
     @test_throws ArgumentError Jabr.qr(A; pivot=:rank_revealing, parallel=true)
     @test_throws ArgumentError Jabr.ldiv!(Jabr.lu(A), copy(b); parallel=true)
@@ -418,4 +417,15 @@ end
     @test Ma * (Jabr.lu(A; method=:multifrontal, parallel=true) \ b) ≈ b
     @test Ma * (Jabr.cholesky(A; method=:mtl5, parallel=true) \ b) ≈ b
     @test Ma * (Jabr.lu(A; method=:klu, parallel=:auto) \ b) ≈ b
+    # threaded backends accept parallel = true; `:auto` selectors never throw
+    @test Ma * (Jabr.cholesky(A; method=:ngpeyton, parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.ldlt(A; method=:bunch_kaufman_supernodal, parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.qr(A; parallel=true) \ b) ≈ b
+    @test Ma * (Jabr.factorize(A; parallel=true) \ b) ≈ b
+    Mu = copy(Ma)
+    Mu[1, 2] = -0.5   # nonsymmetric: factorize selects LU
+    @test Mu * (Jabr.factorize(Jabr.SparseMatrixCSC(Mu); parallel=true) \ b) ≈ b
+    Bm = [b 2b]
+    @test Ma * \(Jabr.lu(A), Bm; parallel=true) ≈ Bm
+    @test Matrix(transpose(A; parallel=true)) == Matrix(A; parallel=true)'
 end

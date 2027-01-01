@@ -157,9 +157,15 @@ function factorize(A::SparseMatrixCSC; kwargs...)
             istril(A) && istriu(A) && return Diagonal(_sparse_diagonal(A))
             return SparseTriangular(A, istriu(A))
         end
+        # With an explicit `parallel = true` and no `method`, select the
+        # threaded pivoted LDLᵀ / the `:auto` LU selector (the serial default
+        # methods would throw on `parallel = true`).
+        forced = _parallel_forced(get(kwargs, :parallel, :auto))
         if ishermitian(A)
-            return ldlt(A; merge((method=:bunch_kaufman,), kwargs)...)
+            bk = forced ? :bunch_kaufman_supernodal : :bunch_kaufman
+            return ldlt(A; merge((method=bk,), kwargs)...)
         end
+        forced && return lu(A; merge((method=:auto,), kwargs)...)
         return lu(A; kwargs...)
     end
     return qr(A; kwargs...)

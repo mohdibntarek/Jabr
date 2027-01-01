@@ -66,6 +66,10 @@ factor: an implicit `n×n` unitary operator whose first `m` rows are `Q`, so
 `F.L * Matrix(F.Q)[1:m, :] ≈ A[:, F.p]`. `F.p` (alias `F.pcol`, `F.q`) is the
 column permutation.
 
+`lq` takes no `rtol`: its solves assume full row rank (a nonsingular `L`). For
+a rank-deficient wide system use `qr(A; rtol)`, whose `WideQrFactor` returns
+the minimum-norm least-squares solution.
+
 # Custom column ordering
 The factor is computed for `C = A[:, q]` and `C = L * Q_lq`; solves and
 `Matrix(F)` map back to `A`'s original column order. `perm = p` is an explicit

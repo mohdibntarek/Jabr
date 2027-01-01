@@ -1777,6 +1777,10 @@ def test_sparse_builtin_csc_and_dtypes():
     assert np.allclose(canon.toarray(), A)
     with jabr.SparseCholeskyFactor(canon) as Fc:
         assert np.linalg.norm(A @ Fc.solve(b) - b) < 1e-10
+    # Integer/boolean duplicates are summed in float64 (no OR, no overflow).
+    for vals, total in (([True, True], 2.0), (np.array([100, 100], np.int8), 200.0)):
+        summed = jabr.canonicalize_csc(vals, [0, 0], [0, 2], (1, 1))
+        assert summed.data.dtype == np.float64 and summed.data[0] == total
     try:
         import scipy.sparse as sp
     except ImportError:

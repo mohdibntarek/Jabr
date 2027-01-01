@@ -706,7 +706,7 @@ end
 
 function ldiv!(F::AbstractNativeLinearAlgebra, B::AbstractMatrix; parallel=:auto)
     _check_rhs_rows(size(F, 1), B)
-    enabled = _resolve_serial(parallel, "the sparse solve")
+    enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return _ldiv_col!(F, view(B, :, c), enabled)
     end
@@ -1022,7 +1022,7 @@ function Base.:\(F::LuFactor{TF}, b::Vector{TB}; parallel=:auto) where {TF,TB}
 end
 
 function ldiv!(F::LuFactor, B::AbstractMatrix; parallel=:auto)
-    enabled = _resolve_serial(parallel, "the sparse solve")
+    enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return ldiv!(F, view(B, :, c))
     end
@@ -1355,7 +1355,7 @@ function ldiv!(F::QrFactor, B::AbstractMatrix; parallel=:auto)
         throw(DimensionMismatch("RHS has $(size(B,1)) rows; expected $(F.m)"))
     T2 = promote_type(eltype(F), eltype(B))
     X = Matrix{T2}(undef, F.n, size(B, 2))
-    enabled = _resolve_serial(parallel, "the sparse solve")
+    enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         y = Vector{T2}(undef, F.m)
         @inbounds for i in 1:F.m
@@ -1376,7 +1376,7 @@ function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
         throw(DimensionMismatch("RHS has $(size(B,1)) rows; expected $(F.m)"))
     T2 = promote_type(eltype(F), eltype(B))
     X = Matrix{T2}(undef, F.n, size(B, 2))
-    enabled = _resolve_serial(parallel, "the sparse solve")
+    enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         y = Vector{T2}(undef, F.m)
         @inbounds for i in 1:F.m
@@ -1795,7 +1795,7 @@ end
 
 function ldiv!(F::AbstractLdlt, B::AbstractMatrix; parallel=:auto)
     _check_rhs_rows(length(_ldlt_p(F)), B)
-    enabled = _resolve_serial(parallel, "the sparse solve")
+    enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return _ldlt_col!(F, view(B, :, c), enabled)
     end

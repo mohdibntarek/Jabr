@@ -2486,6 +2486,12 @@ end
 
 function lu!(A::AbstractMatrix; kwargs...)
     F = lu(A; kwargs...)
+    F isa LUFactor || throw(
+        ArgumentError(
+            "lu! overwrites a dense matrix with its LU factors; $(typeof(A)) " *
+            "factors to a $(nameof(typeof(F))), so use lu(A) instead",
+        ),
+    )
     m, n = size(A)
     @inbounds for j in 1:n, i in 1:m
         A[i, j] = F.data[i, j]

@@ -704,13 +704,13 @@ end
 # --- Transpose / adjoint ----------------------------------------------------
 
 function Base.transpose(A::SparseMatrixCSC{T}; parallel=:none) where {T}
-    return _transpose_impl(A, identity, _resolve_serial(parallel, "the sparse transpose"))
+    return _transpose_impl(A, identity, _resolve_parallel(parallel))
 end
 
 Base.adjoint(A::SparseMatrixCSC{<:Real}; parallel=:none) = transpose(A; parallel=parallel)
 
 function Base.adjoint(A::SparseMatrixCSC; parallel=:none)
-    return _transpose_impl(A, conj, _resolve_serial(parallel, "the sparse adjoint"))
+    return _transpose_impl(A, conj, _resolve_parallel(parallel))
 end
 
 # COO extraction of `f(A)ᵀ` in parallel: each source column writes its own
@@ -773,7 +773,7 @@ end
 # --- Densification ----------------------------------------------------------
 
 function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none)::Matrix{T} where {T}
-    enabled = _resolve_serial(parallel, "the sparse-to-dense conversion")
+    enabled = _resolve_parallel(parallel)
     if A.dense
         if A.triangular === :full
             M = Matrix{T}(undef, A.m, A.n) # COV_EXCL_LINE

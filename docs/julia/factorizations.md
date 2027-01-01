@@ -289,15 +289,20 @@ exact detection. Any deficient pivot makes `F \ b` the minimum-norm
 least-squares solution.
 
 The `parallel` keyword accepts `:auto`, `:none`/`false` and `true`. An explicit
-`parallel = true` on a path without a threaded implementation (for example
-KLU, `:gilbert_peierls`/`:right_looking` LU, simplicial/`:ngpeyton`/`:blocked`
-Cholesky, the Bunch–Kaufman LDLᵀ methods, simplicial/dense/rank-revealing QR,
-and the sparse solves, transposes and orderings) throws an `ArgumentError`
-instead of silently running serially.
+`parallel = true` on an explicitly requested path without a threaded
+implementation (for example KLU, `:gilbert_peierls`/`:right_looking` LU,
+simplicial/`:blocked`/`:dense` Cholesky, the simplicial Bunch–Kaufman LDLᵀ
+methods, simplicial/dense/rank-revealing QR, single right-hand-side solves,
+matrix-vector products and orderings) throws an `ArgumentError` instead of
+silently running serially. `method = :auto` never throws: the selector may
+still pick a serial backend. Multi-column solves (`F \ B`) thread over the
+columns.
 
 `Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`
 (rectangular) and forwards keyword arguments to the selected factorization.
+With `parallel = true` and no explicit `method` it selects the threaded
+pivoted `:bunch_kaufman_supernodal` LDLᵀ and the `:auto` LU method instead.
 
 `cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
 a matrix storing only one triangle is mirrored, a matrix storing both triangles

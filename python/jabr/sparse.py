@@ -150,6 +150,10 @@ def canonicalize_csc(data, indices=None, indptr=None, shape=None):
     col = np.repeat(np.arange(cols, dtype=np.intp), np.diff(ptr))
     order = np.lexsort((row, col))
     row, col, val = row[order], col[order], data[order]
+    if val.dtype.kind in "biu":
+        # Sum in float64: np.add.reduceat would OR booleans and could overflow
+        # narrow integers.
+        val = val.astype(np.float64)
     if row.size:
         keep = np.ones(row.size, dtype=bool)
         keep[1:] = (row[1:] != row[:-1]) | (col[1:] != col[:-1])
@@ -161,8 +165,6 @@ def canonicalize_csc(data, indices=None, indptr=None, shape=None):
     val = np.ascontiguousarray(val)
     if not val.dtype.isnative:
         val = val.astype(val.dtype.newbyteorder("="))
-    if val.dtype.kind in "biu":
-        val = val.astype(np.float64)
     return SparseCSC(val, np.ascontiguousarray(row), new_ptr, (rows, cols))
 
 

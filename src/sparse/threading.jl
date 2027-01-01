@@ -39,6 +39,15 @@ function _resolve_serial(parallel, what::AbstractString)
     return false
 end
 
+# A serial backend reached through `method`: an `:auto` selection never throws
+# (the selector picked it), while an explicitly requested serial method
+# rejects `parallel = true`. Returns `false` (the serial flag).
+function _serial_method(parallel, method::Symbol, what::AbstractString)
+    method === :auto || return _resolve_serial(parallel, what)
+    _resolve_parallel(parallel)
+    return false
+end
+
 # Reject an explicit `parallel = true` for a factorization `method` outside the
 # parallel-capable set (`:auto` picks a backend itself and is always accepted).
 function _check_parallel_method(parallel, method::Symbol, capable, what::AbstractString)

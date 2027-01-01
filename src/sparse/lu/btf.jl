@@ -996,7 +996,7 @@ function ldiv!(F::KluFactor, b::AbstractVector; parallel=:auto)
 end
 
 function ldiv!(F::KluFactor, B::AbstractMatrix; parallel=:auto)
-    enabled = _resolve_serial(parallel, "the sparse solve")
+    enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return ldiv!(F, view(B, :, c))
     end
