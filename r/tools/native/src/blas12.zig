@@ -299,27 +299,48 @@ pub fn Blas12(comptime T: type) type {
         /// Construct a Givens rotation zeroing `b`: `[c s; -conj(s) c] * [a; b] = [r; 0]`.
         pub fn rotg(a: T, b: T) Givens {
             if (!is_cplx) {
-                const roe = if (@abs(a) > @abs(b)) a else b;
-                const scale = @abs(a) + @abs(b);
-                if (scale == 0) return .{ .c = 1, .s = 0, .r = 0 };
+                // Scale by max(|a|, |b|), not |a| + |b|: the sum overflows
+                // for |a|, |b| near floatMax (rotg(1e308, 1e308) gave NaN).
+                // c and s come from the scaled values, so they stay exact
+                // ratios even when r itself is subnormal.
+                const aa = @abs(a);
+                const ab = @abs(b);
+                if (a == 0 and b == 0) return .{ .c = 1, .s = 0, .r = 0 };
+                const roe = if (aa > ab) a else b;
+                // `!(aa <= ab)` keeps a NaN `a` (@max would drop it).
+                const scale = if (!(aa <= ab)) aa else ab;
                 const as = a / scale;
                 const bs = b / scale;
-                var r = scale * @sqrt(as * as + bs * bs);
-                if (roe < 0) r = -r;
-                return .{ .c = a / r, .s = b / r, .r = r };
+                var rs = @sqrt(as * as + bs * bs);
+                if (roe < 0) rs = -rs;
+                return .{ .c = as / rs, .s = bs / rs, .r = scale * rs };
             } else {
                 const aa = absT(a);
                 if (aa == 0) return .{ .c = 0, .s = ops.one(), .r = b };
-                const scale = aa + absT(b);
-                const x = aa / scale;
-                const y = absT(b) / scale;
-                const nrm = scale * @sqrt(x * x + y * y);
-                const alpha = T{ .re = a.re / aa, .im = a.im / aa };
-                const s = ops.mul(alpha, ops.conj(b));
+                // Work on a and b scaled by an exact power of two so their
+                // largest component lies in [0.5, 1): |a| + |b| overflowed
+                // near floatMax, and subnormal inputs left |a|, |b| and the
+                // norm with so few bits that the rotation was not unitary.
+                const m = @max(@max(@abs(a.re), @abs(a.im)), @max(@abs(b.re), @abs(b.im)));
+                const e = std.math.frexp(m).exponent;
+                const as = T{ .re = std.math.ldexp(a.re, -e), .im = std.math.ldexp(a.im, -e) };
+                const bs = T{ .re = std.math.ldexp(b.re, -e), .im = std.math.ldexp(b.im, -e) };
+                const aas = absT(as);
+                const nrm = std.math.hypot(aas, absT(bs));
+                // Phase of the unscaled a (the scaled one can underflow when
+                // |a| << |b|); a subnormal a is scaled up first.
+                const alpha = if (aa < std.math.floatMin(R)) blk: {
+                    const up = std.math.floatFractionalBits(R) + 2;
+                    const au = T{ .re = std.math.ldexp(a.re, up), .im = std.math.ldexp(a.im, up) };
+                    const aau = absT(au);
+                    break :blk T{ .re = au.re / aau, .im = au.im / aau };
+                } else T{ .re = a.re / aa, .im = a.im / aa };
+                const s = ops.mul(alpha, ops.conj(bs));
+                const rn = std.math.ldexp(nrm, e);
                 return .{
-                    .c = aa / nrm,
+                    .c = aas / nrm,
                     .s = .{ .re = s.re / nrm, .im = s.im / nrm },
-                    .r = .{ .re = alpha.re * nrm, .im = alpha.im * nrm },
+                    .r = .{ .re = alpha.re * rn, .im = alpha.im * rn },
                 };
             }
         }

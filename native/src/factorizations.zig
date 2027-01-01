@@ -206,6 +206,24 @@ pub inline fn factAbs2(comptime T: type, x: T) FactorOps(T).RealScalar {
     return FactorOps(T).abs2Real(x);
 }
 
+/// z / |z| for a nonzero `z` with `absz = |z|`. A complex `z` below floatMin
+/// is first scaled by an exact power of two: its magnitude then carries only
+/// the few bits of a subnormal, so dividing by it gives a phase that is off
+/// unit modulus by up to ~5% (a real `z` needs no care: z/|z| is exactly
+/// +-1).
+pub fn factUnitPhase(comptime T: type, z: T, absz: FactorOps(T).RealScalar) T {
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    if (comptime @typeInfo(R) == .float and R != T) {
+        if (absz < std.math.floatMin(R)) {
+            const up = std.math.ldexp(@as(R, 1), std.math.floatFractionalBits(R) + 2);
+            const zs = ops.mul(z, ops.fromReal(up));
+            return ops.div(zs, ops.fromReal(ops.absVal(zs)));
+        }
+    }
+    return ops.div(z, ops.fromReal(absz));
+}
+
 inline fn factVW(comptime R: type) usize {
     return if (R == f32 or R == f64)
         blas3_config.arch.lanesOf(R)
@@ -1374,7 +1392,7 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
     const sigma = if (Rops.isZero(aabs))
         ops.neg(ops.fromReal(nrm))
     else
-        ops.neg(ops.mul(ops.div(alpha, ops.fromReal(aabs)), ops.fromReal(nrm)));
+        ops.neg(ops.mul(factUnitPhase(T, alpha, aabs), ops.fromReal(nrm)));
     const beta = ops.sub(alpha, sigma);
     x[0] = ops.one();
     if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
@@ -1876,8 +1894,10 @@ fn qrPivotedFast(
     const allocator = ws.allocator;
     const norms = try allocator.alloc(R, n);
     defer allocator.free(norms);
-    const orig2 = try allocator.alloc(R, n);
-    defer allocator.free(orig2);
+    // Norm of each column when it was last computed directly (LAPACK vn2),
+    // kept unsquared like `norms`.
+    const vn2 = try allocator.alloc(R, n);
+    defer allocator.free(vn2);
     const lost_link = try allocator.alloc(usize, n);
     defer allocator.free(lost_link);
     @memset(lost_link, std.math.maxInt(usize));
@@ -1899,7 +1919,7 @@ fn qrPivotedFast(
     while (ii < n) : (ii += 1) {
         const v = factColNorm(T, base, ld, 0, m, ii);
         norms[ii] = v;
-        orig2[ii] = Rops.mul(v, v);
+        vn2[ii] = v;
     }
 
     const NONE = std.math.maxInt(usize);
@@ -1934,9 +1954,9 @@ fn qrPivotedFast(
                 const tn = norms[offset + k];
                 norms[offset + k] = norms[offset + best];
                 norms[offset + best] = tn;
-                const to2 = orig2[offset + k];
-                orig2[offset + k] = orig2[offset + best];
-                orig2[offset + best] = to2;
+                const to2 = vn2[offset + k];
+                vn2[offset + k] = vn2[offset + best];
+                vn2[offset + best] = to2;
                 var jj: usize = 0;
                 while (jj < k) : (jj += 1) {
                     const ia = best + jj * ldF;
@@ -2047,13 +2067,19 @@ fn qrPivotedFast(
                         // LAPACK xLAQPS downdate on unsquared norms: the
                         // column is "lost" (recomputed) once cancellation
                         // would leave less than sqrt(eps) of its last
-                        // computed norm squared.
+                        // computed norm squared. The ratio vn1 / vn2 (<= 1)
+                        // is squared, not the norms: vn1^2 overflows past
+                        // sqrt(floatMax) (1.8e19 in f32) and underflows below
+                        // sqrt(floatMin), and the test then flagged every
+                        // column as lost on every step (an O(m) norm
+                        // recomputation and a panel break each).
                         const vn1 = norms[cg];
                         const r = Rops.div(ops.absVal(acc), vn1);
                         var temp = Rops.mul(Rops.add(Rops.one(), r), Rops.sub(Rops.one(), r));
                         if (Rops.leReal(temp, Rops.zero())) temp = Rops.zero();
-                        const temp2 = Rops.mul(temp, Rops.mul(vn1, vn1));
-                        if (Rops.leReal(temp2, Rops.mul(tol, orig2[cg]))) {
+                        const ratio = Rops.div(vn1, vn2[cg]);
+                        const temp2 = Rops.mul(temp, Rops.mul(ratio, ratio));
+                        if (Rops.leReal(temp2, tol)) {
                             lost_link[cg] = lost_head;
                             lost_head = cg;
                         } else {
@@ -2079,7 +2105,7 @@ fn qrPivotedFast(
             lost_head = lost_link[ci];
             const v = factColNorm(T, base, ld, kend, m - kend, ci);
             norms[ci] = v;
-            orig2[ci] = Rops.mul(v, v);
+            vn2[ci] = v;
         }
         offset = kend;
         if (kb == 0) break;
@@ -4311,6 +4337,65 @@ test "dense factorization: cholesky fails an infinite diagonal pivot" {
                 try testing.expectError(error.NotPositiveDefinite, choleskyFactor(T, &ws, aref, lmut, false, true, true, 1, &info));
                 try testing.expectEqual(cs.info, info);
             }
+        }
+    }
+}
+
+// A subnormal complex diagonal entry over a normal column: |alpha| carries
+// only a subnormal's few bits, and the reflector's alpha / |alpha| was off
+// unit modulus, so |R[0,0]| came out ~4% below the column norm (1.0714 for
+// sqrt(1.25)). Unpivoted and pivoted QR share the reflector.
+test "dense factorization: qr of a column with a subnormal complex diagonal" {
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64 }) |T| {
+        const R = FactorOps(T).RealScalar;
+        const tm = std.math.floatTrueMin(R);
+        const Bl = jabr.Blas3(T);
+        var ws = try Bl.Workspace.init(testing.allocator, testing.io, 1);
+        defer ws.deinit();
+        const x0 = compactTestScalar(T, 0, 0);
+        var A = [_]T{ x0, compactTestScalar(T, 1, 0), compactTestScalar(T, 0, 0.5) };
+        if (T == f32 or T == f64) {
+            A[0] = 3 * tm;
+            A[2] = 0.5;
+        } else A[0] = .{ .re = 3 * tm, .im = 6 * tm };
+        const want = @sqrt(@as(R, 1.25));
+        for ([_]bool{ false, true }) |pivot| {
+            var out: [3]T = undefined;
+            var tau: [1]T = undefined;
+            var piv: [1]usize = undefined;
+            var info: usize = 0;
+            try qrFactor(T, .zero, &ws, .{ .ptr = &A, .rows = 3, .cols = 1, .ld = 3, .layout = .col_major }, .{ .ptr = &out, .rows = 3, .cols = 1, .ld = 3, .layout = .col_major }, &tau, &piv, pivot, 1, &info);
+            try testing.expectApproxEqRel(want, FactorOps(T).absVal(out[0]), 4 * std.math.floatEps(R));
+        }
+    }
+}
+
+// Column norms past sqrt(floatMax) (f32: 1.8e19): the downdate squares the
+// ratio of norms, not the norms, and the factorization stays exact.
+test "dense factorization: pivoted qr with column norms near floatMax" {
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64 }) |T| {
+        const R = FactorOps(T).RealScalar;
+        const sc: R = std.math.floatMax(R) / 8;
+        const Bl = jabr.Blas3(T);
+        var ws = try Bl.Workspace.init(testing.allocator, testing.io, 1);
+        defer ws.deinit();
+        const m = 6;
+        const n = 5;
+        var A: [m * n]T = undefined;
+        for (0..n) |j| for (0..m) |i| {
+            const v: R = @as(R, @floatFromInt((i * 7 + j * 3) % 11)) / 11 - 0.4;
+            A[i + j * m] = compactTestScalar(T, v * sc, if (i == j) 0.1 * sc else 0);
+        };
+        var out: [m * n]T = undefined;
+        var tau: [n]T = undefined;
+        var piv: [n]usize = undefined;
+        var info: usize = 0;
+        try qrFactor(T, .zero, &ws, .{ .ptr = &A, .rows = m, .cols = n, .ld = m, .layout = .col_major }, .{ .ptr = &out, .rows = m, .cols = n, .ld = m, .layout = .col_major }, &tau, &piv, true, 1, &info);
+        var k: usize = 0;
+        while (k < n) : (k += 1) {
+            const d = FactorOps(T).absVal(out[k + k * m]);
+            try testing.expect(std.math.isFinite(d) and d > 0);
+            if (k > 0) try testing.expect(d <= FactorOps(T).absVal(out[(k - 1) + (k - 1) * m]) * (1 + 16 * std.math.floatEps(R)));
         }
     }
 }

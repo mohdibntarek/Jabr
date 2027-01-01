@@ -101,9 +101,31 @@ fn Methods(comptime Self: type, comptime Real: type) type {
         }
         /// Smith's scaled division: avoids the spurious overflow/underflow of
         /// forming |b|^2 directly (e.g. TRSM with tiny or huge diagonals).
-        pub inline fn div(a: Self, b: Self) Self {
+        pub inline fn div(a_in: Self, b_in: Self) Self {
+            if (b_in.im == 0) return .{ .re = a_in.re / b_in.re, .im = a_in.im / b_in.re };
+            if (b_in.re == 0) return .{ .re = a_in.im / b_in.im, .im = -a_in.re / b_in.im };
+            // Smith's denominator |b|max + |b|min * r and numerators
+            // a.x + a.y * r reach twice their largest operand: halve operands
+            // beyond floatMax / 2 first (exact), or 1 / (1e308 + 1e308i)
+            // came out 0 and (1e308 + 1e308i) / (1 + i) infinite.
+            const half_max = std.math.floatMax(Real) / 2;
+            var a = a_in;
+            var b = b_in;
+            var post: Real = 1;
+            if (@max(@abs(b.re), @abs(b.im)) > half_max) {
+                b = .{ .re = b.re * 0.5, .im = b.im * 0.5 };
+                a = .{ .re = a.re * 0.5, .im = a.im * 0.5 };
+            }
+            if (@max(@abs(a.re), @abs(a.im)) > half_max) {
+                a = .{ .re = a.re * 0.5, .im = a.im * 0.5 };
+                post = 2;
+            }
+            const q = smith(a, b);
+            if (post == 1) return q;
+            return .{ .re = q.re * post, .im = q.im * post };
+        }
+        inline fn smith(a: Self, b: Self) Self {
             if (@abs(b.re) >= @abs(b.im)) {
-                if (b.im == 0) return .{ .re = a.re / b.re, .im = a.im / b.re };
                 const r = b.im / b.re;
                 const den = b.re + b.im * r;
                 return .{
@@ -179,6 +201,31 @@ test "complex division is scaled (no spurious overflow/underflow)" {
         const q = c[0].div(c[1]);
         try std.testing.expectApproxEqRel(c[2].re, q.re, 1e-14);
         try std.testing.expectApproxEqAbs(c[2].im, q.im, 1e-14 * @max(1, @abs(c[2].im)));
+    }
+}
+
+// Operands within a factor 2 of floatMax: Smith's denominator and
+// numerators overflowed (1 / (1e308 + 1e308i) was 0, so an LU pivot like
+// that zeroed its multipliers; (1e308 + 1e308i) / (1 + i) was infinite).
+test "complex division near floatMax" {
+    inline for (.{ f32, f64 }) |Re| {
+        const C = Complex(Re);
+        const h = std.math.floatMax(Re) * 0.6;
+        const tol = 8 * std.math.floatEps(Re);
+        const cases = [_][3]C{
+            .{ .{ .re = h, .im = h }, .{ .re = h, .im = h }, .{ .re = 1, .im = 0 } },
+            .{ .{ .re = h, .im = h }, .{ .re = 1, .im = 1 }, .{ .re = h, .im = 0 } },
+            .{ .{ .re = h, .im = -h }, .{ .re = 2, .im = -2 }, .{ .re = h / 2, .im = 0 } },
+            .{ .{ .re = h, .im = 0 }, .{ .re = h, .im = h }, .{ .re = 0.5, .im = -0.5 } },
+            .{ .{ .re = h / 8, .im = 0 }, .{ .re = h, .im = h / 2 }, .{ .re = 0.1, .im = -0.05 } },
+            .{ .{ .re = 1, .im = 0 }, .{ .re = h, .im = h }, .{ .re = 0.5 / h, .im = -0.5 / h } },
+        };
+        for (cases) |c| {
+            const q = c[0].div(c[1]);
+            const scale = @max(@abs(c[2].re), @abs(c[2].im));
+            try std.testing.expect(@abs(q.re - c[2].re) <= tol * scale);
+            try std.testing.expect(@abs(q.im - c[2].im) <= tol * scale);
+        }
     }
 }
 

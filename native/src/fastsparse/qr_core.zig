@@ -198,8 +198,17 @@ fn scaledNorm2(v: []const Real) Real {
     }
     if (scale == 0) return 0;
     if (!std.math.isFinite(scale)) return scale;
-    const inv = 1 / scale;
     var s: Real = 0;
+    if (scale < std.math.floatMin(Real)) {
+        // 1/scale overflows for a deep-subnormal scale (the norm came out
+        // infinite): divide instead.
+        for (v) |x| {
+            const y = x / scale;
+            s = @mulAdd(Real, y, y, s);
+        }
+        return scale * @sqrt(s);
+    }
+    const inv = 1 / scale;
     for (v) |x| {
         const y = x * inv;
         s = @mulAdd(Real, y, y, s);
@@ -216,8 +225,16 @@ fn scaledNormSupport(x: []const Real, sup: []const usize) Real {
     }
     if (scale == 0) return 0;
     if (!std.math.isFinite(scale)) return scale;
-    const inv = 1 / scale;
     var s: Real = 0;
+    if (scale < std.math.floatMin(Real)) {
+        // As in scaledNorm2: 1/scale would overflow.
+        for (sup) |r| {
+            const y = x[r] / scale;
+            s = @mulAdd(Real, y, y, s);
+        }
+        return scale * @sqrt(s);
+    }
+    const inv = 1 / scale;
     for (sup) |r| {
         const y = x[r] * inv;
         s = @mulAdd(Real, y, y, s);
@@ -1213,9 +1230,14 @@ fn simplicialQr(
         var sigma: Real = 0;
         var tauk: Real = 0;
         var inv_beta: Real = 0;
+        // |beta| >= nrm; below floatMin its reciprocal can overflow, so the
+        // reflector tail is divided instead (LAPACK's sfmin guard).
+        var beta: Real = 0;
+        var beta_tiny = false;
         if (nrm != 0) {
             sigma = if (alpha == 0) nrm else -(alpha / @abs(alpha)) * nrm;
-            const beta = alpha - sigma;
+            beta = alpha - sigma;
+            beta_tiny = @abs(beta) < std.math.floatMin(Real);
             inv_beta = 1 / beta;
             tauk = 1 + @abs(alpha) / nrm;
         }
@@ -1241,7 +1263,7 @@ fn simplicialQr(
         var run_cur_len: usize = 1;
         if (nrm != 0) {
             for (sup_buf[1..sup_len]) |r| {
-                const v = x[r] * inv_beta;
+                const v = if (beta_tiny) x[r] / beta else x[r] * inv_beta;
                 x[r] = 0;
                 if (v == 0) continue;
                 vi_alloc[vpos] = @intCast(r);
@@ -3308,6 +3330,28 @@ test "householder: zero tail, sign convention, orthogonality" {
     try testing.expectEqual(@as(Real, 0), hz.sigma);
     try testing.expectEqual(@as(Real, 0), hz.tau);
     try testing.expectEqual(@as(Real, 1), z[0]);
+}
+
+// Deep-subnormal columns: 1/scale overflowed in the scaled norms (the
+// norm, and with it R[k,k], came out infinite) and 1/beta in the simplicial
+// reflector tail.
+test "QR of a deep-subnormal column stays finite" {
+    const allocator = testing.allocator;
+    const tm = std.math.floatTrueMin(Real);
+    var x = [_]Real{ 3 * tm, 4 * tm };
+    try testing.expectEqual(5 * tm, scaledNorm2(&x));
+    const sup = [_]usize{ 0, 1 };
+    try testing.expectEqual(5 * tm, scaledNormSupport(&x, &sup));
+    const hh = householder(&x, 0, 2);
+    try testing.expectEqual(-5 * tm, hh.sigma);
+    // 2x2 [3 tm, 1; 4 tm, 0]: R[0,0] = -5 tm, finite V and R.
+    const vals = [_]Real{ 3 * tm, 1, 4 * tm, 0 };
+    var t = try makeCsc(allocator, 2, 2, &vals);
+    defer t.deinit(allocator);
+    var f = try qr(allocator, t.a, .{ .method = .simplicial, .ordering = .natural });
+    defer f.deinit();
+    try testing.expectEqual(5 * tm, @abs(f.diagonal(0)));
+    try testing.expect(std.math.isFinite(f.diagonal(1)) and f.diagonal(1) != 0);
 }
 
 test "simplicial QR: tall reconstruction, orthogonality, rank, solve" {

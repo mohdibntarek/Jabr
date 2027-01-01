@@ -200,17 +200,23 @@ pub inline fn fma(comptime T: type, a: T, b: T, c: T) T {
 
 /// `(pr, pi)` with `1/(dr + i*di) == pr - i*pi`, by Smith's ratio method so a
 /// tiny or huge complex TRSM diagonal does not overflow/underflow `dr^2 + di^2`.
-/// Limit: for |d| within about 2x of the largest float, `den` can still
-/// overflow (giving 0), and above ~2^1022 (f64) the reciprocal is subnormal.
-inline fn complexRecipParts(dr: anytype, di: @TypeOf(dr)) [2]@TypeOf(dr) {
+/// `den` reaches twice the larger part, so a diagonal beyond floatMax / 2 is
+/// halved first (exact) and the reciprocal halved back; before, `den`
+/// overflowed and the reciprocal came out 0. Above ~2^1022 (f64) the
+/// reciprocal is necessarily subnormal.
+inline fn complexRecipParts(dr_in: anytype, di_in: @TypeOf(dr_in)) [2]@TypeOf(dr_in) {
+    const R = @TypeOf(dr_in);
+    const s: R = if (@max(@abs(dr_in), @abs(di_in)) > std.math.floatMax(R) / 2) 0.5 else 1;
+    const dr = dr_in * s;
+    const di = di_in * s;
     if (@abs(di) <= @abs(dr)) {
         const r = di / dr;
         const den = dr + di * r;
-        return .{ 1.0 / den, r / den };
+        return .{ s / den, s * r / den };
     }
     const r = dr / di;
     const den = di + dr * r;
-    return .{ r / den, 1.0 / den };
+    return .{ s * r / den, s / den };
 }
 
 /// Shuffle mask taking the even (`odd = false`) or odd lanes of `a` followed
@@ -15186,7 +15192,9 @@ test "complex TRSM with tiny or huge diagonals stays finite" {
     const B = Blas3(ComplexF64);
     var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
     defer ws.deinit();
-    for ([_]f64{ 1e-170, 1e200 }) |d| {
+    // 1e308 (parts within 2x of floatMax): Smith's denominator overflowed
+    // and the diagonal's reciprocal came out 0.
+    for ([_]f64{ 1e-170, 1e200, 1e308 }) |d| {
         var l = [_]ComplexF64{.{ .re = d, .im = d }};
         var x = [_]ComplexF64{.{ .re = d, .im = d }};
         try B.trsmRaw(&ws, .left, .lower, .no, .non_unit, &l, 1, &x, 1, 1, 1, .{ .re = 1, .im = 0 }, 1);
@@ -15195,6 +15203,24 @@ test "complex TRSM with tiny or huge diagonals stays finite" {
         x = .{.{ .re = d, .im = d }};
         try B.trsmRaw(&ws, .right, .upper, .no, .non_unit, &l, 1, &x, 1, 1, 1, .{ .re = 1, .im = 0 }, 1);
         try std.testing.expectApproxEqRel(@as(f64, 1), x[0].re, 1e-14);
+    }
+    // The blocked kernels precompute diagonal reciprocals (complexRecipParts).
+    const nb = 24;
+    var lb: [nb * nb]ComplexF64 = undefined;
+    var xb: [nb * nb]ComplexF64 = undefined;
+    for ([_]f64{ 1e-170, 1e200, 1e308 }) |d| {
+        for ([_]Side{ .left, .right }) |side| {
+            for ([_]Uplo{ .lower, .upper }) |uplo| {
+                @memset(&lb, .{ .re = 0, .im = 0 });
+                for (0..nb) |i| lb[i * nb + i] = .{ .re = d, .im = d };
+                @memset(&xb, .{ .re = d, .im = d });
+                try B.trsmRaw(&ws, side, uplo, .no, .non_unit, &lb, nb, &xb, nb, nb, nb, .{ .re = 1, .im = 0 }, 1);
+                for (xb) |v| {
+                    try std.testing.expectApproxEqRel(@as(f64, 1), v.re, 1e-14);
+                    try std.testing.expectApproxEqAbs(@as(f64, 0), v.im, 1e-14);
+                }
+            }
+        }
     }
 }
 

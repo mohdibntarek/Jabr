@@ -8,6 +8,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const factor_ops = @import("factor_ops.zig");
+const fact = @import("factorizations.zig");
 const FactorOps = factor_ops.FactorOps;
 
 pub const IndexBase = enum { zero, one };
@@ -1062,11 +1063,14 @@ pub fn qrFactor(
         }
         var nrm = Rops.zero();
         if (!Rops.isZero(scale)) {
+            // Divide when 1/scale would overflow (a column below floatMin):
+            // multiplying by an infinite reciprocal made R[k,k] infinite.
+            const tiny = if (comptime @typeInfo(R) == .float) scale < std.math.floatMin(R) else false;
             const invs = Rops.div(Rops.one(), scale);
             var ss = Rops.zero();
             i = k;
             while (i < m) : (i += 1) {
-                const yv = ops.mul(x[i], ops.fromReal(invs));
+                const yv = if (tiny) ops.div(x[i], ops.fromReal(scale)) else ops.mul(x[i], ops.fromReal(invs));
                 ss = Rops.add(ss, ops.abs2Real(yv));
             }
             nrm = Rops.mul(scale, Rops.sqrtVal(ss));
@@ -1083,7 +1087,7 @@ pub fn qrFactor(
             if (Rops.isZero(mag)) {
                 sigma = ops.fromReal(nrm);
             } else {
-                const sign = ops.div(alpha, ops.fromReal(mag));
+                const sign = fact.factUnitPhase(T, alpha, mag);
                 sigma = ops.neg(ops.mul(sign, ops.fromReal(nrm)));
             }
             const beta = ops.sub(alpha, sigma);
@@ -1803,5 +1807,41 @@ test "sparse generic path: f64/f32/complex agree with the f64 reference and the 
                 try testing.expectApproxEqAbs(xe[k + n], xc[k].im, 1e-8 * (1 + @abs(xe[k + n])));
             }
         }
+    }
+}
+
+// Subnormal columns in the generic sparse QR: 1/scale overflowed for a
+// column below 1/floatMax (R[k,k] came out infinite), and a subnormal
+// complex diagonal over a normal column got a phase off unit modulus, so
+// |R[k,k]| missed the column norm by ~4%.
+test "sparse qr: subnormal columns and diagonals" {
+    const allocator = testing.allocator;
+    const C32 = @import("complex.zig").Complex(f32);
+    const C64 = @import("complex.zig").Complex(f64);
+    inline for (.{ f32, f64, C32, C64 }) |T| {
+        const ops = FactorOps(T);
+        const R = ops.RealScalar;
+        const tm = std.math.floatTrueMin(R);
+        const mk = struct {
+            fn f(re: R, im: R) T {
+                return if (comptime R == T) re else .{ .re = re, .im = im };
+            }
+        }.f;
+        // Column 0 = [3 tm, 4 tm] (norm 5 tm); column 1 = [(3 tm, 6 tm), 1, 0.5i]
+        // (norm sqrt(1.25) for complex, [3 tm, 1, 0.5] for real).
+        const cp = [_]usize{ 0, 2, 5 };
+        const rv = [_]usize{ 0, 1, 0, 1, 2 };
+        const xv = [_]T{ mk(3 * tm, 0), mk(4 * tm, 0), mk(3 * tm, 6 * tm), mk(1, 0), if (comptime R == T) 0.5 else mk(0, 0.5) };
+        // Separate 3x1 matrices so each column is factored first.
+        const a0 = SparseMatrixView(T){ .rows = 2, .cols = 1, .colptr = cp[0..2], .rowval = rv[0..2], .nzval = xv[0..2] };
+        const cp1 = [_]usize{ 0, 3 };
+        const a1 = SparseMatrixView(T){ .rows = 3, .cols = 1, .colptr = &cp1, .rowval = rv[2..5], .nzval = xv[2..5] };
+        var f0 = try qrFactor(T, .zero, allocator, a0);
+        defer f0.deinit(allocator);
+        try testing.expectEqual(5 * tm, ops.absVal(f0.Rx[0]));
+        var f1 = try qrFactor(T, .zero, allocator, a1);
+        defer f1.deinit(allocator);
+        const want = @sqrt(@as(R, 1.25));
+        try testing.expectApproxEqRel(want, ops.absVal(f1.Rx[0]), 4 * std.math.floatEps(R));
     }
 }
