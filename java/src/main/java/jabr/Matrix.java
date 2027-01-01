@@ -46,7 +46,7 @@ public final class Matrix {
     public static Matrix array(double[][] values) { return new Matrix(values); }
 
     public static Matrix fromFlat(double[] values, int rows, int cols) {
-        if (values.length != rows * cols) throw new IllegalArgumentException("data length mismatch");
+        if (values.length != (long) rows * cols) throw new IllegalArgumentException("data length mismatch");
         Matrix m = new Matrix(rows, cols);
         for (int i = 0; i < values.length; ++i) m.flatSet(i, values[i]);
         return m;

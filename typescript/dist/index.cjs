@@ -1969,6 +1969,8 @@ function initMatrix(target, forcedLayout, args) {
     ld = opts.ld ?? (layout === 0 ? cols : rows);
     validateShape(rows, cols, ld, layout, target.constructor.name);
     offset = opts.offset ?? 0;
+    if (!Number.isInteger(offset) || offset < 0)
+      throw new RangeError("offset must be a non-negative integer");
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
     if (opts.copy === true) {
@@ -1993,6 +1995,8 @@ function initMatrix(target, forcedLayout, args) {
     ld = opts.ld ?? (layout === 0 ? cols : rows);
     validateShape(rows, cols, ld, layout, target.constructor.name);
     offset = opts.offset ?? 0;
+    if (!Number.isInteger(offset) || offset < 0)
+      throw new RangeError("offset must be a non-negative integer");
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
     data = new (typedArrayFor(dtype))(required);

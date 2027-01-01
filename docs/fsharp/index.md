@@ -41,8 +41,8 @@ builds `libjabr` automatically:
    directory and the application's parent directories are never searched.
    That path is the build machine's, so a discovered tree, its parent and the
    directories above them must be owned by you (or root) and not writable by
-   other users (on Windows: owned by you, Administrators, SYSTEM or
-   TrustedInstaller), or loading fails with an error naming `JABR_NATIVE_DIR` and
+   other users (on Windows: owned by you, Administrators, SYSTEM or TrustedInstaller, and
+   not writable by anyone else under their access control lists), or loading fails with an error naming `JABR_NATIVE_DIR` and
    `JABR_LIB`. Its `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when fresh
    relative to `native/build.zig`, `native/include/jabr.h` and
    `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `libjabr.types`.

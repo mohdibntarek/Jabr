@@ -323,8 +323,14 @@ inline bool is_native_dir(const std::filesystem::path& dir) {
 // by a group other than this user's private one; above the parent, a sticky
 // directory owned by root or this user (such as /tmp) is fine, and in a user
 // namespace so is the overflow user (nobody) that unmapped owners show as.
-// On Windows each must be owned, by SID, by this user, Administrators,
-// SYSTEM or TrustedInstaller. "" when trusted, otherwise why not.
+// On Windows, as in native/tools/fetch-zig.ps1 (the same rules in every
+// binding): the tree and its parent must be owned, by SID, by this user,
+// Administrators, SYSTEM or TrustedInstaller, and no allow entry in their
+// DACL (inherit-only ones included) may grant write, delete or ACL rights
+// (the script's $writeMask) to anyone else but CREATOR OWNER; each directory
+// above them may also be owned by LOCAL or NETWORK SERVICE (GitHub's runners
+// have NETWORK SERVICE own D:\), and only rename rights ($renameMask) in
+// entries that apply to it count. "" when trusted, otherwise why not.
 #ifdef _WIN32
 inline std::string sid_string(PSID sid) {
     LPWSTR s = nullptr;
@@ -353,25 +359,69 @@ inline std::string current_user_sid() {
     return out;
 }
 
-inline std::string untrusted_path(const std::filesystem::path& p, bool, const std::string& me) {
-    PSID owner = nullptr;
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    const DWORD rc =
-        GetNamedSecurityInfoW(const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT,
-                              OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd);
-    if (rc != ERROR_SUCCESS)
-        return "the owner of " + p.string() + " could not be read (error " + std::to_string(rc) +
-               ")";
-    const std::string sid = sid_string(owner);
-    LocalFree(sd);
-    // SYSTEM, Administrators, TrustedInstaller.
+// SYSTEM, Administrators, TrustedInstaller, this user and, above the
+// parent, LOCAL SERVICE and NETWORK SERVICE.
+inline bool trusted_sid(const std::string& sid, bool ancestor, const std::string& me) {
     for (const char* ok : {"S-1-5-18", "S-1-5-32-544",
-                           "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212"})
+                           "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"})
         if (sid == ok)
-            return "";
-    if (!sid.empty() && sid == me)
-        return "";
-    return p.string() + " is owned by another account (" + (sid.empty() ? "unknown" : sid) + ")";
+            return true;
+    if (ancestor && (sid == "S-1-5-19" || sid == "S-1-5-20"))
+        return true;
+    return !sid.empty() && sid == me;
+}
+
+inline std::string untrusted_acl(const std::filesystem::path& p, bool ancestor, const std::string& me,
+                                 PSID owner, PACL dacl) {
+    const std::string sid = sid_string(owner);
+    if (!trusted_sid(sid, ancestor, me))
+        return p.string() + " is owned by another account (" + (sid.empty() ? "unknown" : sid) +
+               ")";
+    if (dacl == nullptr)
+        return p.string() + " has no access control list, so everyone can write to it";
+    // fetch-zig.ps1's $renameMask and $writeMask.
+    const DWORD mask = ancestor ? 0x500D0040 : 0x500D0156;
+    for (DWORD i = 0; i < dacl->AceCount; ++i) {
+        void* ace = nullptr;
+        if (!GetAce(dacl, i, &ace))
+            return "the access control list of " + p.string() + " could not be read";
+        const auto* header = static_cast<const ACE_HEADER*>(ace);
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE ||
+            header->AceType == ACCESS_DENIED_CALLBACK_ACE_TYPE)
+            continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE &&
+            header->AceType != ACCESS_ALLOWED_CALLBACK_ACE_TYPE)
+            return p.string() + " has an access control entry of unsupported type " +
+                   std::to_string(header->AceType);
+        // Inherit-only entries apply to what is inside, not to an ancestor.
+        if (ancestor && (header->AceFlags & INHERIT_ONLY_ACE))
+            continue;
+        const auto* allow = static_cast<const ACCESS_ALLOWED_ACE*>(ace);
+        if ((allow->Mask & mask) == 0)
+            continue;
+        const std::string who =
+            sid_string(const_cast<PSID>(static_cast<const void*>(&allow->SidStart)));
+        if (who != "S-1-3-0" && !trusted_sid(who, ancestor, me))
+            return (who.empty() ? std::string("an unreadable account") : who) +
+                   (ancestor ? " can rename or replace " : " can write to ") + p.string();
+    }
+    return "";
+}
+
+inline std::string untrusted_path(const std::filesystem::path& p, bool ancestor,
+                                  const std::string& me) {
+    PSID owner = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc = GetNamedSecurityInfoW(
+        const_cast<wchar_t*>(p.c_str()), SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &sd);
+    if (rc != ERROR_SUCCESS)
+        return "the owner and permissions of " + p.string() + " could not be read (error " +
+               std::to_string(rc) + ")";
+    std::string why = untrusted_acl(p, ancestor, me, owner, dacl);
+    LocalFree(sd);
+    return why;
 }
 #else
 // The overflow uid inside a user namespace (anything but the identity map),

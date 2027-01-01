@@ -55,8 +55,8 @@ architecture or link-time library filename. On first use (or `jabr.Load()`):
    directory, the executable's directory or other parent directories, where
    anyone could plant a `native/` tree. That path is the build machine's, so a discovered tree, its parent and the
    directories above them must be owned by you (or root) and not writable by
-   other users (on Windows: owned by you, Administrators, SYSTEM or
-   TrustedInstaller), or loading fails with an error naming `JABR_NATIVE_DIR` and
+   other users (on Windows: owned by you, Administrators, SYSTEM or TrustedInstaller, and
+   not writable by anyone else under their access control lists), or loading fails with an error naming `JABR_NATIVE_DIR` and
    `JABR_LIB`. It then checks
    `native/zig-out/lib/libjabr.*`, and compares its mtime against
    `native/src/**/*.zig`, `build.zig` and `jabr.h`. A fresh existing library is

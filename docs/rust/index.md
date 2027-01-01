@@ -83,7 +83,8 @@ otherwise loading is an error. The library `build.rs` found is recorded as a
 build-machine path, which a program shipped elsewhere checks on every machine
 it runs on, so it is loaded only if it, its directory and the directories above
 them are owned by you (or root) and not writable by other users (on Windows:
-owned by you, Administrators, SYSTEM or TrustedInstaller); otherwise loading fails
+owned by you, Administrators, SYSTEM or TrustedInstaller, and not writable by
+anyone else under their access control lists); otherwise loading fails
 with an error (set `JABR_LIB`) rather than falling back to another library. Only `dl`/`kernel32` are linked. Requesting an
 uncompiled scalar type returns a clear error when constructing a workspace.
 

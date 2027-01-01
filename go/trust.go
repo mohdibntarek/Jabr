@@ -14,8 +14,11 @@ import (
 // by other users or by a group other than this user's private one; above
 // the parent, a sticky directory owned by root or this user (such as /tmp)
 // is fine, and inside a user namespace so is the overflow user (nobody) that
-// unmapped owners show as. On Windows each must be owned, by SID, by this
-// user, Administrators, SYSTEM or TrustedInstaller.
+// unmapped owners show as. On Windows, as in native/tools/fetch-zig.ps1,
+// each must be owned, by SID, by this user, Administrators, SYSTEM or
+// TrustedInstaller (above the parent also LOCAL or NETWORK SERVICE), and no
+// allow entry in its DACL may give anyone else write, delete or ACL rights
+// (above the parent, rename rights in entries that apply to it).
 func requireTrusted(dir string) error {
 	var why string
 	resolved, err := filepath.EvalSymlinks(dir)

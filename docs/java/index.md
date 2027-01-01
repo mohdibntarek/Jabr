@@ -41,7 +41,8 @@ prebuilt library.
    `JABR_NATIVE_DIR` is used. Because the classes can be anywhere, a
    discovered tree, its parent and the directories above them must be owned
    by you (or root) and not writable by other users (on Windows: owned by
-   you, Administrators, SYSTEM or TrustedInstaller, compared by SID), or
+   you, Administrators, SYSTEM or TrustedInstaller, compared by SID, and not
+   writable by anyone else under their access control lists), or
    loading fails; the
    working directory is never searched. Its
    `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it

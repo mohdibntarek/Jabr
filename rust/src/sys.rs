@@ -273,8 +273,12 @@ fn absolute(p: PathBuf) -> PathBuf {
 /// writable by other users or by a group other than this user's private one;
 /// above the library's directory, a sticky directory owned by root or this
 /// user (such as `/tmp`) is fine, and inside a user namespace so is the
-/// overflow user (nobody) that unmapped owners show as. On Windows each must
-/// be owned, by SID, by this user, Administrators, SYSTEM or TrustedInstaller.
+/// overflow user (nobody) that unmapped owners show as. On Windows, as in
+/// native/tools/fetch-zig.ps1, each must be owned, by SID, by this user,
+/// Administrators, SYSTEM or TrustedInstaller (above the library's directory
+/// also LOCAL or NETWORK SERVICE), and no allow entry in its DACL may give
+/// anyone else write, delete or ACL rights (above the library's directory,
+/// rename rights in entries that apply to it).
 /// `None` when trusted, otherwise why not.
 mod trust {
     use std::path::Path;
@@ -434,6 +438,10 @@ mod trust {
         }
         const SE_FILE_OBJECT: i32 = 1;
         const OWNER_SECURITY_INFORMATION: u32 = 1;
+        const DACL_SECURITY_INFORMATION: u32 = 4;
+        // fetch-zig.ps1's $writeMask and $renameMask.
+        const WRITE_MASK: u32 = 0x500D_0156;
+        const RENAME_MASK: u32 = 0x500D_0040;
         const TOKEN_QUERY: u32 = 8;
         const TOKEN_USER: i32 = 1;
         // SYSTEM, Administrators and TrustedInstaller (their names are
@@ -441,8 +449,15 @@ mod trust {
         const TRUSTED: [&str; 3] = [
             "S-1-5-18",
             "S-1-5-32-544",
-            "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212",
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
         ];
+        // Those, this user and, above the library's directory, LOCAL SERVICE
+        // and NETWORK SERVICE.
+        let trusted = |sid: &str, ancestor: bool, me: &str| {
+            TRUSTED.contains(&sid)
+                || (ancestor && (sid == "S-1-5-19" || sid == "S-1-5-20"))
+                || (!sid.is_empty() && sid == me)
+        };
 
         unsafe fn sid_string(sid: *mut c_void) -> Option<String> {
             let mut text: *mut u16 = std::ptr::null_mut();
@@ -481,39 +496,116 @@ mod trust {
                 None => return Some("this process's user could not be read".to_string()),
             }
         };
-        walk(real, |p, _| {
+        // Why the owner or DACL at (owner, dacl) is not trusted, or None.
+        let check_acl = |p: &Path, ancestor: bool, owner: *mut c_void, dacl: *const u8| {
+            let sid = match unsafe { sid_string(owner) } {
+                Some(s) => s,
+                None => return Some(format!("the owner of {} could not be read", p.display())),
+            };
+            if !trusted(&sid, ancestor, &me) {
+                return Some(format!(
+                    "{} is owned by another account ({sid})",
+                    p.display()
+                ));
+            }
+            if dacl.is_null() {
+                return Some(format!(
+                    "{} has no access control list, so everyone can write to it",
+                    p.display()
+                ));
+            }
+            // ACL: revision, padding, AclSize, AceCount, padding. Each ACE:
+            // AceType, AceFlags, AceSize, Mask, SID.
+            let u16_at =
+                |off: usize| unsafe { dacl.add(off).cast::<u16>().read_unaligned() } as usize;
+            let (size, count) = (u16_at(2), u16_at(4));
+            let mask = if ancestor { RENAME_MASK } else { WRITE_MASK };
+            let malformed = || {
+                Some(format!(
+                    "the access control list of {} is malformed",
+                    p.display()
+                ))
+            };
+            let mut off = 8;
+            for _ in 0..count {
+                if off + 4 > size {
+                    return malformed();
+                }
+                let (kind, flags, ace_size) = (
+                    unsafe { *dacl.add(off) },
+                    unsafe { *dacl.add(off + 1) },
+                    u16_at(off + 2),
+                );
+                if ace_size < 4 || off + ace_size > size {
+                    return malformed();
+                }
+                let ace = off;
+                off += ace_size;
+                match kind {
+                    0x1 | 0xA => continue, // ACCESS_DENIED(_CALLBACK)
+                    0x0 | 0x9 => {}        // ACCESS_ALLOWED(_CALLBACK)
+                    _ => {
+                        return Some(format!(
+                            "{} has an access control entry of unsupported type {kind}",
+                            p.display()
+                        ))
+                    }
+                }
+                // Inherit-only entries apply to what is inside, not to an
+                // ancestor.
+                if ancestor && flags & 0x8 != 0 {
+                    continue;
+                }
+                if ace_size < 16 {
+                    return malformed();
+                }
+                let rights = unsafe { dacl.add(ace + 4).cast::<u32>().read_unaligned() };
+                if rights & mask == 0 {
+                    continue;
+                }
+                let who = unsafe { sid_string(dacl.add(ace + 8) as *mut c_void) }
+                    .unwrap_or_else(|| "an unreadable account".to_string());
+                if who != "S-1-3-0" && !trusted(&who, ancestor, &me) {
+                    let verb = if ancestor {
+                        "can rename or replace"
+                    } else {
+                        "can write to"
+                    };
+                    return Some(format!("{who} {verb} {}", p.display()));
+                }
+            }
+            None
+        };
+        walk(real, |p, ancestor| {
             let wide: Vec<u16> = p
                 .as_os_str()
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
             let mut owner: *mut c_void = std::ptr::null_mut();
+            let mut dacl: *mut c_void = std::ptr::null_mut();
             let mut sd: *mut c_void = std::ptr::null_mut();
             let rc = unsafe {
                 GetNamedSecurityInfoW(
                     wide.as_ptr(),
                     SE_FILE_OBJECT,
-                    OWNER_SECURITY_INFORMATION,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                     &mut owner,
                     std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    &mut dacl,
                     std::ptr::null_mut(),
                     &mut sd,
                 )
             };
             if rc != 0 {
                 return Some(format!(
-                    "the owner of {} could not be read (error {rc})",
+                    "the owner and permissions of {} could not be read (error {rc})",
                     p.display()
                 ));
             }
-            let sid = unsafe { sid_string(owner) };
+            let why = check_acl(p, ancestor, owner, dacl as *const u8);
             unsafe { LocalFree(sd) };
-            match sid {
-                Some(s) if s == me || TRUSTED.contains(&s.as_str()) => None,
-                Some(s) => Some(format!("{} is owned by another account ({s})", p.display())),
-                None => Some(format!("the owner of {} could not be read", p.display())),
-            }
+            why
         })
     }
 

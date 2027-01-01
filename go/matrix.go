@@ -37,6 +37,10 @@ func NewMatrixLayout[T Scalar](rows, cols int, layout Layout) *Matrix[T] {
 	if ld < 1 {
 		ld = 1
 	}
+	// rows*cols must not wrap to a small length behind large dimensions.
+	if rows > 0 && cols > math.MaxInt/rows {
+		panic(fmt.Sprintf("jabr: matrix dimensions (%d, %d) overflow int", rows, cols))
+	}
 	return &Matrix[T]{
 		Data:   make([]T, rows*cols),
 		Rows:   rows,
@@ -49,7 +53,7 @@ func NewMatrixLayout[T Scalar](rows, cols int, layout Layout) *Matrix[T] {
 // NewMatrixFromSlice copies a slice of length rows*cols into a row-major
 // matrix.
 func NewMatrixFromSlice[T Scalar](data []T, rows, cols int) (*Matrix[T], error) {
-	if rows < 0 || cols < 0 || len(data) != rows*cols {
+	if rows < 0 || cols < 0 || (rows > 0 && cols > math.MaxInt/rows) || len(data) != rows*cols {
 		return nil, &Error{
 			Op:     "NewMatrixFromSlice",
 			Status: StatusInvalidArgument,
@@ -91,11 +95,20 @@ func (m *Matrix[T]) validate(op string) error {
 	}
 	var need int
 	if rows > 0 && cols > 0 {
-		if layout == RowMajorLayout {
-			need = (rows-1)*ld + cols
-		} else {
-			need = (cols-1)*ld + rows
+		inner, outer := cols, rows
+		if layout == ColMajorLayout {
+			inner, outer = rows, cols
 		}
+		// A span past math.MaxInt would wrap negative and pass the length
+		// check below.
+		if outer > 1 && ld > (math.MaxInt-inner)/(outer-1) {
+			return &Error{
+				Op:     op,
+				Status: StatusInvalidArgument,
+				Err:    fmt.Errorf("a %dx%d matrix with leading dimension %d overflows the address space", rows, cols, ld),
+			}
+		}
+		need = (outer-1)*ld + inner
 	}
 	if len(m.Data) < need {
 		return &Error{

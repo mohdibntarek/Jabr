@@ -28,6 +28,9 @@
 #include <unistd.h>
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
 static int reason(char *why, size_t len, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -63,25 +66,66 @@ static void current_user_sid(char *out, size_t len) {
     CloseHandle(token);
 }
 
-/* Owned by this user, SYSTEM, Administrators or TrustedInstaller (by SID:
-   their names are localized). */
-static int untrusted_path(const wchar_t *p, const char *me, char *why, size_t len) {
-    static const char *const trusted[] = {
-        "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212"};
-    PSID owner = NULL;
-    PSECURITY_DESCRIPTOR sd = NULL;
-    char sid[256];
+/* SYSTEM, Administrators, TrustedInstaller (by SID: their names are
+   localized), this user and, above the tree's parent (ancestor), LOCAL
+   SERVICE and NETWORK SERVICE. */
+static int trusted_sid(const char *sid, int ancestor, const char *me) {
+    static const char *const trusted[] = {"S-1-5-18", "S-1-5-32-544",
+                                          "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"};
     size_t i;
-    DWORD rc = GetNamedSecurityInfoW(p, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL,
-                                     NULL, &sd);
-    if (rc != ERROR_SUCCESS) return reason(why, len, "the owner of %ls could not be read (error %lu)", p, (unsigned long)rc);
-    sid_string(owner, sid, sizeof(sid));
-    LocalFree(sd);
-    if (sid[0] == '\0') return reason(why, len, "the owner of %ls could not be read", p);
-    if (strcmp(sid, me) == 0) return 0;
     for (i = 0; i < sizeof(trusted) / sizeof(trusted[0]); i++)
-        if (strcmp(sid, trusted[i]) == 0) return 0;
-    return reason(why, len, "%ls is owned by another account (%s)", p, sid);
+        if (strcmp(sid, trusted[i]) == 0) return 1;
+    if (ancestor && (strcmp(sid, "S-1-5-19") == 0 || strcmp(sid, "S-1-5-20") == 0)) return 1;
+    return sid[0] != '\0' && strcmp(sid, me) == 0;
+}
+
+/* As in native/tools/fetch-zig.ps1 and the other bindings: a trusted owner,
+   and no allow entry granting write, delete or ACL rights ($writeMask;
+   above the parent only rename rights, $renameMask, in entries that apply
+   to the directory itself) to anyone else but CREATOR OWNER. */
+static int untrusted_acl(const wchar_t *p, int ancestor, const char *me, PSID owner, PACL dacl, char *why,
+                         size_t len) {
+    const DWORD mask = ancestor ? 0x500D0040 : 0x500D0156;
+    char sid[256];
+    DWORD i;
+    sid_string(owner, sid, sizeof(sid));
+    if (!trusted_sid(sid, ancestor, me))
+        return reason(why, len, "%ls is owned by another account (%s)", p, sid[0] ? sid : "unknown");
+    if (dacl == NULL) return reason(why, len, "%ls has no access control list, so everyone can write to it", p);
+    for (i = 0; i < dacl->AceCount; i++) {
+        void *ace = NULL;
+        const ACE_HEADER *header;
+        if (!GetAce(dacl, i, &ace)) return reason(why, len, "the access control list of %ls could not be read", p);
+        header = (const ACE_HEADER *)ace;
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE || header->AceType == ACCESS_DENIED_CALLBACK_ACE_TYPE)
+            continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE && header->AceType != ACCESS_ALLOWED_CALLBACK_ACE_TYPE)
+            return reason(why, len, "%ls has an access control entry of unsupported type %u", p,
+                          (unsigned)header->AceType);
+        /* Inherit-only entries apply to what is inside, not to an ancestor. */
+        if (ancestor && (header->AceFlags & INHERIT_ONLY_ACE)) continue;
+        if ((((const ACCESS_ALLOWED_ACE *)ace)->Mask & mask) == 0) continue;
+        sid_string((PSID)&((ACCESS_ALLOWED_ACE *)ace)->SidStart, sid, sizeof(sid));
+        if (strcmp(sid, "S-1-3-0") != 0 && !trusted_sid(sid, ancestor, me))
+            return reason(why, len, ancestor ? "%s can rename or replace %ls" : "%s can write to %ls",
+                          sid[0] ? sid : "an unreadable account", p);
+    }
+    return 0;
+}
+
+static int untrusted_path(const wchar_t *p, int ancestor, const char *me, char *why, size_t len) {
+    PSID owner = NULL;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    int rc;
+    DWORD err = GetNamedSecurityInfoW(p, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                      &owner, NULL, &dacl, NULL, &sd);
+    if (err != ERROR_SUCCESS)
+        return reason(why, len, "the owner and permissions of %ls could not be read (error %lu)", p,
+                      (unsigned long)err);
+    rc = untrusted_acl(p, ancestor, me, owner, dacl, why, len);
+    LocalFree(sd);
+    return rc;
 }
 
 int jabr_swift_untrusted(const char *path, char *why, size_t len) {
@@ -107,9 +151,10 @@ int jabr_swift_untrusted(const char *path, char *why, size_t len) {
         return reason(why, len, "%ls is not on a local drive", p);
     current_user_sid(me, sizeof(me));
     if (me[0] == '\0') return reason(why, len, "this process's user could not be read");
-    /* The tree itself, then each directory above it up to the drive root. */
-    for (;;) {
-        rc = untrusted_path(p, me, why, len);
+    /* The tree, its parent, and (ancestor) each directory above them up to
+       the drive root. */
+    for (int depth = 0;; depth++) {
+        rc = untrusted_path(p, depth >= 2, me, why, len);
         if (rc != 0) return rc;
         end = wcslen(p);
         if (end <= 3) return 0;

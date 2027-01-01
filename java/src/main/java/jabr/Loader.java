@@ -1,7 +1,10 @@
 package jabr;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_INT_UNALIGNED;
+import static java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -175,8 +178,12 @@ final class Loader {
     // not writable by others or by a group other than this user's private
     // one (above the parent, a sticky directory owned by root or this user,
     // such as /tmp, is fine). Whoever could write to any of them could put
-    // another libjabr or build.zig in its place. On Windows each must be
-    // owned (by SID) by this user, Administrators, SYSTEM or TrustedInstaller.
+    // another libjabr or build.zig in its place. On Windows, as in
+    // native/tools/fetch-zig.ps1, each must be owned (by SID) by this user,
+    // Administrators, SYSTEM or TrustedInstaller (above the parent also LOCAL
+    // or NETWORK SERVICE), and no allow entry in its DACL may give anyone else
+    // write, delete or ACL rights (above the parent, rename rights in entries
+    // that apply to it).
     static void requireTrusted(Path dir) {
         String why;
         Path real = dir;
@@ -222,16 +229,13 @@ final class Loader {
 
     private static String untrusted(Path p, boolean ancestor, int overflow) throws IOException {
         PosixFileAttributeView view = Files.getFileAttributeView(p, PosixFileAttributeView.class);
-        if (view == null) {
-            String sid = WinSid.owner(p);
-            return sid.equals(WinSid.CURRENT_USER) || WinSid.TRUSTED.contains(sid) ? null
-                    : p + " is owned by another account (" + Files.getOwner(p).getName() + ", " + sid + ")";
-        }
-        String owner = Files.getOwner(p).getName();
+        if (view == null) return WinSid.untrusted(p, ancestor);
+        // By uid, as in the other bindings: a uid without a passwd entry (a
+        // container run with --user) has no name to compare.
+        int uid = (Integer) Files.getAttribute(p, "unix:uid");
         String me = System.getProperty("user.name", "");
-        boolean ownerOk = owner.equals(me) || owner.equals("root")
-                || (ancestor && overflow >= 0 && (Integer) Files.getAttribute(p, "unix:uid") == overflow);
-        if (!ownerOk) return p + " is owned by another user (" + owner + ")";
+        boolean ownerOk = uid == Euid.EUID || uid == 0 || (ancestor && overflow >= 0 && uid == overflow);
+        if (!ownerOk) return p + " is owned by another user (uid " + uid + ")";
         if (ancestor && (((Integer) Files.getAttribute(p, "unix:mode")) & 01000) != 0) return null;
         PosixFileAttributes attrs = view.readAttributes();
         Set<PosixFilePermission> perms = attrs.permissions();
@@ -244,6 +248,25 @@ final class Loader {
         return null;
     }
 
+    /** This process's effective uid, from libc (POSIX only). */
+    static final class Euid {
+        static final int EUID = euid();
+
+        private Euid() {}
+
+        private static int euid() {
+            Linker linker = Linker.nativeLinker();
+            MethodHandle geteuid = linker.downcallHandle(linker.defaultLookup().find("geteuid").orElseThrow(
+                    () -> new UnsatisfiedLinkError("no geteuid in the C library")), FunctionDescriptor.of(JAVA_INT));
+            try {
+                return (int) geteuid.invokeExact();
+            } catch (Throwable e) {
+                if (e instanceof Error err) throw err;
+                throw new IllegalStateException("geteuid failed (" + e + ")", e);
+            }
+        }
+    }
+
     /**
      * Owner SIDs on Windows, read through advapi32: Java only exposes an
      * owner's localized account name ("VORDEFINIERT\Administratoren"), so
@@ -252,8 +275,10 @@ final class Loader {
     static final class WinSid {
         /** SYSTEM, Administrators and TrustedInstaller. */
         static final Set<String> TRUSTED = Set.of("S-1-5-18", "S-1-5-32-544",
-                "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212");
-        private static final int SE_FILE_OBJECT = 1, OWNER_SECURITY_INFORMATION = 1;
+                "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        private static final int SE_FILE_OBJECT = 1, OWNER_SECURITY_INFORMATION = 1, DACL_SECURITY_INFORMATION = 4;
+        // fetch-zig.ps1's $writeMask and $renameMask.
+        private static final int WRITE_MASK = 0x500D0156, RENAME_MASK = 0x500D0040;
         private static final int TOKEN_QUERY = 8, TOKEN_USER = 1;
         private static final Linker LINKER = Linker.nativeLinker();
         // Both are KnownDLLs, always loaded from System32.
@@ -298,19 +323,25 @@ final class Loader {
             }
         }
 
-        static String owner(Path p) throws IOException {
+        /** TRUSTED, this user and, above the tree's parent, LOCAL SERVICE and NETWORK SERVICE. */
+        static boolean trusted(String sid, boolean ancestor) {
+            return TRUSTED.contains(sid) || (ancestor && (sid.equals("S-1-5-19") || sid.equals("S-1-5-20")))
+                    || (!sid.isEmpty() && sid.equals(CURRENT_USER));
+        }
+
+        /** Why p's owner or DACL is not trusted, or null. */
+        static String untrusted(Path p, boolean ancestor) throws IOException {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment owner = arena.allocate(ADDRESS);
+                MemorySegment dacl = arena.allocate(ADDRESS);
                 MemorySegment sd = arena.allocate(ADDRESS);
                 int rc = (int) GET_NAMED_SECURITY_INFO.invokeExact(
                         arena.allocateFrom(p.toString(), StandardCharsets.UTF_16LE), SE_FILE_OBJECT,
-                        OWNER_SECURITY_INFORMATION, owner, MemorySegment.NULL, MemorySegment.NULL,
+                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, owner, MemorySegment.NULL, dacl,
                         MemorySegment.NULL, sd);
                 if (rc != 0) throw new IOException("GetNamedSecurityInfoW failed (error " + rc + ")");
                 try {
-                    MemorySegment sid = owner.get(ADDRESS, 0);
-                    if (sid.equals(MemorySegment.NULL)) throw new IOException("it has no owner");
-                    return sidString(sid);
+                    return untrustedAcl(p, ancestor, owner.get(ADDRESS, 0), dacl.get(ADDRESS, 0));
                 } finally {
                     MemorySegment ignored = (MemorySegment) LOCAL_FREE.invokeExact(sd.get(ADDRESS, 0));
                 }
@@ -320,6 +351,42 @@ final class Loader {
                 if (e instanceof Error err) throw err;
                 throw new IOException(e);
             }
+        }
+
+        private static String untrustedAcl(Path p, boolean ancestor, MemorySegment owner, MemorySegment dacl)
+                throws Throwable {
+            if (owner.equals(MemorySegment.NULL)) throw new IOException("it has no owner");
+            String sid = sidString(owner);
+            if (!trusted(sid, ancestor)) return p + " is owned by another account (" + sid + ")";
+            if (dacl.equals(MemorySegment.NULL)) return p + " has no access control list, so everyone can write to it";
+            // ACL: revision, padding, AclSize, AceCount, padding. Each ACE:
+            // AceType, AceFlags, AceSize, Mask, SID.
+            MemorySegment header = dacl.reinterpret(8);
+            int size = Short.toUnsignedInt(header.get(JAVA_SHORT_UNALIGNED, 2));
+            int count = Short.toUnsignedInt(header.get(JAVA_SHORT_UNALIGNED, 4));
+            MemorySegment acl = dacl.reinterpret(size);
+            int mask = ancestor ? RENAME_MASK : WRITE_MASK;
+            int off = 8;
+            for (int i = 0; i < count; i++) {
+                if (off + 4 > size) throw new IOException("its access control list is malformed");
+                int type = Byte.toUnsignedInt(acl.get(JAVA_BYTE, off));
+                int flags = Byte.toUnsignedInt(acl.get(JAVA_BYTE, off + 1));
+                int aceSize = Short.toUnsignedInt(acl.get(JAVA_SHORT_UNALIGNED, off + 2));
+                if (aceSize < 4 || off + aceSize > size) throw new IOException("its access control list is malformed");
+                int ace = off;
+                off += aceSize;
+                if (type == 0x1 || type == 0xA) continue; // ACCESS_DENIED(_CALLBACK)
+                if (type != 0x0 && type != 0x9) // ACCESS_ALLOWED(_CALLBACK)
+                    return p + " has an access control entry of unsupported type " + type;
+                // Inherit-only entries apply to what is inside, not to an ancestor.
+                if (ancestor && (flags & 0x8) != 0) continue;
+                if (aceSize < 16) throw new IOException("its access control list is malformed");
+                if ((acl.get(JAVA_INT_UNALIGNED, ace + 4) & mask) == 0) continue;
+                String who = sidString(acl.asSlice(ace + 8, aceSize - 8));
+                if (!who.equals("S-1-3-0") && !trusted(who, ancestor))
+                    return who + (ancestor ? " can rename or replace " : " can write to ") + p;
+            }
+            return null;
         }
 
         private static String currentUser() {

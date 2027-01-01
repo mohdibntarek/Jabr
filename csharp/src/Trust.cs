@@ -11,8 +11,11 @@ namespace Jabr;
 // by a group other than this user's private one; above the parent, a sticky
 // directory owned by root or this user (such as /tmp) is fine, and inside a
 // user namespace so is the overflow user (nobody) that unmapped owners show
-// as. On Windows each must be owned, by SID, by this user, Administrators,
-// SYSTEM or TrustedInstaller.
+// as. On Windows, as in native/tools/fetch-zig.ps1, each must be owned, by
+// SID, by this user, Administrators, SYSTEM or TrustedInstaller (above the
+// parent also LOCAL or NETWORK SERVICE), and no allow entry in its DACL may
+// give anyone else write, delete or ACL rights (above the parent, rename
+// rights in entries that apply to it).
 internal static class Trust
 {
     internal static void RequireTrusted(string dir)
@@ -166,12 +169,17 @@ internal static class Trust
     // SYSTEM, Administrators and TrustedInstaller (their names are localized).
     private static readonly string[] TrustedSids =
     {
-        "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1851102863-2271500212"
+        "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
     };
+
+    // Those, this user and, above the tree's parent, LOCAL SERVICE and
+    // NETWORK SERVICE.
+    private static bool TrustedSid(string sid, bool ancestor, string me) =>
+        TrustedSids.Contains(sid) || (ancestor && sid is "S-1-5-19" or "S-1-5-20") || (sid.Length > 0 && sid == me);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern uint GetNamedSecurityInfoW(string name, int objectType, int securityInfo,
-        out IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr securityDescriptor);
+        out IntPtr owner, IntPtr group, out IntPtr dacl, IntPtr sacl, out IntPtr securityDescriptor);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr text);
@@ -191,7 +199,9 @@ internal static class Trust
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
 
-    private const int SeFileObject = 1, OwnerSecurityInformation = 1, TokenUserClass = 1;
+    private const int SeFileObject = 1, OwnerSecurityInformation = 1, DaclSecurityInformation = 4, TokenUserClass = 1;
+    // fetch-zig.ps1's $writeMask and $renameMask.
+    private const uint WriteMask = 0x500D0156, RenameMask = 0x500D0040;
     private const uint TokenQuery = 8;
 
     private static string SidString(IntPtr sid)
@@ -230,22 +240,55 @@ internal static class Trust
     private static string? UntrustedWindows(string real)
     {
         var me = CurrentUserSid();
-        foreach (var (p, _) in Tree(real))
+        foreach (var (p, ancestor) in Tree(real))
         {
-            var rc = GetNamedSecurityInfoW(p, SeFileObject, OwnerSecurityInformation,
-                out var owner, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out var sd);
-            if (rc != 0) return $"the owner of {p} could not be read (error {rc})";
-            string sid;
+            var rc = GetNamedSecurityInfoW(p, SeFileObject, OwnerSecurityInformation | DaclSecurityInformation,
+                out var owner, IntPtr.Zero, out var dacl, IntPtr.Zero, out var sd);
+            if (rc != 0) return $"the owner and permissions of {p} could not be read (error {rc})";
+            string? why;
             try
             {
-                if (owner == IntPtr.Zero) return $"{p} has no owner";
-                sid = SidString(owner);
+                why = UntrustedAcl(p, ancestor, me, owner, dacl);
             }
             finally
             {
                 LocalFree(sd);
             }
-            if (sid != me && !TrustedSids.Contains(sid)) return $"{p} is owned by another account ({sid})";
+            if (why != null) return why;
+        }
+        return null;
+    }
+
+    private static string? UntrustedAcl(string p, bool ancestor, string me, IntPtr owner, IntPtr dacl)
+    {
+        if (owner == IntPtr.Zero) return $"{p} has no owner";
+        var sid = SidString(owner);
+        if (!TrustedSid(sid, ancestor, me)) return $"{p} is owned by another account ({sid})";
+        if (dacl == IntPtr.Zero) return $"{p} has no access control list, so everyone can write to it";
+        // ACL: revision, padding, AclSize, AceCount, padding. Each ACE:
+        // AceType, AceFlags, AceSize, Mask, SID.
+        int size = (ushort)Marshal.ReadInt16(dacl, 2), count = (ushort)Marshal.ReadInt16(dacl, 4);
+        var mask = ancestor ? RenameMask : WriteMask;
+        var off = 8;
+        for (var i = 0; i < count; i++)
+        {
+            if (off + 4 > size) throw new IOException($"the access control list of {p} is malformed");
+            var type = Marshal.ReadByte(dacl, off);
+            var flags = Marshal.ReadByte(dacl, off + 1);
+            var aceSize = (ushort)Marshal.ReadInt16(dacl, off + 2);
+            if (aceSize < 4 || off + aceSize > size) throw new IOException($"the access control list of {p} is malformed");
+            var ace = off;
+            off += aceSize;
+            if (type is 0x1 or 0xA) continue; // ACCESS_DENIED(_CALLBACK)
+            if (type is not (0x0 or 0x9)) // ACCESS_ALLOWED(_CALLBACK)
+                return $"{p} has an access control entry of unsupported type {type}";
+            // Inherit-only entries apply to what is inside, not to an ancestor.
+            if (ancestor && (flags & 0x8) != 0) continue;
+            if (aceSize < 16) throw new IOException($"the access control list of {p} is malformed");
+            if (((uint)Marshal.ReadInt32(dacl, ace + 4) & mask) == 0) continue;
+            var who = SidString(dacl + ace + 8);
+            if (who != "S-1-3-0" && !TrustedSid(who, ancestor, me))
+                return ancestor ? $"{who} can rename or replace {p}" : $"{who} can write to {p}";
         }
         return null;
     }
