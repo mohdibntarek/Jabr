@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #ifndef O_CLOEXEC /* hidden by a strict -std=c11; only keeps Zig from inheriting the fd */
 #define O_CLOEXEC 0
@@ -594,7 +595,12 @@ void jabr_swift_unload(void) {
    process holds it. The file is never truncated or deleted; the prefix
    directory must exist. Stores a handle for jabr_swift_build_unlock in *out
    and returns 0, or returns -1 with jabr_swift_last_error set. fcntl locks
-   belong to the process, so the caller serializes its own threads. */
+   belong to the process, so the caller serializes its own threads; another
+   copy of this shim in the process (Jabr linked into two dynamic libraries)
+   would "hold" the record lock too, so a flock on
+   <prefix>/.jabr-build-threads.lock, held per open file, is taken first (a
+   separate file: on macOS and the BSDs flock and record locks on one file
+   conflict even within a process). */
 int jabr_swift_build_lock(const char *prefix, intptr_t *out) {
     size_t len = strlen(prefix) + sizeof("/.jabr-build.lock");
     char *path = (char *)malloc(len);
@@ -636,9 +642,36 @@ int jabr_swift_build_lock(const char *prefix, intptr_t *out) {
     }
     *out = (intptr_t)h;
 #else
+    size_t tlen = strlen(prefix) + sizeof("/.jabr-build-threads.lock");
+    char *tpath = (char *)malloc(tlen);
+    if (tpath == NULL) {
+        set_error("out of memory");
+        free(path);
+        return -1;
+    }
+    snprintf(tpath, tlen, "%s/.jabr-build-threads.lock", prefix);
+    int tfd = open(tpath, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int announced = 0;
+    int trc = tfd < 0 ? -1 : flock(tfd, LOCK_EX | LOCK_NB);
+    if (trc != 0 && tfd >= 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
+        fprintf(stderr, "jabr: waiting for another build in %s\n", prefix);
+        fflush(stderr);
+        announced = 1;
+        while ((trc = flock(tfd, LOCK_EX)) != 0 && errno == EINTR) {}
+    }
+    if (trc != 0) {
+        set_error("could not %s the build lock %s: %s", tfd < 0 ? "open" : "lock", tpath,
+                  strerror(errno));
+        if (tfd >= 0) close(tfd);
+        free(tpath);
+        free(path);
+        return -1;
+    }
+    free(tpath);
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
     if (fd < 0) {
         set_error("could not open the build lock %s: %s", path, strerror(errno));
+        close(tfd);
         free(path);
         return -1;
     }
@@ -650,17 +683,31 @@ int jabr_swift_build_lock(const char *prefix, intptr_t *out) {
     fl.l_len = 1;
     int rc = fcntl(fd, F_SETLK, &fl);
     if (rc != 0 && (errno == EACCES || errno == EAGAIN || errno == EINTR)) {
-        fprintf(stderr, "jabr: waiting for another build in %s\n", prefix);
-        fflush(stderr);
+        if (!announced) {
+            fprintf(stderr, "jabr: waiting for another build in %s\n", prefix);
+            fflush(stderr);
+        }
         while ((rc = fcntl(fd, F_SETLKW, &fl)) != 0 && errno == EINTR) {}
     }
     if (rc != 0) {
         set_error("could not lock the build lock %s: %s", path, strerror(errno));
         close(fd);
+        close(tfd);
         free(path);
         return -1;
     }
-    *out = (intptr_t)fd;
+    /* Both descriptors in one handle. */
+    int *fds = (int *)malloc(2 * sizeof(int));
+    if (fds == NULL) {
+        set_error("out of memory");
+        close(fd);
+        close(tfd);
+        free(path);
+        return -1;
+    }
+    fds[0] = fd;
+    fds[1] = tfd;
+    *out = (intptr_t)fds;
 #endif
     free(path);
     return 0;
@@ -671,7 +718,12 @@ void jabr_swift_build_unlock(intptr_t handle) {
 #ifdef _WIN32
     CloseHandle((HANDLE)handle);
 #else
-    close((int)handle);
+    /* The record lock first, so no other copy takes the flock while this
+       process still holds the record lock. */
+    int *fds = (int *)handle;
+    close(fds[0]);
+    close(fds[1]);
+    free(fds);
 #endif
 }
 

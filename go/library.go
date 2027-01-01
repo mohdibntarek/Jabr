@@ -438,20 +438,52 @@ func lockBuildPrefix(prefix string) (func(), error) {
 	if err := os.MkdirAll(prefix, 0o777); err != nil {
 		return nil, fmt.Errorf("cannot create the build lock %s: %w", path, err)
 	}
+	announced := false
+	take := func(f *os.File, lock func(*os.File, bool) (bool, error)) error {
+		ok, err := lock(f, false)
+		if err == nil && !ok {
+			if !announced {
+				fmt.Fprintf(os.Stderr, "jabr: waiting for another build in %s\n", prefix)
+				announced = true
+			}
+			_, err = lock(f, true)
+		}
+		return err
+	}
+	// The record lock belongs to the whole process, so other copies of Jabr
+	// in it (e.g. C++ or Swift plugins) would "hold" it too, and the first to
+	// close its descriptor would release it for all. A flock on a separate
+	// file, held per open file, excludes them first, as those bindings do.
+	var threads *os.File
+	if needThreadsLock {
+		tpath := filepath.Join(prefix, ".jabr-build-threads.lock")
+		t, err := os.OpenFile(tpath, os.O_RDWR|os.O_CREATE, 0o666)
+		if err != nil {
+			return nil, fmt.Errorf("cannot open the build lock %s: %w", tpath, err)
+		}
+		if err := take(t, lockThreads); err != nil {
+			t.Close()
+			return nil, fmt.Errorf("cannot lock %s: %w", tpath, err)
+		}
+		threads = t
+	}
+	release := func() {
+		if threads != nil {
+			threads.Close()
+		}
+	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("cannot open the build lock %s: %w", path, err)
 	}
-	ok, err := lockFileByte(f, false)
-	if err == nil && !ok {
-		fmt.Fprintf(os.Stderr, "jabr: waiting for another build in %s\n", prefix)
-		_, err = lockFileByte(f, true)
-	}
-	if err != nil {
+	if err := take(f, lockFileByte); err != nil {
 		f.Close()
+		release()
 		return nil, fmt.Errorf("cannot lock %s: %w", path, err)
 	}
-	return func() { f.Close() }, nil
+	// The record lock is released first.
+	return func() { f.Close(); release() }, nil
 }
 
 func resolveLibrary() (string, error) {

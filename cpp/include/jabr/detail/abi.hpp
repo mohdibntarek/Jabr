@@ -28,6 +28,7 @@
 #include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -705,8 +706,13 @@ inline std::string command_on_path(const std::string& name) {
 // Java cannot take and Linux keeps separate) on byte 0 of
 // <prefix>/.jabr-build.lock, or LockFileEx on the same byte on Windows. The
 // OS drops it when the holder exits, so there is no timeout. The file is never
-// truncated or deleted. fcntl locks belong to the process, not a thread;
-// library() builds once, in a function-local static's initialization.
+// truncated or deleted. fcntl locks belong to the process, not a thread:
+// library() builds once, in a function-local static's initialization, but
+// every shared object that includes this header has its own, and two of them
+// would both "hold" the record lock (the first to close its file releasing it
+// for the other). So a flock on <prefix>/.jabr-build-threads.lock, held per
+// open file, is taken first (a separate file: on macOS and the BSDs flock and
+// record locks on one file conflict even within a process).
 class BuildLock {
   public:
     explicit BuildLock(const std::filesystem::path& prefix) {
@@ -730,6 +736,20 @@ class BuildLock {
                 fail(path, "could not lock", GetLastError());
         }
 #else
+        const auto threads_path = prefix / ".jabr-build-threads.lock";
+        threads_fd_ = ::open(threads_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        if (threads_fd_ < 0)
+            fail(threads_path, "could not open", errno);
+        bool announced = false;
+        if (::flock(threads_fd_, LOCK_EX | LOCK_NB) != 0) {
+            if (errno != EWOULDBLOCK && errno != EINTR)
+                fail(threads_path, "could not lock", errno);
+            waiting(prefix);
+            announced = true;
+            while (::flock(threads_fd_, LOCK_EX) != 0)
+                if (errno != EINTR)
+                    fail(threads_path, "could not lock", errno);
+        }
         fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
         if (fd_ < 0)
             fail(path, "could not open", errno);
@@ -741,7 +761,8 @@ class BuildLock {
         if (fcntl(fd_, F_SETLK, &fl) != 0) {
             if (errno != EACCES && errno != EAGAIN && errno != EINTR)
                 fail(path, "could not lock", errno);
-            waiting(prefix);
+            if (!announced)
+                waiting(prefix);
             while (fcntl(fd_, F_SETLKW, &fl) != 0)
                 if (errno != EINTR)
                     fail(path, "could not lock", errno);
@@ -775,15 +796,21 @@ class BuildLock {
             CloseHandle(handle_);
         handle_ = INVALID_HANDLE_VALUE;
 #else
+        // The record lock first, so no other copy takes the flock while this
+        // process still holds the record lock.
         if (fd_ >= 0)
             ::close(fd_);
         fd_ = -1;
+        if (threads_fd_ >= 0)
+            ::close(threads_fd_);
+        threads_fd_ = -1;
 #endif
     }
 #ifdef _WIN32
     HANDLE handle_ = INVALID_HANDLE_VALUE;
 #else
     int fd_ = -1;
+    int threads_fd_ = -1;
 #endif
 };
 
