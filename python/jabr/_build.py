@@ -292,7 +292,10 @@ def build_lock(prefix):
             for lock_path, try_lock in steps:
                 try:
                     prefix.mkdir(parents=True, exist_ok=True)
-                    fds.append(os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666))
+                    # Never readable by other users: a read-only descriptor
+                    # is enough to hold a flock or an fcntl read lock, and so
+                    # to stall every build here forever.
+                    fds.append(os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660))
                 except OSError as exc:
                     raise RuntimeError(
                         f"cannot open the build lock {lock_path}: {exc}"

@@ -4899,8 +4899,10 @@ async function lockBuildPrefix(prefix: string): Promise<() => void> {
   const open = (path: string): number => {
     try {
       // Read-write and created if missing, never truncated; Node opens it
-      // close-on-exec, so Zig does not inherit it.
-      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o666);
+      // close-on-exec, so Zig does not inherit it. Never readable by other
+      // users: a read-only descriptor is enough to hold a flock or an fcntl
+      // read lock, and so to stall every build here forever.
+      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o660);
     } catch (err: any) {
       return fail(String(err?.message ?? err));
     }
