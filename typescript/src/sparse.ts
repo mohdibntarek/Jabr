@@ -677,13 +677,15 @@ export abstract class SparseFactorization {
     const sol = this.solve(rhs);
     if (isMatrixLike(rhs)) {
       if (!isMatrixLike(sol)) throw new InvalidArgument("expected a matrix solution");
-      if (rhs.rows !== sol.rows || rhs.cols !== sol.cols) {
+      // A tall QR writes its least-squares solution into the first `cols`
+      // rows of the right-hand side, like the vector form.
+      if (rhs.rows < sol.rows || rhs.cols !== sol.cols) {
         throw new DimensionMismatch(
           `ldivInto: solution is ${sol.rows}\u00d7${sol.cols}, rhs is ${rhs.rows}\u00d7${rhs.cols}`,
         );
       }
-      for (let i = 0; i < rhs.rows; i++) {
-        for (let j = 0; j < rhs.cols; j++) rhs.set(i, j, sol.get(i, j));
+      for (let i = 0; i < sol.rows; i++) {
+        for (let j = 0; j < sol.cols; j++) rhs.set(i, j, sol.get(i, j));
       }
       return rhs;
     }

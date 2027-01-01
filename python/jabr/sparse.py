@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._array import to_numpy
-from ._errors import InvalidArgument
+from ._errors import DimensionMismatch, InvalidArgument
 from ._lib import promote_dtype
 
 _INDEX_DTYPES = (np.dtype(np.intp), np.dtype(np.uintp))
@@ -47,11 +47,11 @@ def _check_csc(data, indices, indptr, rows, cols, where, canonical=True):
     if data.ndim != 1 or indices.ndim != 1 or indptr.ndim != 1:
         raise ValueError(f"{where}: CSC arrays must be 1-D")
     if indptr.size != cols + 1:
-        raise ValueError(
+        raise DimensionMismatch(
             f"{where}: colptr must have ncol + 1 = {cols + 1} entries, got {indptr.size}"
         )
     if indices.size != data.size:
-        raise ValueError(
+        raise DimensionMismatch(
             f"{where}: rowval and values must have the same length "
             f"({indices.size} != {data.size})"
         )

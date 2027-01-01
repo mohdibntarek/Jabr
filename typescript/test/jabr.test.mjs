@@ -683,6 +683,13 @@ for (const target of ["frontend", "backend"]) {
       close(2 * r[0] + 4 * r[1] + 6 * r[2], 0, 1e-10);
     }
     closeArray(FQ.solve([0, 1, 1]).toArray(), [1 / 3, -1 / 12]);
+    // ldivInto writes the solution into the first `cols` rows (vector or matrix).
+    const Binto = Btall.copy();
+    FQ.ldivInto(Binto);
+    for (let j = 0; j < 2; j++) {
+      for (let i = 0; i < 2; i++) close(Binto.get(i, j), Xtall.get(i, j), 1e-10);
+      assert.equal(Binto.get(2, j), Btall.get(2, j));
+    }
     FQ.free();
 
     // f32 and complex scalar types share the same bindings when compiled in.
