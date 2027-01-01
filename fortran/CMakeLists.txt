@@ -140,6 +140,31 @@ function(jabr_find_lib dir out_var)
   set(${out_var} "" PARENT_SCOPE)
 endfunction()
 
+# A bare command name looked up in the absolute PATH entries only: a plain
+# find_program also searches a relative entry such as "." (resolved against
+# the directory CMake was started in), where a planted zig could hide.
+# Searched afresh each configure (find_program caches its result, and
+# NO_CACHE needs CMake 3.21).
+function(jabr_path_lookup name out_var)
+  file(TO_CMAKE_PATH "$ENV{PATH}" _jabr_path)
+  set(_jabr_dirs "")
+  foreach(_jabr_dir IN LISTS _jabr_path)
+    # Windows allows quotes around an entry such as "C:\Program Files\zig".
+    string(REGEX REPLACE "^\"(.*)\"$" "\\1" _jabr_dir "${_jabr_dir}")
+    if(IS_ABSOLUTE "${_jabr_dir}")
+      list(APPEND _jabr_dirs "${_jabr_dir}")
+    endif()
+  endforeach()
+  unset(_jabr_found CACHE)
+  find_program(_jabr_found "${name}" PATHS ${_jabr_dirs} NO_DEFAULT_PATH)
+  if(_jabr_found)
+    set(${out_var} "${_jabr_found}" PARENT_SCOPE)
+  else()
+    set(${out_var} "" PARENT_SCOPE)
+  endif()
+  unset(_jabr_found CACHE)
+endfunction()
+
 # An existing library that is not rebuilt (JABR_AUTO_BUILD=OFF) is only used when it has every
 # required type (jabr_required: an explicit JABR_TYPES, or f64); otherwise
 # later calls would fail far from the cause.
@@ -172,6 +197,58 @@ macro(jabr_require_types why)
   endif()
   if(_jabr_missing)
     message(FATAL_ERROR "${jabr_lib} was not built for ${jabr_need} (missing ${_jabr_missing}) and cannot be rebuilt: ${why}")
+  endif()
+endmacro()
+
+# Sets jabr_lib to the library in native/zig-out (or "") and needs_build to
+# whether an automatic build is needed (missing, stale, lacking a required
+# type, or JABR_REBUILD).
+macro(jabr_check_library)
+  jabr_find_lib("${native_dir}/zig-out/${jabr_built_subdir}" jabr_lib)
+  set(needs_build OFF)
+  if(jabr_lib STREQUAL "")
+    set(needs_build ON)
+  elseif(force_rebuild)
+    set(needs_build ON)
+  else()
+    # Zig records the -Dtypes selection next to the library it installs.
+    if(EXISTS "${native_dir}/zig-out/lib/libjabr.types")
+      file(READ "${native_dir}/zig-out/lib/libjabr.types" marker)
+      string(REGEX REPLACE "[ \t\r\n]+" "," marker "${marker}")
+      string(REGEX REPLACE "^,+|,+$" "" marker "${marker}")
+      jabr_parse_types("${marker}" built_spec marker_err)
+      string(REPLACE "," ";" built_list "${built_spec}")
+      string(REPLACE "," ";" wanted_list "${jabr_required}")
+      list(SORT built_list)
+      list(SORT wanted_list)
+      # Extra types are fine: only a missing type forces a rebuild, so
+      # bindings that request different sets never rebuild in turn.
+      set(_jabr_lacks OFF)
+      foreach(_t IN LISTS wanted_list)
+        if(NOT _t IN_LIST built_list)
+          set(_jabr_lacks ON)
+        endif()
+      endforeach()
+      if(NOT marker_err STREQUAL "" OR _jabr_lacks)
+        set(needs_build ON)
+      endif()
+    else()
+      set(needs_build ON)
+    endif()
+    # Compared with IS_NEWER_THAN (full file-time precision, true on a tie),
+    # so a source saved in the same second as the last build still counts.
+    # The stamp of this file's own last successful build (dated to its start)
+    # also counts: Zig keeps a cached library's old mtime.
+    set(newest_sources "${native_dir}/build.zig" "${native_dir}/include/jabr.h")
+    file(GLOB_RECURSE zig_sources "${native_dir}/src/*.zig")
+    list(APPEND newest_sources ${zig_sources})
+    foreach(src IN LISTS newest_sources)
+      if(EXISTS "${src}" AND "${src}" IS_NEWER_THAN "${jabr_lib}")
+        if(NOT EXISTS "${jabr_build_stamp}" OR "${src}" IS_NEWER_THAN "${jabr_build_stamp}")
+          set(needs_build ON)
+        endif()
+      endif()
+    endforeach()
   endif()
 endmacro()
 
@@ -230,53 +307,8 @@ if(NOT explicit_lib STREQUAL "")
     message(FATAL_ERROR "JABR_LIB=${explicit_lib} does not exist")
   endif()
 else()
-  jabr_find_lib("${native_dir}/zig-out/${jabr_built_subdir}" jabr_lib)
   set(jabr_build_stamp "${native_dir}/zig-out/lib/libjabr.cmake-stamp")
-  set(needs_build OFF)
-  if(jabr_lib STREQUAL "")
-    set(needs_build ON)
-  elseif(force_rebuild)
-    set(needs_build ON)
-  else()
-    # Zig records the -Dtypes selection next to the library it installs.
-    if(EXISTS "${native_dir}/zig-out/lib/libjabr.types")
-      file(READ "${native_dir}/zig-out/lib/libjabr.types" marker)
-      string(REGEX REPLACE "[ \t\r\n]+" "," marker "${marker}")
-      string(REGEX REPLACE "^,+|,+$" "" marker "${marker}")
-      jabr_parse_types("${marker}" built_spec marker_err)
-      string(REPLACE "," ";" built_list "${built_spec}")
-      string(REPLACE "," ";" wanted_list "${jabr_required}")
-      list(SORT built_list)
-      list(SORT wanted_list)
-      # Extra types are fine: only a missing type forces a rebuild, so
-      # bindings that request different sets never rebuild in turn.
-      set(_jabr_lacks OFF)
-      foreach(_t IN LISTS wanted_list)
-        if(NOT _t IN_LIST built_list)
-          set(_jabr_lacks ON)
-        endif()
-      endforeach()
-      if(NOT marker_err STREQUAL "" OR _jabr_lacks)
-        set(needs_build ON)
-      endif()
-    else()
-      set(needs_build ON)
-    endif()
-    # Compared with IS_NEWER_THAN (full file-time precision, true on a tie),
-    # so a source saved in the same second as the last build still counts.
-    # The stamp of this file's own last successful build (dated to its start)
-    # also counts: Zig keeps a cached library's old mtime.
-    set(newest_sources "${native_dir}/build.zig" "${native_dir}/include/jabr.h")
-    file(GLOB_RECURSE zig_sources "${native_dir}/src/*.zig")
-    list(APPEND newest_sources ${zig_sources})
-    foreach(src IN LISTS newest_sources)
-      if(EXISTS "${src}" AND "${src}" IS_NEWER_THAN "${jabr_lib}")
-        if(NOT EXISTS "${jabr_build_stamp}" OR "${src}" IS_NEWER_THAN "${jabr_build_stamp}")
-          set(needs_build ON)
-        endif()
-      endif()
-    endforeach()
-  endif()
+  jabr_check_library()
   set(jabr_is_native ON)
   foreach(rel build.zig include/jabr.h src/capi.zig src/jabr.zig)
     if(NOT EXISTS "${native_dir}/${rel}")
@@ -286,6 +318,41 @@ else()
   if(jabr_native_explicit AND NOT jabr_is_native)
     # An explicit override is never silently replaced by an existing library.
     message(FATAL_ERROR "JABR_NATIVE_DIR=${native_dir} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)")
+  endif()
+  if(auto_build AND needs_build AND jabr_is_native)
+    # Jabr's cross-process build lock on zig-out, which every binding takes
+    # around its check and build: CMake's file(LOCK) is a POSIX record lock
+    # (LockFileEx on Windows) on the whole file, so it excludes the others'
+    # locks on byte 0. Another process may be building now: wait for it
+    # (no timeout; the OS releases a dead holder's lock), then check again.
+    set(jabr_lock "${native_dir}/zig-out/.jabr-build.lock")
+    file(MAKE_DIRECTORY "${native_dir}/zig-out")
+    # Never readable by other users: a read-only descriptor is enough to hold
+    # an fcntl read lock, and so to stall every build here forever. file(LOCK)
+    # would create it readable by all, and a file made then chmod-ed could be
+    # opened in between, so it is made in a private directory and moved into
+    # place, never over an existing (possibly held) lock. (file(CHMOD) and
+    # RENAME NO_REPLACE need CMake 3.21.)
+    if(NOT EXISTS "${jabr_lock}" AND NOT CMAKE_VERSION VERSION_LESS 3.21)
+      string(RANDOM LENGTH 12 _jabr_rand)
+      set(_jabr_lock_dir "${native_dir}/zig-out/.jabr-lock-${_jabr_rand}")
+      file(MAKE_DIRECTORY "${_jabr_lock_dir}")
+      file(CHMOD "${_jabr_lock_dir}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+      file(TOUCH "${_jabr_lock_dir}/lock")
+      file(CHMOD "${_jabr_lock_dir}/lock" PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ GROUP_WRITE)
+      # Fails harmlessly when another process created the lock meanwhile.
+      file(RENAME "${_jabr_lock_dir}/lock" "${jabr_lock}" RESULT _jabr_rename_rc NO_REPLACE)
+      file(REMOVE_RECURSE "${_jabr_lock_dir}")
+    endif()
+    file(LOCK "${jabr_lock}" GUARD FILE TIMEOUT 0 RESULT_VARIABLE _jabr_lock_rc)
+    if(_jabr_lock_rc STREQUAL "Timeout reached")
+      message(NOTICE "jabr: waiting for another build in ${native_dir}/zig-out")
+      file(LOCK "${jabr_lock}" GUARD FILE RESULT_VARIABLE _jabr_lock_rc)
+    endif()
+    if(NOT _jabr_lock_rc STREQUAL "0")
+      message(FATAL_ERROR "cannot lock ${jabr_lock}: ${_jabr_lock_rc}")
+    endif()
+    jabr_check_library()
   endif()
   if(auto_build AND needs_build AND NOT jabr_is_native)
     if(jabr_lib STREQUAL "")
@@ -310,11 +377,8 @@ else()
           message(FATAL_ERROR "the requested Zig ${zig_exe} (JABR_ZIG) was not found")
         endif()
       else()
-        # Searched afresh each configure (find_program caches its result,
-        # and NO_CACHE needs CMake 3.21).
-        unset(_jabr_zig_requested CACHE)
-        find_program(_jabr_zig_requested "${zig_exe}")
-        if(NOT _jabr_zig_requested)
+        jabr_path_lookup("${zig_exe}" _jabr_zig_requested)
+        if(_jabr_zig_requested STREQUAL "")
           message(FATAL_ERROR "the requested Zig ${zig_exe} (JABR_ZIG) was not found on PATH")
         endif()
         set(zig_exe "${_jabr_zig_requested}")
@@ -336,9 +400,15 @@ else()
         endif()
         file(TO_CMAKE_PATH "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe" _jabr_powershell)
         set(_jabr_fetch_cmd "${_jabr_powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_jabr_fetch}")
+        # No stdin: Windows PowerShell can wait forever on an inherited one
+        # that stays open (e.g. CMake run by an IDE).
+        set(_jabr_fetch_input INPUT_FILE NUL)
       else()
         set(_jabr_fetch "${native_dir}/tools/fetch-zig.sh")
-        set(_jabr_fetch_cmd sh "${_jabr_fetch}")
+        # /bin/sh, not sh looked up on a PATH that may hold "." or an empty
+        # entry (the directory CMake was started in).
+        set(_jabr_fetch_cmd /bin/sh "${_jabr_fetch}")
+        set(_jabr_fetch_input "")
       endif()
       if(NOT EXISTS "${_jabr_fetch}")
         message(FATAL_ERROR "${_jabr_fetch}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary")
@@ -347,25 +417,21 @@ else()
       # be ASCII); CMake before 3.31 would decode it with the console code
       # page. (ENCODING is ignored outside Windows.)
       execute_process(COMMAND ${_jabr_fetch_cmd}
+        ${_jabr_fetch_input}
         ENCODING UTF-8
         OUTPUT_VARIABLE _jabr_fetch_out
         RESULT_VARIABLE _jabr_fetch_rc
         OUTPUT_STRIP_TRAILING_WHITESPACE)
       if(_jabr_fetch_rc EQUAL 3)
-        # A separate result variable: find_program skips a variable that is
-        # already set, and zig_exe is set (to "") above.
-        unset(_jabr_zig_program CACHE)
-        find_program(_jabr_zig_program zig)
-        if(_jabr_zig_program)
-          set(zig_exe "${_jabr_zig_program}")
-        endif()
+        jabr_path_lookup(zig zig_exe)
       elseif(_jabr_fetch_rc EQUAL 0 AND NOT _jabr_fetch_out STREQUAL "")
         string(REGEX REPLACE "^.*[\r\n]" "" zig_exe "${_jabr_fetch_out}")
         string(STRIP "${zig_exe}" zig_exe)
         file(TO_CMAKE_PATH "${zig_exe}" zig_exe)
-        # fetch-zig always prints an absolute path; anything else is not run.
-        if(NOT IS_ABSOLUTE "${zig_exe}")
-          message(FATAL_ERROR "${_jabr_fetch} printed \"${zig_exe}\", not an absolute Zig path")
+        # fetch-zig always prints an absolute path to a file; anything else
+        # is not run.
+        if(NOT IS_ABSOLUTE "${zig_exe}" OR NOT EXISTS "${zig_exe}" OR IS_DIRECTORY "${zig_exe}")
+          message(FATAL_ERROR "${_jabr_fetch} printed \"${zig_exe}\", not an absolute path to a Zig file")
         endif()
       elseif(NOT _jabr_fetch_rc MATCHES "^[0-9]+$")
         # It did not start at all (no sh or powershell), so it printed nothing.
@@ -424,6 +490,9 @@ else()
         file(RENAME "${jabr_build_stamp}.tmp" "${jabr_build_stamp}")
       endif()
     endif()
+  endif()
+  if(DEFINED jabr_lock)
+    file(LOCK "${jabr_lock}" RELEASE)
   endif()
   if(NOT auto_build AND NOT jabr_lib STREQUAL "")
     jabr_require_types("automatic builds are disabled (JABR_AUTO_BUILD=OFF)")

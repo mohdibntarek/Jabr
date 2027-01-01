@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Locate/build libjabr with Zig and run a Mojo file against it."""
 
+import contextlib
+import errno
 import os
 import re
 import shutil
@@ -93,14 +95,18 @@ def pinned_zig(native):
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"
-        cmd = ["sh", str(script)]
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        # empty entry (the current directory).
+        cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise SystemExit(
             f"{script}, which provides the pinned Zig, is missing; set JABR_ZIG "
             "to a Zig 0.17+ binary"
         )
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+        # No stdin: Windows PowerShell can wait forever on an inherited one
+        # that stays open (a pipe from the parent process).
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except OSError as exc:
         raise SystemExit(f"could not run {script}: {exc}")
     if proc.returncode == 3:
@@ -143,6 +149,63 @@ def path_lookup(name):
             if os.path.isfile(p) and os.access(p, os.X_OK):
                 return p
     return None
+
+
+def try_lock(fd, blocking):
+    """Lock byte 0 of fd exclusively; False if it is busy (non-blocking)."""
+    if sys.platform.startswith("win"):
+        import msvcrt
+
+        # LockFileEx on byte 0. msvcrt.locking cannot wait forever, so a
+        # blocking lock retries a non-blocking one.
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                    raise
+            if not blocking:
+                return False
+            time.sleep(0.1)
+    import fcntl
+
+    # A POSIX record lock (fcntl F_SETLK/F_SETLKW) on byte 0, never flock():
+    # Java can take only fcntl locks, and Linux keeps the two kinds apart.
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB), 1, 0)
+        return True
+    except OSError as exc:
+        if blocking or exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+
+
+@contextlib.contextmanager
+def build_lock(prefix):
+    """Jabr's cross-process build lock for the Zig install prefix, which every
+    binding takes around its freshness check and build (see the Python
+    package's jabr/_build.py): byte 0 of <prefix>/.jabr-build.lock. The file
+    is never deleted; the OS releases the lock when its holder exits."""
+    path = prefix / ".jabr-build.lock"
+    try:
+        prefix.mkdir(parents=True, exist_ok=True)
+        # Never readable by other users: a read-only descriptor is enough to
+        # hold an fcntl read lock, and so to stall every build here forever.
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o660)
+    except OSError as exc:
+        raise SystemExit(f"cannot open the build lock {path}: {exc}")
+    try:
+        try:
+            if not try_lock(fd, blocking=False):
+                print(f"jabr: waiting for another build in {prefix}", file=sys.stderr)
+                try_lock(fd, blocking=True)
+        except OSError as exc:
+            raise SystemExit(f"cannot lock {path}: {exc}")
+        yield
+    finally:
+        os.close(fd)
 
 
 def resolve_library():
@@ -242,7 +305,8 @@ def resolve_library():
             f"existing library as is): {why}"
         )
 
-    if auto_build and not usable(existing):
+    def build(existing):
+        # Builds under the lock; returns the new library.
         requested_zig = os.environ.get("JABR_ZIG", "").strip()
         if requested_zig:
             zig = requested_zig
@@ -316,6 +380,15 @@ def resolve_library():
         except OSError:
             pass
         return existing
+
+    if auto_build and not usable(existing):
+        # Another process may be building into zig-out now: wait for it, then
+        # decide again with the library and types record as they are now.
+        with build_lock(native / "zig-out"):
+            existing = find_lib(libdir)
+            if usable(existing):
+                return existing
+            return build(existing)
     if existing is not None:
         # Also when automatic builds are off: a library lacking a required
         # type is reported before running Mojo. A library with no types

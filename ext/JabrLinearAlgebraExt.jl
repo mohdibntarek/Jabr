@@ -718,6 +718,18 @@ function LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector, α::Number
 end
 LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector) = Jabr.mul!(y, A, x)
 
+# `A ± λI` stays sparse (the generic `AbstractMatrix` method would return a
+# dense `Matrix`, which Jabr's factorizations would then factor densely).
+function _sparse_uniform(A::_SparseMat, J::LA.UniformScaling)
+    m, n = size(A)
+    k = min(m, n)
+    return Jabr.SparseMatrixCSC(collect(1:k), collect(1:k), fill(J.λ, k), m, n)
+end
+Base.:+(A::_SparseMat, J::LA.UniformScaling) = A + _sparse_uniform(A, J)
+Base.:+(J::LA.UniformScaling, A::_SparseMat) = _sparse_uniform(A, J) + A
+Base.:-(A::_SparseMat, J::LA.UniformScaling) = A - _sparse_uniform(A, J)
+Base.:-(J::LA.UniformScaling, A::_SparseMat) = _sparse_uniform(A, J) - A
+
 LA.lmul!(Q::Jabr.SparseQRQ, B::AbstractVecOrMat) = Jabr.lmul!(Q, B)
 LA.lmul!(A::Jabr.SparseAdjointQRQ, B::AbstractVecOrMat) = Jabr.lmul!(A, B)
 LA.rmul!(B::AbstractVecOrMat, Q::Jabr.SparseQRQ) = Jabr.rmul!(B, Q)

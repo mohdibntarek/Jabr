@@ -25,9 +25,12 @@ Environment variables
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import re
 import subprocess
+import threading
 import time
 import sys
 from pathlib import Path
@@ -208,6 +211,113 @@ def missing_types(types, native_dir=None):
     return [t for t in wanted if t not in built]
 
 
+# fcntl record locks belong to the process (and closing any descriptor of the
+# file drops them), so threads of this process are serialized here first.
+# This lock is per interpreter, so subinterpreters (e.g. mod_wsgi apps) are
+# also kept apart by a flock on a separate file in build_lock.
+_THREAD_LOCK = threading.Lock()
+
+
+def _try_flock(fd, blocking):
+    """flock ``fd`` exclusively (held per open file, so it also excludes other
+    interpreters of this process); False if it is busy (non-blocking)."""
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        return True
+    except OSError as exc:
+        if blocking or exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+
+
+def _try_lock(fd, blocking):
+    """Lock byte 0 of ``fd`` exclusively; False if it is busy (non-blocking)."""
+    if sys.platform.startswith("win"):
+        import msvcrt
+
+        # LockFileEx on byte 0. msvcrt.locking cannot wait forever, so a
+        # blocking lock retries a non-blocking one.
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                    raise
+            if not blocking:
+                return False
+            time.sleep(0.1)
+    import fcntl
+
+    # A POSIX record lock (fcntl F_SETLK/F_SETLKW) on byte 0, never flock():
+    # Java can take only fcntl locks, and Linux keeps the two kinds apart.
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB), 1, 0)
+        return True
+    except OSError as exc:
+        if blocking or exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+
+
+@contextlib.contextmanager
+def build_lock(prefix):
+    """Hold Jabr's cross-process build lock for the Zig install ``prefix``.
+
+    Every binding that builds libjabr into a prefix takes this same lock (byte
+    0 of ``<prefix>/.jabr-build.lock``) around its freshness check and build,
+    so concurrent builds with different types never mix their library and
+    types record. The file is never deleted; the OS releases the lock when
+    its holder exits.
+    """
+    prefix = Path(prefix)
+    path = prefix / ".jabr-build.lock"
+    # The record lock is held by the whole process, so subinterpreters (each
+    # with its own _THREAD_LOCK) would all "hold" it, and the first to close
+    # its descriptor would release it for the others. A flock on a separate
+    # file, held per open file, excludes them first. (A separate file: on
+    # macOS and the BSDs, flock and record locks on one file conflict even
+    # within a process.) Windows locks are per handle already.
+    posix = not sys.platform.startswith("win")
+    # Locks taken in order: (file, function that tries to lock it).
+    steps = [(prefix / ".jabr-build-threads.lock", _try_flock)] if posix else []
+    steps.append((path, _try_lock))
+    with _THREAD_LOCK:
+        fds = []
+        try:
+            announced = False
+            for lock_path, try_lock in steps:
+                try:
+                    prefix.mkdir(parents=True, exist_ok=True)
+                    # Never readable by other users: a read-only descriptor
+                    # is enough to hold a flock or an fcntl read lock, and so
+                    # to stall every build here forever.
+                    fds.append(os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660))
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"cannot open the build lock {lock_path}: {exc}"
+                    ) from exc
+                try:
+                    if not try_lock(fds[-1], blocking=False):
+                        if not announced:
+                            print(
+                                f"jabr: waiting for another build in {prefix}",
+                                file=sys.stderr,
+                            )
+                        announced = True
+                        try_lock(fds[-1], blocking=True)
+                except OSError as exc:
+                    raise RuntimeError(f"cannot lock {lock_path}: {exc}") from exc
+            yield
+        finally:
+            # The record lock first.
+            for fd in reversed(fds):
+                os.close(fd)
+
+
 class RequestedZigError(RuntimeError):
     """An explicitly requested Zig (``zig=`` or ``JABR_ZIG``) that cannot be
     found or started. Unlike other build failures, the loader never turns it
@@ -294,7 +404,9 @@ def fetch_zig(native, verbose=True):
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"
-        cmd = ["sh", str(script)]
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        # empty entry (the current directory).
+        cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise RuntimeError(
             f"cannot build libjabr: {script}, which provides the pinned Zig, is "
@@ -303,6 +415,9 @@ def fetch_zig(native, verbose=True):
     try:
         proc = subprocess.run(
             cmd,
+            # No stdin: Windows PowerShell can wait forever on an inherited
+            # one that stays open (e.g. a Jupyter kernel's stdin pipe).
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=None if verbose else subprocess.PIPE,
         )
@@ -333,13 +448,17 @@ def fetch_zig(native, verbose=True):
     return path
 
 
-def build_library(types=None, zig=None, force=True, verbose=True):
+def build_library(types=None, zig=None, force=True, verbose=True, keep=None):
     """Build ``libjabr`` in ``native/`` with Zig and return its path.
 
     Without ``force``, the types the existing library records are kept as
     well, so building a narrower set never drops types other bindings sharing
     ``native/`` rely on (a library that already has them all is reused). With
-    ``force``, the build has exactly ``types``.
+    ``force``, the build has exactly ``types`` (unless ``keep``).
+
+    The check and the build run under :func:`build_lock`, the lock every
+    binding takes, so another process building at the same time cannot leave
+    a library without these types.
 
     Parameters
     ----------
@@ -355,6 +474,9 @@ def build_library(types=None, zig=None, force=True, verbose=True):
         ``types`` (dropping any other recorded types).
     verbose:
         Print a short progress line.
+    keep:
+        Also build the types the existing library records (default: ``not
+        force``), read under the lock.
     """
     native = find_native_dir()
     if native is None:
@@ -363,17 +485,24 @@ def build_library(types=None, zig=None, force=True, verbose=True):
             "include/jabr.h, src/) was not found. Install from a source checkout or point JABR_LIB at an "
             "existing libjabr shared library."
         )
-    spec = normalize_types(types)
-    if not force:
+    wanted = normalize_types(types)
+    if keep is None:
+        keep = not force
+
+    def target_spec():
+        # The -Dtypes to build: with keep, also every type the existing
+        # library records.
         lib = native_lib_path(native)
-        if lib is not None and lib.is_file():
-            try:
-                have = record_types(marker_path(native))
-            except (OSError, ValueError):
-                have = set()
-            spec = normalize_types(",".join(sorted(have | set(spec.split(",")))))
-        if library_is_fresh(spec, native, exact=True):
-            return native_lib_path(native)
+        if not keep or lib is None or not lib.is_file():
+            return wanted
+        try:
+            have = record_types(marker_path(native))
+        except (OSError, ValueError):
+            have = set()
+        return normalize_types(",".join(sorted(have | set(wanted.split(",")))))
+
+    if not force and library_is_fresh(target_spec(), native, exact=True):
+        return native_lib_path(native)
     # Parsed like every boolean setting: a typo is an error, not ignored.
     raw_verbose = os.environ.get("JABR_VERBOSE") or ""
     flag = raw_verbose.strip().lower()
@@ -384,61 +513,69 @@ def build_library(types=None, zig=None, force=True, verbose=True):
             f"JABR_VERBOSE={raw_verbose!r} is not a boolean "
             "(use 1/true/yes/on or 0/false/no/off)"
         )
-    requested = zig or (os.environ.get("JABR_ZIG") or "").strip() or None
-    if requested:
-        zig_exe = find_zig(zig)
-    else:
-        # The pinned Zig release (downloaded once), so every build uses the
-        # Zig version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on
-        # PATH instead.
-        zig_exe = fetch_zig(native, verbose=verbose)
-        if zig_exe is None:
-            zig_exe = find_zig("zig")
-    if zig_exe is None:
+    # Another process may be building into zig-out now: wait for it, then
+    # decide again with the library and types record as they are now.
+    with build_lock(native / "zig-out"):
+        spec = target_spec()
+        if not force and library_is_fresh(spec, native, exact=True):
+            return native_lib_path(native)
+        requested = zig or (os.environ.get("JABR_ZIG") or "").strip() or None
         if requested:
-            raise RequestedZigError(
-                f"cannot build libjabr: the requested Zig {requested!r} "
-                "(zig= or JABR_ZIG) was not found or is not executable"
+            zig_exe = find_zig(zig)
+        else:
+            # The pinned Zig release (downloaded once), so every build uses the
+            # Zig version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on
+            # PATH instead.
+            zig_exe = fetch_zig(native, verbose=verbose)
+            if zig_exe is None:
+                zig_exe = find_zig("zig")
+        if zig_exe is None:
+            if requested:
+                raise RequestedZigError(
+                    f"cannot build libjabr: the requested Zig {requested!r} "
+                    "(zig= or JABR_ZIG) was not found or is not executable"
+                )
+            raise RuntimeError(
+                "cannot build libjabr: JABR_ZIG_DOWNLOAD=0 turns off downloading "
+                "Zig, and no `zig` is on PATH. Install Zig 0.17+ (or set JABR_ZIG), "
+                "or set JABR_LIB to an existing libjabr shared library."
             )
-        raise RuntimeError(
-            "cannot build libjabr: JABR_ZIG_DOWNLOAD=0 turns off downloading "
-            "Zig, and no `zig` is on PATH. Install Zig 0.17+ (or set JABR_ZIG), "
-            "or set JABR_LIB to an existing libjabr shared library."
-        )
-    if verbose:
-        print(f"Jabr: building libjabr ({spec}) in {native}", file=sys.stderr)
-    start = time.time()
-    try:
-        proc = subprocess.run(
-            [zig_exe, "build", "lib", f"-Dtypes={spec}"],
-            cwd=str(native),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-    except OSError as exc:
-        # Zig did not start at all (as opposed to a failed build).
-        error = RequestedZigError if requested else RuntimeError
-        raise error(
-            f"could not run `{zig_exe} build lib -Dtypes={spec}` in {native}: {exc}"
-        ) from exc
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"`{zig_exe} build lib -Dtypes={spec}` failed with exit code "
-            f"{proc.returncode}." + (f"\n{detail}" if detail else "")
-        )
-    lib = native_lib_path(native)
-    if lib is None or not lib.is_file():
-        raise RuntimeError(f"`{zig_exe} build lib` succeeded but did not produce {lib}")
-    # Zig keeps a cached library's old mtime when sources were touched but
-    # not changed; date the library to the build start (not now), so a source
-    # saved during the build still looks newer and triggers the next rebuild.
-    try:
-        os.utime(lib, (start, start))
-    except OSError:
-        pass
-    return lib
+        if verbose:
+            print(f"Jabr: building libjabr ({spec}) in {native}", file=sys.stderr)
+        start = time.time()
+        try:
+            proc = subprocess.run(
+                [zig_exe, "build", "lib", f"-Dtypes={spec}"],
+                cwd=str(native),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except OSError as exc:
+            # Zig did not start at all (as opposed to a failed build).
+            error = RequestedZigError if requested else RuntimeError
+            raise error(
+                f"could not run `{zig_exe} build lib -Dtypes={spec}` in {native}: {exc}"
+            ) from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(
+                f"`{zig_exe} build lib -Dtypes={spec}` failed with exit code "
+                f"{proc.returncode}." + (f"\n{detail}" if detail else "")
+            )
+        lib = native_lib_path(native)
+        if lib is None or not lib.is_file():
+            raise RuntimeError(
+                f"`{zig_exe} build lib` succeeded but did not produce {lib}"
+            )
+        # Zig keeps a cached library's old mtime when sources were touched but
+        # not changed; date the library to the build start (not now), so a source
+        # saved during the build still looks newer and triggers the next rebuild.
+        try:
+            os.utime(lib, (start, start))
+        except OSError:
+            pass
+        return lib
 
 
 def main(argv=None):

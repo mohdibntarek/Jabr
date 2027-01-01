@@ -107,7 +107,7 @@ function logabsdet(F::KluFactor)
     end
     return _logabsdet_unscale(logd, s, F.R, F.C)
 end
-logabsdet(F::LdltSimplicialFactor) = _logabsdet_diag(F.D, 1)
+logabsdet(F::LdltSimplicialFactor) = _logabsdet_diag(getfield(F, :D), 1)
 
 function logabsdet(F::LdltFactor)
     d = eltype(F)[]
@@ -269,7 +269,7 @@ function condition(F::AbstractLdlt)
     (p, nz, z) = inertia(F)
     z > 0 && return Inf
     # diagonal ratio of D (crude)
-    d = F isa LdltSimplicialFactor ? abs.(F.D) : real(eltype(F))[]
+    d = F isa LdltSimplicialFactor ? abs.(getfield(F, :D)) : real(eltype(F))[]
     if F isa LdltFactor
         for j in eachindex(F.firstcol) # COV_EXCL_LINE
             Ld = _diag_block(F, j) # COV_EXCL_LINE

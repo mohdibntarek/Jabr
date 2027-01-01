@@ -44,7 +44,7 @@ C++17 requirement and `dl` linkage on Linux/BSD.
 
 ## Seamless Zig building
 
-The header loads `libjabr` dynamically (`dlopen`/`LoadLibraryA`), so no
+The header loads `libjabr` dynamically (`dlopen`/`LoadLibraryW`), so no
 architecture-specific library name or link flag is needed. On first use it
 finds the repository's `native/` directory, reuses a fresh
 `native/zig-out/lib/libjabr.*`, or runs `zig build lib` automatically. The

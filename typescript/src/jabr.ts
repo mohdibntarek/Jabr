@@ -4105,7 +4105,7 @@ async function resolveNativeLibrary(options: LoadOptions): Promise<string> {
     } else {
       forcedTried = true;
       try {
-        const rebuilt = await autoBuildNative(options);
+        const rebuilt = await autoBuildNative(options, true);
         if (rebuilt && !libDirEnv) return rebuilt;
         if (!rebuilt) forcedFailure = "Zig is not installed or no Jabr native/ tree was found";
       } catch (err: any) {
@@ -4472,7 +4472,7 @@ async function defaultNativeTrees(fs: any, pathMod: any): Promise<string[]> {
   return trees;
 }
 
-async function autoBuildNative(options: LoadOptions): Promise<string | null> {
+async function autoBuildNative(options: LoadOptions, force = false): Promise<string | null> {
   const g: any = globalThis as any;
   const env = g.process?.env ?? {};
   // A blank JABR_NATIVE_DIR counts as unset, as in the other loaders.
@@ -4493,7 +4493,7 @@ async function autoBuildNative(options: LoadOptions): Promise<string | null> {
   const dir = candidates.find(isNativeDir);
   if (dir === undefined) return null;
   try {
-    return await runZigBuild(zig, dir, types);
+    return await runZigBuild(zig, dir, types, force);
   } catch (err: any) {
     if (err instanceof NativeUnavailable) return null; // no Zig: nothing can build
     if (err instanceof RequestedZigError) throw err;
@@ -4659,10 +4659,311 @@ async function pathLookup(name: string): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * Builds libjabr in nativeDir under the cross-process build lock (see
+ * withBuildLock), unless another process built a usable library while this
+ * one waited; `force` (JABR_REBUILD) always builds.
+ */
 async function runZigBuild(
   requestedZig: string | undefined,
   nativeDir: string,
   types: string,
+  force = false,
+): Promise<string> {
+  // capi.zig accepts only exact lowercase tags (or the word "all"), so pass
+  // the normalized list rather than the user's spelling ("F64", "*", ...).
+  const set = typeSet(types);
+  if (!set) throw new InvalidArgument(`invalid scalar type list ${JSON.stringify(types)}`);
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  if (!fs || !pathMod?.resolve) throw new JabrError("building libjabr needs node:fs and node:path");
+  // Zig installs into native/zig-out (no --prefix is passed).
+  const prefix = pathMod.resolve(nativeDir, "zig-out");
+  return withBuildLock(prefix, async () => {
+    // The callers found a build needed; check again now that the lock is
+    // held, since another process may have just built what is needed.
+    if (!force) {
+      const lib = installedLib(fs, pathMod, nativeDir);
+      if (lib && checkBuiltLib(fs, pathMod, lib, types) === "ok") return lib;
+    }
+    return zigBuildLib(requestedZig, nativeDir, set);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cross-process build lock
+//
+// Every Jabr binding takes the same lock around its check-and-build, so two
+// processes (of any language) never build into one prefix at once, and none
+// loads a library or types record from another's build: an exclusive POSIX
+// record lock (fcntl/lockf, not flock, which does not see fcntl locks on
+// Linux) on byte 0 of `<prefix>/.jabr-build.lock`, or on Windows LockFileEx
+// on that byte. The file is created if missing and never truncated or
+// deleted. Node has no file-lock API, so the lock goes through Koffi, which
+// the native backend needs anyway.
+// ---------------------------------------------------------------------------
+
+/**
+ * Tail of this process's lock queue: record locks belong to the process, so
+ * two builds in one process would both "hold" one; they wait in turn here.
+ * Kept on globalThis, so the ESM and CommonJS builds of this module (both
+ * loaded in one process) share it.
+ */
+const BUILD_QUEUE = Symbol.for("jabr.buildQueue");
+
+/** Runs fn holding the build lock of prefix (the Zig install prefix). */
+async function withBuildLock<T>(prefix: string, fn: () => Promise<T>): Promise<T> {
+  const g: any = globalThis as any;
+  const previous: Promise<void> = g[BUILD_QUEUE] ?? Promise.resolve();
+  let done!: () => void;
+  g[BUILD_QUEUE] = new Promise<void>((resolve) => (done = resolve));
+  try {
+    await previous;
+    const unlock = await lockBuildPrefix(prefix);
+    try {
+      return await fn();
+    } finally {
+      unlock();
+    }
+  } finally {
+    done();
+  }
+}
+
+let lockApi: { posix?: any; win?: any } | null = null;
+
+/** The libc (POSIX) or kernel32 (Windows) functions the lock needs. */
+function buildLockApi(koffi: any, os: string): { posix?: any; win?: any } {
+  if (lockApi) return lockApi;
+  if (os === "win32") {
+    const k32 = koffi.load("kernel32.dll");
+    lockApi = {
+      win: {
+        CreateFileW: k32.func(
+          "intptr_t __stdcall CreateFileW(const char16_t *name, uint32_t access, uint32_t share, " +
+            "void *security, uint32_t disposition, uint32_t flags, intptr_t templ)",
+        ),
+        // The OVERLAPPED argument is passed as a zeroed buffer (offset 0).
+        LockFileEx: k32.func(
+          "int __stdcall LockFileEx(intptr_t file, uint32_t flags, uint32_t reserved, " +
+            "uint32_t lenLow, uint32_t lenHigh, void *overlapped)",
+        ),
+        CloseHandle: k32.func("int __stdcall CloseHandle(intptr_t h)"),
+        GetLastError: k32.func("uint32_t __stdcall GetLastError()"),
+      },
+    };
+    return lockApi;
+  }
+  // The C library: glibc, then musl (whose loader resolves "libc.so" to
+  // itself), macOS, FreeBSD.
+  const names =
+    os === "darwin"
+      ? ["/usr/lib/libSystem.B.dylib", "libSystem.B.dylib"]
+      : ["libc.so.6", "libc.so", "libc.so.7"];
+  let libc: any = null;
+  const errors: string[] = [];
+  for (const name of names) {
+    try {
+      libc = koffi.load(name);
+      break;
+    } catch (err: any) {
+      errors.push(`${name}: ${String(err?.message ?? err)}`);
+    }
+  }
+  if (!libc) throw new Error(`could not load the C library (${errors.join("; ")})`);
+  // off_t is `long` in Linux's default ABI and 64-bit on the BSDs and macOS.
+  const offT = os === "linux" || os === "android" ? "long" : "int64_t";
+  lockApi = {
+    posix: {
+      lockf: libc.func(`int lockf(int fd, int cmd, ${offT} len)`),
+      flock: libc.func("int flock(int fd, int op)"),
+    },
+  };
+  return lockApi;
+}
+
+/** Calls f asynchronously on a Koffi worker thread; resolves to its result. */
+function callAsync(f: any, ...args: any[]): Promise<any> {
+  return new Promise((resolve, reject) =>
+    f.async(...args, (err: any, res: any) => (err ? reject(err) : resolve(res))),
+  );
+}
+
+/**
+ * Takes the build lock of prefix, waiting (without a timeout) while another
+ * process holds it; returns the function that releases it. Failing to create,
+ * open or lock the file is an error: building unlocked could mix builds.
+ */
+async function lockBuildPrefix(prefix: string): Promise<() => void> {
+  const g: any = globalThis as any;
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  const file = pathMod.join(prefix, ".jabr-build.lock");
+  const fail = (why: string): never => {
+    throw new JabrError(
+      `cannot take the build lock ${file}, which keeps concurrent libjabr builds apart: ${why}`,
+    );
+  };
+  let koffi: any;
+  try {
+    koffi = (await (await import("./abi.js")).getKoffi()).koffi;
+  } catch (err: any) {
+    fail(`it needs Koffi (npm/pnpm/yarn/bun add koffi): ${String(err?.message ?? err)}`);
+  }
+  const os = detectOs();
+  let api: { posix?: any; win?: any };
+  try {
+    api = buildLockApi(koffi, os);
+    fs.mkdirSync(prefix, { recursive: true });
+  } catch (err: any) {
+    return fail(String(err?.message ?? err));
+  }
+  const waiting = () => {
+    const line = `jabr: waiting for another build in ${prefix}\n`;
+    if (g.process?.stderr?.write) g.process.stderr.write(line);
+    else g.console?.error?.(line.trimEnd());
+  };
+  // Koffi's asynchronous calls block a worker thread, not the event loop.
+  // Under Bun, whose Node-API support may not cover them, the non-blocking
+  // lock is retried on a timer instead.
+  const poll = !!g.Bun;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  if (api.win) {
+    const w = api.win;
+    const GENERIC_READ_WRITE = 0xc0000000;
+    const SHARE_READ_WRITE = 0x1 | 0x2;
+    const OPEN_ALWAYS = 4;
+    const LOCKFILE_FAIL_IMMEDIATELY = 0x1;
+    const LOCKFILE_EXCLUSIVE_LOCK = 0x2;
+    const ERROR_LOCK_VIOLATION = 33;
+    const h = w.CreateFileW(file, GENERIC_READ_WRITE, SHARE_READ_WRITE, null, OPEN_ALWAYS, 0x80, 0);
+    if (Number(h) === -1) fail(`CreateFileW failed (error ${w.GetLastError()})`);
+    // Zeroed OVERLAPPED (offset 0); 32 bytes covers 32- and 64-bit layouts.
+    const overlapped = new Uint8Array(32);
+    const lock = (flags: number) => w.LockFileEx(h, flags, 0, 1, 0, overlapped);
+    try {
+      // A failed try is taken as "busy" without reading GetLastError (which
+      // Koffi may not preserve); a real failure then fails the blocking call.
+      if (!lock(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)) {
+        waiting();
+        if (poll) {
+          for (;;) {
+            await sleep(200);
+            if (lock(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)) break;
+            const again = w.GetLastError();
+            if (again !== ERROR_LOCK_VIOLATION) fail(`LockFileEx failed (error ${again})`);
+          }
+        } else if (
+          !(await callAsync(w.LockFileEx, h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, overlapped))
+        ) {
+          fail("LockFileEx failed");
+        }
+      }
+    } catch (err) {
+      w.CloseHandle(h);
+      throw err;
+    }
+    // Closing the handle releases the lock.
+    return () => void w.CloseHandle(h);
+  }
+
+  const { lockf, flock } = api.posix;
+  // lockf locks from the file position, which is 0 in a freshly opened file.
+  const F_LOCK = 1;
+  const F_TLOCK = 2;
+  const LOCK_EX = 2;
+  const LOCK_NB = 4;
+  const errno = koffi.os?.errno ?? {};
+  const busy = (e: number) => e === errno.EACCES || e === errno.EAGAIN;
+  let announced = false;
+  // Takes a lock with tryLock (non-blocking, 0 on success), else announces
+  // the wait once and blocks in blockLock (asynchronously) or polls.
+  const acquire = async (name: string, tryLock: () => number, blockLock: () => Promise<number>) => {
+    if (tryLock() === 0) return;
+    const e = koffi.errno();
+    if (!busy(e)) fail(`${name} failed (errno ${e})`);
+    if (!announced) waiting();
+    announced = true;
+    if (poll) {
+      for (;;) {
+        await sleep(200);
+        if (tryLock() === 0) return;
+        const again = koffi.errno();
+        if (!busy(again)) fail(`${name} failed (errno ${again})`);
+      }
+    } else if ((await blockLock()) !== 0) {
+      fail(`${name} failed (errno ${koffi.errno()})`);
+    }
+  };
+  const open = (path: string): number => {
+    try {
+      // Read-write and created if missing, never truncated; Node opens it
+      // close-on-exec, so Zig does not inherit it. Never readable by other
+      // users: a read-only descriptor is enough to hold a flock or an fcntl
+      // read lock, and so to stall every build here forever.
+      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o660);
+    } catch (err: any) {
+      return fail(String(err?.message ?? err));
+    }
+  };
+  // The record lock below belongs to the whole process, so worker threads
+  // (each with its own globalThis and queue) would all "hold" it, and the
+  // first to close its descriptor would release it for the others. A flock
+  // on a separate file, held per open file, excludes them first. (A separate
+  // file: on macOS and the BSDs, flock and record locks on one file conflict
+  // even within a process.)
+  const threadFd = open(pathMod.join(prefix, ".jabr-build-threads.lock"));
+  let fd = -1;
+  try {
+    await acquire(
+      "flock",
+      () => flock(threadFd, LOCK_EX | LOCK_NB),
+      () => callAsync(flock, threadFd, LOCK_EX),
+    );
+    fd = open(file);
+    await acquire(
+      "lockf",
+      () => lockf(fd, F_TLOCK, 1),
+      () => callAsync(lockf, fd, F_LOCK, 1),
+    );
+  } catch (err) {
+    if (fd >= 0) fs.closeSync(fd);
+    fs.closeSync(threadFd);
+    throw err;
+  }
+  // Closing the descriptors releases the locks (the record lock first).
+  return () => {
+    fs.closeSync(fd);
+    fs.closeSync(threadFd);
+  };
+}
+
+/** The libjabr installed in nativeDir/zig-out (absolute), or null. */
+function installedLib(fs: any, pathMod: any, nativeDir: string): string | null {
+  const os = detectOs();
+  const names =
+    os === "win32"
+      ? ["jabr.dll", "libjabr.dll"]
+      : os === "darwin"
+        ? ["libjabr.dylib", "libjabr.so"]
+        : ["libjabr.so"];
+  // Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+  const sub = os === "win32" ? "bin" : "lib";
+  for (const name of names) {
+    // Absolute (nativeDir may be a relative JABR_NATIVE_DIR): Windows'
+    // LoadLibrary looks a relative path up along the DLL search path.
+    const p = pathMod.resolve(nativeDir, "zig-out", sub, name);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+/** Runs `zig build lib`; called with the build lock held. */
+async function zigBuildLib(
+  requestedZig: string | undefined,
+  nativeDir: string,
+  set: Set<string>,
 ): Promise<string> {
   const g: any = globalThis as any;
   // undefined means the default `zig`; any chosen value (even "zig") is
@@ -4679,10 +4980,6 @@ async function runZigBuild(
     const pm = await importNodePath();
     if (pm?.resolve) zig = pm.resolve(zig);
   }
-  // capi.zig accepts only exact lowercase tags (or the word "all"), so pass
-  // the normalized list rather than the user's spelling ("F64", "*", ...).
-  const set = typeSet(types);
-  if (!set) throw new InvalidArgument(`invalid scalar type list ${JSON.stringify(types)}`);
   // Keep every type the existing library exports (Zig's record of the last
   // build), so a rebuild never drops types another binding sharing native/
   // relies on.
@@ -4798,32 +5095,19 @@ async function runZigBuild(
         (detail ? `: ${detail}` : ""),
     );
   }
-  const os = detectOs();
-  const names =
-    os === "win32"
-      ? ["jabr.dll", "libjabr.dll"]
-      : os === "darwin"
-        ? ["libjabr.dylib", "libjabr.so"]
-        : ["libjabr.so"];
   const fs = await importNodeFs();
   const pathMod = await importNodePath();
-  // Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
-  const sub = os === "win32" ? "bin" : "lib";
-  for (const name of names) {
-    const p = pathMod?.join
-      ? pathMod.join(nativeDir, "zig-out", sub, name)
-      : `${nativeDir}/zig-out/${sub}/${name}`;
-    if (fs.existsSync(p)) {
-      // Zig keeps a cached library's old mtime when sources were touched but
-      // not changed; date the library to the build start (not now), so a source
-      // saved during the build still looks newer and triggers the next rebuild.
-      try {
-        fs.utimesSync(p, buildStart, buildStart);
-      } catch {
-        // Best effort: at worst the next load rebuilds (a Zig cache hit).
-      }
-      return p;
+  const lib = installedLib(fs, pathMod, nativeDir);
+  if (lib) {
+    // Zig keeps a cached library's old mtime when sources were touched but
+    // not changed; date the library to the build start (not now), so a source
+    // saved during the build still looks newer and triggers the next rebuild.
+    try {
+      fs.utimesSync(lib, buildStart, buildStart);
+    } catch {
+      // Best effort: at worst the next load rebuilds (a Zig cache hit).
     }
+    return lib;
   }
   throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);
 }

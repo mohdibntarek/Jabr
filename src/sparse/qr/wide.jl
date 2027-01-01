@@ -35,7 +35,7 @@ Base.size(F::WideQrFactor, d::Integer) =
     else
         1
     end
-Base.eltype(::WideQrFactor{T}) where {T} = T
+Base.eltype(::Type{<:WideQrFactor{T}}) where {T} = T
 
 # Field accessors mirroring `QrFactor`: `F.Q` is the (full) Q operator of `Aᵀ`,
 # `F.R` its upper-triangular factor, `F.L` the LQ lower factor (= `F.Rᴴ`), and
@@ -52,6 +52,23 @@ function Base.getproperty(F::WideQrFactor, s::Symbol)
     (s === :p || s === :pcol) && return getfield(F, :q)
     s === :prow && return collect(1:getfield(F, :m))
     return getfield(F, s)
+end
+
+function Base.propertynames(::WideQrFactor, private::Bool=false)
+    return (
+        :Q,
+        :R,
+        :L,
+        :p,
+        :pcol,
+        :prow,
+        :q,
+        :m,
+        :n,
+        :rtol,
+        :full,
+        (private ? (:F, :V, :tau, :iq) : ())...,
+    )
 end
 
 q(F::WideQrFactor) = getfield(F, :q)

@@ -346,6 +346,20 @@ fn zig_target_args(target: &str, host: &str) -> ZigTarget {
     }
 }
 
+/// `path` without Windows' verbatim prefix: \\?\C:\x becomes C:\x and
+/// \\?\UNC\server\share becomes \\server\share.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
 /// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
 /// it, verified against the pinned SHA-256, and prints its path. `Ok(None)`
@@ -371,7 +385,9 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
             "Bypass",
             "-File",
         ]);
-        cmd.arg(&script);
+        // native/ is canonicalized, which on Windows gives a verbatim
+        // \\?\C:\... path that Windows PowerShell 5.1 may not accept for -File.
+        cmd.arg(without_verbatim_prefix(&script));
         (script, cmd)
     } else {
         let script = tools.join("fetch-zig.sh");
@@ -480,6 +496,146 @@ fn is_executable(p: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable(_: &Path) -> bool {
     true
+}
+
+/// Jabr's cross-process build lock for a Zig install prefix, held (until
+/// dropped) around the freshness check and the build. Every binding takes the
+/// same lock: an exclusive lock on byte 0 of `<prefix>/.jabr-build.lock`, a
+/// POSIX record lock (lockf, i.e. fcntl; never flock, which Linux keeps apart
+/// from the fcntl locks Java can take) or LockFileEx on Windows. The file is
+/// never deleted, and the OS releases the lock when its holder exits.
+struct BuildLock(#[allow(dead_code)] fs::File);
+
+impl BuildLock {
+    fn acquire(prefix: &Path) -> BuildLock {
+        let path = prefix.join(".jabr-build.lock");
+        let file = fs::create_dir_all(prefix)
+            .and_then(|()| {
+                let mut options = fs::OpenOptions::new();
+                options.read(true).write(true).create(true).truncate(false);
+                // Never readable by other users: a read-only descriptor is
+                // enough to hold an fcntl read lock, and so to stall every
+                // build here forever.
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o660);
+                options.open(&path)
+            })
+            .unwrap_or_else(|e| panic!("cannot open the build lock {}: {e}", path.display()));
+        let locked = lock_first_byte(&file, false).and_then(|got| {
+            if got {
+                return Ok(());
+            }
+            // Cargo shows a build script's stderr only when it fails; the
+            // wait also shows as "Building" with this crate pending.
+            eprintln!("jabr: waiting for another build in {}", prefix.display());
+            lock_first_byte(&file, true).map(|_| ())
+        });
+        if let Err(e) = locked {
+            panic!("cannot lock {}: {e}", path.display());
+        }
+        BuildLock(file)
+    }
+}
+
+// off_t: 32 bits on 32-bit glibc and bionic (without _FILE_OFFSET_BITS=64;
+// not x32), 64 bits on musl, macOS, the BSDs and every 64-bit platform.
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android"),
+    target_pointer_width = "32",
+    not(target_arch = "x86_64"),
+    not(target_env = "musl")
+))]
+type OffT = i32;
+#[cfg(all(
+    unix,
+    not(all(
+        any(target_os = "linux", target_os = "android"),
+        target_pointer_width = "32",
+        not(target_arch = "x86_64"),
+        not(target_env = "musl")
+    ))
+))]
+type OffT = i64;
+
+#[cfg(unix)]
+extern "C" {
+    fn lockf(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, len: OffT) -> std::os::raw::c_int;
+}
+
+/// Locks byte 0 of `file` (the offset of a fresh descriptor) exclusively.
+/// Returns false when `wait` is off and another process holds it.
+#[cfg(unix)]
+fn lock_first_byte(file: &fs::File, wait: bool) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    const F_LOCK: std::os::raw::c_int = 1;
+    const F_TLOCK: std::os::raw::c_int = 2;
+    loop {
+        // SAFETY: a valid descriptor; lockf only locks a byte range of it.
+        if unsafe { lockf(file.as_raw_fd(), if wait { F_LOCK } else { F_TLOCK }, 1) } == 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        match err.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            // EAGAIN or EACCES: another process holds the lock.
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::PermissionDenied if !wait => {
+                return Ok(false)
+            }
+            _ => return Err(err),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct Overlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    event: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn LockFileEx(
+        file: *mut std::ffi::c_void,
+        flags: u32,
+        reserved: u32,
+        bytes_low: u32,
+        bytes_high: u32,
+        overlapped: *mut Overlapped,
+    ) -> i32;
+}
+
+/// Locks byte 0 of `file` exclusively with LockFileEx. Returns false when
+/// `wait` is off and another process holds it.
+#[cfg(windows)]
+fn lock_first_byte(file: &fs::File, wait: bool) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let flags = LOCKFILE_EXCLUSIVE_LOCK | if wait { 0 } else { LOCKFILE_FAIL_IMMEDIATELY };
+    let mut ol = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        event: std::ptr::null_mut(),
+    };
+    // SAFETY: a valid synchronous handle, so the call completes before `ol`
+    // goes out of scope.
+    if unsafe { LockFileEx(file.as_raw_handle() as _, flags, 0, 1, 0, &mut ol) } != 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    if !wait && err.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        return Ok(false);
+    }
+    Err(err)
 }
 
 fn build_lib(
@@ -723,49 +879,61 @@ fn main() {
                     )
                 }
             } else {
-                // Written now and renamed over the stamp only after a
-                // successful build, so the stamp is dated to the build start
-                // (a source saved during the build still triggers the next
-                // one). The contents change every time, so the mtime does too.
-                let stamp_tmp = build_stamp(&types_record).with_extension("rust-stamp.tmp");
-                let _ = fs::create_dir_all(prefix.join("lib"));
-                let started = SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0);
-                let _ = fs::write(&stamp_tmp, started.to_string());
-                // Keep every type the existing library exports, so a rebuild
-                // never drops types another binding sharing native/ relies on.
-                let build_spec = built
+                // Another process may be building into this prefix now: wait
+                // for it, then decide again with the library and types record
+                // as they are now (it may have built what is needed).
+                let _lock = BuildLock::acquire(&prefix);
+                let built = find_lib_in_dir(&lib_dir, &target_os);
+                if let Some(existing) = built
                     .as_ref()
-                    .and(built_types(&types_record))
-                    .and_then(|b| normalize_types(&format!("{b},{requested}")).ok())
-                    .unwrap_or_else(|| requested.clone());
-                match build_lib(&native, &prefix, &build_spec, &target, &zig_args) {
-                    Ok(()) => {
-                        let lib = find_lib_in_dir(&lib_dir, &target_os).unwrap_or_else(|| {
-                            panic!(
-                                "zig build lib succeeded but did not produce libjabr in {}",
-                                lib_dir.display()
-                            )
-                        });
-                        // Zig keeps a cached library's old mtime when sources
-                        // were touched but not changed; record the build (see
-                        // lib_usable).
-                        let _ = fs::rename(&stamp_tmp, build_stamp(&types_record));
-                        lib
-                    }
-                    Err(e) => {
-                        let _ = fs::remove_file(&stamp_tmp);
-                        // A needed rebuild that fails is an error, never a
-                        // reason to link the existing, older library.
-                        if let Some(existing) = built.as_ref() {
-                            panic!(
+                    .filter(|l| !force_rebuild && lib_usable(&native, l, &types_record, &requested))
+                {
+                    existing.clone()
+                } else {
+                    // Written now and renamed over the stamp only after a
+                    // successful build, so the stamp is dated to the build start
+                    // (a source saved during the build still triggers the next
+                    // one). The contents change every time, so the mtime does too.
+                    let stamp_tmp = build_stamp(&types_record).with_extension("rust-stamp.tmp");
+                    let _ = fs::create_dir_all(prefix.join("lib"));
+                    let started = SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let _ = fs::write(&stamp_tmp, started.to_string());
+                    // Keep every type the existing library exports, so a rebuild
+                    // never drops types another binding sharing native/ relies on.
+                    let build_spec = built
+                        .as_ref()
+                        .and(built_types(&types_record))
+                        .and_then(|b| normalize_types(&format!("{b},{requested}")).ok())
+                        .unwrap_or_else(|| requested.clone());
+                    match build_lib(&native, &prefix, &build_spec, &target, &zig_args) {
+                        Ok(()) => {
+                            let lib = find_lib_in_dir(&lib_dir, &target_os).unwrap_or_else(|| {
+                                panic!(
+                                    "zig build lib succeeded but did not produce libjabr in {}",
+                                    lib_dir.display()
+                                )
+                            });
+                            // Zig keeps a cached library's old mtime when sources
+                            // were touched but not changed; record the build (see
+                            // lib_usable).
+                            let _ = fs::rename(&stamp_tmp, build_stamp(&types_record));
+                            lib
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_file(&stamp_tmp);
+                            // A needed rebuild that fails is an error, never a
+                            // reason to link the existing, older library.
+                            if let Some(existing) = built.as_ref() {
+                                panic!(
                                 "rebuilding {} failed (set JABR_AUTO_BUILD=0 to use the existing library as is): {e}",
                                 existing.display()
                             );
-                        } else {
-                            panic!("{e}");
+                            } else {
+                                panic!("{e}");
+                            }
                         }
                     }
                 }

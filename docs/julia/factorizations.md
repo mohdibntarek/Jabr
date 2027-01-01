@@ -232,8 +232,8 @@ scalar protocol for other scalar types.
 
 `Jabr.SparseMatrixCSC` is a self-contained compressed-sparse-column matrix type
 (no `SparseArrays` dependency). Sparse direct factorizations reuse the same
-entry points as dense factorizations (`Jabr.cholesky`, `Jabr.ldlt`, `Jabr.lu`,
-`Jabr.klu`/`:klu`, `Jabr.qr`, `Jabr.lq`) on sparse inputs and keep the same
+entry points as dense factorizations (`Jabr.cholesky`, `Jabr.ldlt`, `Jabr.lu`
+(KLU with `method = :klu`, or `Jabr.klu_analyze`/`Jabr.klu_factorize`), `Jabr.qr`, `Jabr.lq`) on sparse inputs and keep the same
 pivot/permutation conventions and `\`, `Jabr.ldiv!`, `Jabr.solve!` solve API.
 
 ```julia
@@ -282,10 +282,20 @@ the dense-matrix constructor, dropping stored zeros. Jabr's factorizations
 (`Jabr.cholesky`, `ldlt`, `bunchkaufman`, `lu`, `qr`, `lq`, `factorize`) throw
 an `ArgumentError` on a SparseArrays matrix instead of silently running the
 dense factorization: convert it first, or pass `Matrix(S)` for the dense one.
+The same holds for a `Jabr.symmetric`/`Jabr.hermitian` view of a SparseArrays
+matrix.
 
-Factor properties follow the standard library: QR has `F.Q`, `F.R`, `F.p` =
-`F.pcol` (column permutation, also `F.q`) and `F.prow`, with
-`F.Q * F.R ≈ A[F.prow, F.pcol]`. `F.Q` (and `F.Q'`) multiply vectors and
+With `LinearAlgebra` loaded, `A + λ*I`, `λ*I + A`, `A - λ*I` and `λ*I - A`
+on a `Jabr.SparseMatrixCSC` return a `Jabr.SparseMatrixCSC` (a shifted matrix
+keeps the sparse factorizations), adding `λ` to the `min(m, n)` diagonal
+entries.
+
+`Matrix(F)` reconstructs the factored matrix `A` for every sparse factor (as
+for the dense factors), undoing the permutations and scalings; the factors
+themselves are properties. Factor properties follow the standard library: QR
+has `F.Q`, `F.R`, `F.p` = `F.pcol` (column permutation, also `F.q`) and
+`F.prow`, with `F.Q * [F.R; 0] ≈ A[F.prow, F.pcol]` (`F.Q * F.R` itself for a
+square matrix or `full = true`). `F.Q` (and `F.Q'`) multiply vectors and
 matrices with `m` rows from the left (`B * F.Q` needs `m` columns; a vector is
 an `m×1` matrix, so use `transpose(v) * F.Q`); other sizes throw a
 `DimensionMismatch`. The allocating products return the promoted element type
@@ -293,8 +303,13 @@ an `m×1` matrix, so use `transpose(v) * F.Q`); other sizes throw a
 `B`'s type. LQ has `F.L`, `F.Q` (the `n×n` operator whose
 first `m` rows are the orthonormal factor) and `F.p`; sparse LU has `F.L`,
 `F.U`, `F.p` (rows), `F.q` (columns) and `F.Rs` (row scaling, as `UmfpackLU`)
-with `(F.Rs .* A .* F.C')[F.p, F.q] ≈ F.L * F.U`; simplicial Cholesky has
-`F.L`, `F.U` and `F.p`. `Jabr.q(F)` is the column permutation for every factor.
+with `(F.Rs .* A .* F.C')[F.p, F.q] ≈ F.L * F.U` (a KLU factor stores
+per-block LU factors instead of global `F.L`/`F.U`); every sparse Cholesky
+factor has `F.L`, `F.U` and `F.p` with `A[F.p, F.p] ≈ F.L * F.U`; every sparse
+LDLᵀ factor has the unit-lower `F.L`, the diagonal (Bunch–Kaufman:
+block-diagonal) `F.D` as a `Jabr.SparseMatrixCSC`, and `F.p`, with
+`A[F.p, F.p] ≈ F.L * F.D * F.L'`. The properties of the supernodal factors are
+assembled on access. `Jabr.q(F)` is the column permutation for every factor.
 
 Sparse `logdet(F)` is `log(det(F))` as in `LinearAlgebra`: a negative real
 determinant throws `DomainError` (use `logabsdet`), and complex factors return
@@ -352,6 +367,7 @@ pivoting.
 
 `cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
 a matrix storing only one triangle is mirrored, a matrix storing both triangles
-must be Hermitian (otherwise an `ArgumentError` is thrown), and
+must be Hermitian (otherwise an `ArgumentError` is thrown; so is a complex
+matrix with a non-real diagonal entry), and
 `Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)` select the triangle to use.
 Complex symmetric (non-Hermitian) views are rejected with an `ArgumentError`.

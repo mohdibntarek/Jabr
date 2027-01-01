@@ -61,8 +61,29 @@ function _normalize(A::AbstractMatrix)
     if S.dense
         S = SparseMatrixCSC(Matrix(S))
     end
+    _check_real_diagonal(S)
     return _symmetricize(S)
 end
+
+# A Hermitian matrix has a real diagonal; the mirroring below would silently
+# drop an imaginary part (a `hermitian(A)` view ignores it, as `LinearAlgebra`).
+function _check_real_diagonal(S::SparseMatrixCSC{<:Complex})
+    cp = S.colptr
+    rv = S.rowval
+    nzv = S.nzval
+    @inbounds for j in 1:(S.n), p in cp[j]:(cp[j + 1] - 1)
+        rv[p] == j &&
+            !iszero(imag(nzv[p])) &&
+            throw(
+                ArgumentError(
+                    "matrix is not Hermitian: diagonal entry ($j, $j) = $(nzv[p]) is not " *
+                    "real; wrap it with `hermitian(A, :L)` to use only its real part",
+                ),
+            )
+    end
+    return nothing
+end
+_check_real_diagonal(::SparseMatrixCSC) = nothing
 
 # `_symmetricize` mirrors with conjugation, so a complex symmetric
 # (non-Hermitian) source would silently be factored as a Hermitian matrix.
@@ -1385,7 +1406,7 @@ function _ldlt_method(
 end
 
 # Pivots of the unpivoted LDLᵀ factors (the diagonal of `D`).
-_ldlt_pivots(F::LdltSimplicialFactor) = F.D
+_ldlt_pivots(F::LdltSimplicialFactor) = getfield(F, :D)
 function _ldlt_pivots(F::LdltFactor)
     d = eltype(F)[]
     for j in eachindex(F.firstcol)

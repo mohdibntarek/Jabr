@@ -99,6 +99,46 @@ function Assert-Trusted([string]$path) {
     }
 }
 
+# Every directory above the cache too: renaming a directory takes Delete on
+# it or DeleteSubdirectoriesAndFiles on its parent, after which another user
+# could put a different cache in its place. Only those rights (and taking
+# over the ACL) matter here; creating new folders, which C:\ allows every
+# user, does not. Inherit-only entries do not apply to the directory itself.
+# TrustedInstaller owns C:\ and system folders, and has full control of
+# C:\Windows and C:\Windows\System32, which hold SYSTEM's own profile (a CI
+# agent run as a service). The built-in LOCAL SERVICE and NETWORK SERVICE
+# accounts are operating-system identities no user can log on as; GitHub's
+# Windows runners, for one, have NETWORK SERVICE own the D:\ volume root.
+$trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$serviceAccounts = @('S-1-5-19', 'S-1-5-20')
+$ancestorOwners = $trustedOwners + $trustedInstaller + $serviceAccounts
+$ancestorWriters = $trustedWriters + $trustedInstaller + $serviceAccounts
+# DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership,
+# GENERIC_ALL and GENERIC_WRITE.
+$renameMask = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+function Assert-TrustedAncestors([string]$path) {
+    $dir = [IO.Path]::GetDirectoryName($path)
+    while ($dir) {
+        if (Test-Path -LiteralPath $dir) {
+            $acl = Get-Acl -LiteralPath $dir
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if ($owner -notin $ancestorOwners) {
+                Fail "not using ${cache}: ${dir} above it is owned by another user ($owner), who could replace the cache; set JABR_CACHE_DIR to a directory only you can write to"
+            }
+            foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne 'Allow') { continue }
+                if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+                if ($rule.IdentityReference.Value -in $ancestorWriters) { continue }
+                if (([int64]$rule.FileSystemRights -band $renameMask) -ne 0) {
+                    Fail "not using ${cache}: $($rule.IdentityReference.Value) can rename or replace ${dir} above it; set JABR_CACHE_DIR to a directory only you can write to"
+                }
+            }
+        }
+        $dir = [IO.Path]::GetDirectoryName($dir)
+    }
+}
+Assert-TrustedAncestors $cache
+
 if (Test-Path -LiteralPath $zig -PathType Leaf) {
     Assert-Trusted $cache
     Assert-Trusted $dest
@@ -135,7 +175,12 @@ try {
     try {
         $list = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://ziglang.org/download/community-mirrors.txt').Content
         if ($list -is [byte[]]) { $list = [Text.Encoding]::UTF8.GetString($list) }
-        $sources = @($list -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'https://*' } | Get-Random -Count ([int]::MaxValue) | ForEach-Object { "$_/$archive" + '?source=jabr' })
+        $mirrors = @($list -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'https://*' })
+        # Only a non-empty list is shuffled: in PowerShell 7, Get-Random
+        # -Count without pipeline input generates that many random numbers.
+        if ($mirrors.Count -gt 0) {
+            $sources = @($mirrors | Get-Random -Count $mirrors.Count | ForEach-Object { "$_/$archive" + '?source=jabr' })
+        }
     } catch { }
     $sources += "https://ziglang.org/download/$version/$archive"
 

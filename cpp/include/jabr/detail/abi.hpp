@@ -25,7 +25,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -472,6 +475,37 @@ inline std::string shell_quote(const std::string& s) {
 #endif
 }
 
+#ifdef _WIN32
+// A path as cmd.exe reads it: _popen passes the command in the ANSI code
+// page, but path::string() encodes differently between standard libraries
+// (UTF-8 in MinGW's libstdc++), so the UTF-16 path is converted; a path that
+// code page cannot spell is refused rather than run mangled.
+inline std::string cmd_path(const std::wstring& wide, const std::string& what,
+                            const std::string& advice) {
+    std::string out;
+    if (wide.empty())
+        return out;
+    // With the system-wide UTF-8 setting the code page is UTF-8 already, for
+    // which WideCharToMultiByte takes neither WC_NO_BEST_FIT_CHARS nor the
+    // lossy flag (WC_ERR_INVALID_CHARS refuses unpaired surrogates instead).
+    const UINT cp = GetACP() == CP_UTF8 ? CP_UTF8 : CP_ACP;
+    const DWORD flags = cp == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+    BOOL lossy = FALSE;
+    const int len = WideCharToMultiByte(cp, flags, wide.data(), static_cast<int>(wide.size()),
+                                        nullptr, 0, nullptr, cp == CP_UTF8 ? nullptr : &lossy);
+    if (len <= 0 || lossy)
+        throw Error("load", Status::InvalidArgument, 0,
+                    what +
+                        " cannot be written in this system's code page, which the C++ "
+                        "binding runs Zig through; " +
+                        advice);
+    out.assign(static_cast<std::size_t>(len), '\0');
+    WideCharToMultiByte(cp, flags, wide.data(), static_cast<int>(wide.size()), out.data(), len,
+                        nullptr, nullptr);
+    return out;
+}
+#endif
+
 struct CommandResult {
     int exit_code;
     std::string output;
@@ -560,9 +594,13 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     // The outer quotes are for cmd.exe, which strips the first and last quote
     // of a command that starts with one. No stdin: Windows PowerShell can wait
     // forever on an inherited one that stays open.
-    const std::string cmd = "\"" + shell_quote(powershell) +
-                            " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
-                            shell_quote(script.string()) + " < NUL\"";
+    const std::string cmd =
+        "\"" + shell_quote(powershell) +
+        " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+        shell_quote(cmd_path(script.wstring(), "Jabr's native directory",
+                             "move it to a directory with a plainer name, or set JABR_ZIG to "
+                             "an installed Zig 0.17+")) +
+        " < NUL\"";
 #else
     const auto script = tools / "fetch-zig.sh";
     // /bin/sh (the shell popen itself runs), not `sh` looked up on a PATH
@@ -598,29 +636,19 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     std::wstring wide(static_cast<std::size_t>(wide_len), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()),
                         wide.data(), wide_len);
-    // With the system-wide UTF-8 setting the code page is UTF-8 already (and
-    // WideCharToMultiByte rejects the flags below for it).
-    std::string zig = path;
-    if (GetACP() != CP_UTF8) {
-        BOOL lossy = FALSE;
-        const int ansi_len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(),
-                                                 wide_len, nullptr, 0, nullptr, &lossy);
-        if (ansi_len <= 0 || lossy)
-            throw Error("load", Status::InvalidArgument, 0,
-                        "the pinned Zig's path " + path +
-                            " cannot be written in this system's code page, which the C++ "
-                            "binding runs Zig through; set JABR_CACHE_DIR to a directory with a "
-                            "plainer name, or JABR_ZIG to an installed Zig 0.17+");
-        zig.assign(static_cast<std::size_t>(ansi_len), '\0');
-        WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, zig.data(),
-                            ansi_len, nullptr, nullptr);
-    }
+    const std::string zig = cmd_path(wide, "the pinned Zig's path " + path,
+                                     "set JABR_CACHE_DIR to a directory with a plainer name, "
+                                     "or JABR_ZIG to an installed Zig 0.17+");
+    // Checked through the wide path: how std::filesystem decodes a narrow
+    // string differs between standard libraries (UTF-8 in MinGW's libstdc++).
+    const std::filesystem::path zig_path(wide);
 #else
     const std::string zig = path;
+    const std::filesystem::path zig_path(zig);
 #endif
     // Run after a cd into native/, so a relative path would name another file.
     std::error_code zec;
-    if (!std::filesystem::path(zig).is_absolute() || !std::filesystem::is_regular_file(zig, zec))
+    if (!zig_path.is_absolute() || !std::filesystem::is_regular_file(zig_path, zec))
         throw Error("load", Status::InvalidArgument, 0,
                     "fetch-zig printed " + path + ", which is not an absolute path to a file");
     return zig;
@@ -673,6 +701,121 @@ inline std::string command_on_path(const std::string& name) {
     return "";
 }
 
+// Cross-process lock around checking and building the library, shared by
+// every Jabr binding: an exclusive POSIX record lock (fcntl, not flock, which
+// Java cannot take and Linux keeps separate) on byte 0 of
+// <prefix>/.jabr-build.lock, or LockFileEx on the same byte on Windows. The
+// OS drops it when the holder exits, so there is no timeout. The file is never
+// truncated or deleted. fcntl locks belong to the process, not a thread:
+// library() builds once, in a function-local static's initialization, but
+// every shared object that includes this header has its own, and two of them
+// would both "hold" the record lock (the first to close its file releasing it
+// for the other). So a flock on <prefix>/.jabr-build-threads.lock, held per
+// open file, is taken first (a separate file: on macOS and the BSDs flock and
+// record locks on one file conflict even within a process).
+class BuildLock {
+  public:
+    explicit BuildLock(const std::filesystem::path& prefix) {
+        std::error_code ec;
+        std::filesystem::create_directories(prefix, ec);
+        const auto path = prefix / ".jabr-build.lock";
+#ifdef _WIN32
+        handle_ = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE)
+            fail(path, "could not open", GetLastError());
+        OVERLAPPED at{}; // offset 0
+        if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0,
+                        &at)) {
+            if (GetLastError() != ERROR_LOCK_VIOLATION)
+                fail(path, "could not lock", GetLastError());
+            waiting(prefix);
+            at = OVERLAPPED{};
+            if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &at))
+                fail(path, "could not lock", GetLastError());
+        }
+#else
+        const auto threads_path = prefix / ".jabr-build-threads.lock";
+        // Never readable by other users: a read-only descriptor is enough to
+        // hold a flock or an fcntl read lock, and so to stall every build here.
+        threads_fd_ = ::open(threads_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0660);
+        if (threads_fd_ < 0)
+            fail(threads_path, "could not open", errno);
+        bool announced = false;
+        if (::flock(threads_fd_, LOCK_EX | LOCK_NB) != 0) {
+            if (errno != EWOULDBLOCK && errno != EINTR)
+                fail(threads_path, "could not lock", errno);
+            waiting(prefix);
+            announced = true;
+            while (::flock(threads_fd_, LOCK_EX) != 0)
+                if (errno != EINTR)
+                    fail(threads_path, "could not lock", errno);
+        }
+        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0660);
+        if (fd_ < 0)
+            fail(path, "could not open", errno);
+        struct flock fl{};
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        fl.l_start = 0;
+        fl.l_len = 1;
+        if (fcntl(fd_, F_SETLK, &fl) != 0) {
+            if (errno != EACCES && errno != EAGAIN && errno != EINTR)
+                fail(path, "could not lock", errno);
+            if (!announced)
+                waiting(prefix);
+            while (fcntl(fd_, F_SETLKW, &fl) != 0)
+                if (errno != EINTR)
+                    fail(path, "could not lock", errno);
+        }
+#endif
+    }
+    BuildLock(const BuildLock&) = delete;
+    BuildLock& operator=(const BuildLock&) = delete;
+    // Closing the file releases the lock.
+    ~BuildLock() { release(); }
+
+  private:
+    static void waiting(const std::filesystem::path& prefix) {
+        std::fprintf(stderr, "jabr: waiting for another build in %s\n", prefix.string().c_str());
+        std::fflush(stderr);
+    }
+    template <typename Code>
+    [[noreturn]] void fail(const std::filesystem::path& path, const char* what, Code code) {
+        release();
+#ifdef _WIN32
+        const std::string reason = "Windows error " + std::to_string(code);
+#else
+        const std::string reason = std::strerror(code);
+#endif
+        throw Error("load", Status::InvalidArgument, 0,
+                    std::string(what) + " the build lock " + path.string() + ": " + reason);
+    }
+    void release() noexcept {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE)
+            CloseHandle(handle_);
+        handle_ = INVALID_HANDLE_VALUE;
+#else
+        // The record lock first, so no other copy takes the flock while this
+        // process still holds the record lock.
+        if (fd_ >= 0)
+            ::close(fd_);
+        fd_ = -1;
+        if (threads_fd_ >= 0)
+            ::close(threads_fd_);
+        threads_fd_ = -1;
+#endif
+    }
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+    int threads_fd_ = -1;
+#endif
+};
+
 inline std::filesystem::path build_native(const std::filesystem::path& native,
                                           const std::string& spec) {
     std::string zig = trim(env_string("JABR_ZIG"));
@@ -720,8 +863,11 @@ inline std::filesystem::path build_native(const std::filesystem::path& native,
     const auto start = std::filesystem::file_time_type::clock::now();
     std::string cmd;
 #ifdef _WIN32
-    cmd = "cd /d " + shell_quote(native.string()) + " && " + shell_quote(zig) +
-          " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
+    cmd = "cd /d " +
+          shell_quote(cmd_path(native.wstring(), "Jabr's native directory",
+                               "move it to a directory with a plainer name, or set "
+                               "JABR_LIB to a prebuilt library")) +
+          " && " + shell_quote(zig) + " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
 #else
     cmd = "cd " + shell_quote(native.string()) + " && " + shell_quote(zig) +
           " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
@@ -801,6 +947,14 @@ inline std::string resolve_library_path() {
         }
     }
     if (auto_build && needs_build) {
+        // Held until the library is built and dated, so another process never
+        // builds in between or loads a library from a different build.
+        BuildLock lock(native / "zig-out");
+        // Checked again under the lock: another process may have just built
+        // what is needed, and the types record may have changed.
+        existing = find_lib_in_dir(libdir);
+        if (!existing.empty() && !force_rebuild && lib_usable(native, existing, spec))
+            return existing;
         try {
             // Keep every type the existing library exports, so a rebuild never
             // drops types another binding sharing native/zig-out relies on.

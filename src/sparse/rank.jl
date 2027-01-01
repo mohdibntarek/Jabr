@@ -75,7 +75,7 @@ end
 rank(F::KluFactor) = sum(rank(b) for b in F.blocks)
 
 # LDLᵀ: rank = number of non-zero diagonal pivots.
-rank(F::LdltSimplicialFactor) = count(!iszero, F.D)
+rank(F::LdltSimplicialFactor) = count(!iszero, getfield(F, :D))
 
 function rank(F::LdltFactor)
     r = 0

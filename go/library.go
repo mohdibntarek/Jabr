@@ -288,7 +288,7 @@ func pinnedZig(nativeDir string) (string, error) {
 		cmd = exec.Command(filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
 	} else {
 		script = filepath.Join(tools, "fetch-zig.sh")
-		cmd = exec.Command("sh", script)
+		cmd = exec.Command("/bin/sh", script)
 	}
 	if st, err := os.Stat(script); err != nil || st.IsDir() {
 		return "", fmt.Errorf("%s, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary", script)
@@ -408,6 +408,89 @@ func findBuiltLib(nativeDir string) string {
 	return ""
 }
 
+// lockedBuild builds libjabr in nativeDir under the build lock every binding
+// takes on zig-out (see buildlock_*.go). A process that waited for another
+// one checks again with the library and types record as they are now, and
+// skips the build when that one already produced what is needed. Load holds
+// libMu, so goroutines of this process never build at once (fcntl locks
+// belong to the process).
+func lockedBuild(nativeDir, spec string, force bool) error {
+	unlock, err := lockBuildPrefix(filepath.Join(nativeDir, "zig-out"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	lib := findBuiltLib(nativeDir)
+	if lib != "" && !force && libUsable(nativeDir, lib, spec) {
+		return nil
+	}
+	return buildNative(nativeDir, buildSpec(nativeDir, lib, spec))
+}
+
+// lockBuildPrefix takes the cross-process build lock for the Zig install
+// prefix: an exclusive lock on byte 0 of <prefix>/.jabr-build.lock, a POSIX
+// record lock (never flock, which Linux keeps apart from the fcntl locks
+// Java can take) or LockFileEx on Windows. If the lock is busy it says so on
+// stderr and waits, with no timeout: the OS releases it when the holder
+// exits. The file is never deleted. The returned func releases the lock.
+// lockFileMode: the lock files are never readable by other users, since a
+// read-only descriptor is enough to hold a flock or an fcntl read lock, and
+// so to stall every build in the prefix forever.
+const lockFileMode = 0o660
+
+func lockBuildPrefix(prefix string) (func(), error) {
+	path := filepath.Join(prefix, ".jabr-build.lock")
+	if err := os.MkdirAll(prefix, 0o777); err != nil {
+		return nil, fmt.Errorf("cannot create the build lock %s: %w", path, err)
+	}
+	announced := false
+	take := func(f *os.File, lock func(*os.File, bool) (bool, error)) error {
+		ok, err := lock(f, false)
+		if err == nil && !ok {
+			if !announced {
+				fmt.Fprintf(os.Stderr, "jabr: waiting for another build in %s\n", prefix)
+				announced = true
+			}
+			_, err = lock(f, true)
+		}
+		return err
+	}
+	// The record lock belongs to the whole process, so other copies of Jabr
+	// in it (e.g. C++ or Swift plugins) would "hold" it too, and the first to
+	// close its descriptor would release it for all. A flock on a separate
+	// file, held per open file, excludes them first, as those bindings do.
+	var threads *os.File
+	if needThreadsLock {
+		tpath := filepath.Join(prefix, ".jabr-build-threads.lock")
+		t, err := os.OpenFile(tpath, os.O_RDWR|os.O_CREATE, lockFileMode)
+		if err != nil {
+			return nil, fmt.Errorf("cannot open the build lock %s: %w", tpath, err)
+		}
+		if err := take(t, lockThreads); err != nil {
+			t.Close()
+			return nil, fmt.Errorf("cannot lock %s: %w", tpath, err)
+		}
+		threads = t
+	}
+	release := func() {
+		if threads != nil {
+			threads.Close()
+		}
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, lockFileMode)
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("cannot open the build lock %s: %w", path, err)
+	}
+	if err := take(f, lockFileByte); err != nil {
+		f.Close()
+		release()
+		return nil, fmt.Errorf("cannot lock %s: %w", path, err)
+	}
+	// The record lock is released first.
+	return func() { f.Close(); release() }, nil
+}
+
 func resolveLibrary() (string, error) {
 	if p := strings.TrimSpace(os.Getenv("JABR_LIB")); p != "" {
 		st, err := os.Stat(p)
@@ -465,7 +548,7 @@ func resolveLibrary() (string, error) {
 		}
 	}
 	if autoBuild && needsBuild {
-		buildErr := buildNative(nativeDir, buildSpec(nativeDir, lib, spec))
+		buildErr := lockedBuild(nativeDir, spec, forceRebuild)
 		if buildErr != nil {
 			// A bad JABR_ZIG is reported as is: the setting needs fixing,
 			// not the automatic build.

@@ -49,7 +49,7 @@ include path and link `dl` on Linux/BSD).
 ## Automatic Zig build and cross-architecture support
 
 The header dynamically loads `libjabr` (`dlopen`/`RTLD_NOW` on POSIX,
-`LoadLibraryA` on Windows), so no architecture-specific library name or link
+`LoadLibraryW` on Windows), so no architecture-specific library name or link
 flag is baked in. On first use:
 
 1. `JABR_LIB` (a shared library or a directory containing one) is used if set.

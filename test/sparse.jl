@@ -121,7 +121,7 @@ end
         F = Jabr.cholesky(A; method=m, ordering=:natural)
         x = F \ b
         @test norm(Ma * x - b) < 1e-10
-        Lmat = F isa Jabr.AbstractSupernodal ? Matrix(F) : Matrix(F.L)
+        Lmat = Matrix(F.L)[invperm(F.p), :]
         @test norm(Lmat * Lmat' - Ma) < 1e-10
     end
     # AMD and custom permutations
@@ -656,4 +656,62 @@ end
     @test_throws ArgumentError Jabr.SparseMatrixCSC(
         2, 2, Int32[1, 2, 3], Int32[1, 2], [1.0, 2.0]
     )
+end
+
+@testset "sparse review round 10 regressions" begin
+    # `Matrix(F)` reconstructs `A` for every sparse factor (it returned `L` for
+    # Cholesky, `R` for QR, `A[p, p]` for LDLᵀ and had no LU/KLU method), and
+    # the supernodal factors expose `F.L`/`F.U`/`F.D` like the simplicial ones
+    n = 6
+    B = ComplexF64[
+        complex(cos(i + 2j), sin(i * j)) * (mod(i + j, 3) == 0) for i in 1:n, j in 1:n
+    ]
+    H = B' * B + 8I
+    K = H - 14I                           # Hermitian indefinite
+    G = B + 5I
+    Hs, Ks, Gs = Jabr.SparseMatrixCSC(H), Jabr.SparseMatrixCSC(K), Jabr.SparseMatrixCSC(G)
+    for m in (:simplicial, :ngpeyton, :baspacho, :mtl5)
+        F = Jabr.cholesky(Hs; method=m)
+        @test Matrix(F) ≈ H
+        @test Matrix(F.L * F.U) ≈ H[F.p, F.p]
+    end
+    for m in (:simplicial, :ngpeyton, :bunch_kaufman, :bunch_kaufman_supernodal)
+        F = Jabr.ldlt(m in (:simplicial, :ngpeyton) ? Hs : Ks; method=m)
+        M = m in (:simplicial, :ngpeyton) ? H : K
+        @test Matrix(F) ≈ M
+        @test Matrix(F.L * F.D * F.L') ≈ M[F.p, F.p]
+    end
+    for m in (:gilbert_peierls, :multifrontal, :klu)
+        @test Matrix(Jabr.lu(Gs; method=m)) ≈ G
+    end
+    Bt = zeros(6, 6)                      # several BTF blocks for KLU
+    Bt[1:2, 1:2] = [4 1; 2 5]
+    Bt[3:4, 3:4] = [3 1; 1 6]
+    Bt[5:6, 5:6] = [7 2; 1 3]
+    Bt[1, 4], Bt[2, 6], Bt[3, 5] = 1, 2, 3
+    Bt = Bt[[4, 1, 6, 2, 5, 3], [2, 5, 1, 6, 3, 4]]
+    @test Matrix(Jabr.lu(Jabr.SparseMatrixCSC(Bt); method=:klu)) ≈ Bt
+    @test Matrix(Jabr.qr(Gs)) ≈ G
+    @test Matrix(Jabr.qr(Jabr.SparseMatrixCSC(G[:, 1:4]))) ≈ G[:, 1:4]
+    @test eltype(typeof(Jabr.lu(Gs))) == ComplexF64
+    @test eltype(typeof(Jabr.lu(Gs)')) == ComplexF64
+
+    # `A ± λI` stays sparse (it was a dense `Matrix`, factored densely)
+    @test Gs + 2I isa Jabr.SparseMatrixCSC && Matrix(Gs + 2I) ≈ G + 2I
+    @test Matrix(2I - Gs) ≈ 2I - G
+    @test Jabr.cholesky(Jabr.SparseMatrixCSC(B' * B) + 8I) isa
+        Jabr.AbstractNativeLinearAlgebra
+
+    # a bare complex matrix with a non-real diagonal is not Hermitian
+    Hi = copy(H)
+    Hi[1, 1] += 1im
+    @test_throws ArgumentError Jabr.cholesky(Jabr.SparseMatrixCSC(Hi))
+    @test_throws ArgumentError Jabr.ldlt(Jabr.SparseMatrixCSC(tril(Hi)))
+    @test Jabr.cholesky(Jabr.hermitian(Jabr.SparseMatrixCSC(Hi), :L)) \ ones(n) ≈
+        H \ ones(n)
+
+    # symmetric/Hermitian views of a SparseArrays matrix don't run densely
+    S = SparseArrays.sparse(real(H))
+    @test_throws ArgumentError Jabr.cholesky(Jabr.symmetric(S, :L))
+    @test_throws ArgumentError Jabr.lu(Jabr.hermitian(S, :U))
 end

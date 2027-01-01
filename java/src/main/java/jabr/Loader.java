@@ -1,14 +1,31 @@
 package jabr;
 
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.StructLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.VarHandle;
 import java.net.URISyntaxException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /** Locates libjabr and builds it with Zig when needed. */
@@ -399,6 +416,165 @@ final class Loader {
         }
     }
 
+    /**
+     * Cross-process lock around checking and building the library, shared by every Jabr binding:
+     * an exclusive lock on byte 0 of {@code <prefix>/.jabr-build.lock} (an fcntl record lock on
+     * POSIX, as the other bindings take, and LockFileEx on Windows). The OS drops it when the
+     * holder exits, so there is no timeout; closing the returned channel releases it. The file is
+     * never truncated or deleted. Callers hold {@link #jvmBuildMonitor}, so this JVM never asks
+     * twice (which would throw OverlappingFileLockException). {@code announced}: the wait was
+     * already reported (by {@link ThreadsLock}).
+     */
+    static FileChannel buildLock(Path prefix, boolean announced) {
+        Path path = prefix.resolve(".jabr-build.lock");
+        FileChannel ch = null;
+        try {
+            Files.createDirectories(prefix);
+            // Never readable by other users: a read-only descriptor is enough to hold an fcntl read
+            // lock, and so to stall every build here forever.
+            Set<OpenOption> options =
+                    Set.of(StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            ch = path.getFileSystem().supportedFileAttributeViews().contains("posix")
+                    ? FileChannel.open(path, options,
+                            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-rw----")))
+                    : FileChannel.open(path, options);
+            if (ch.tryLock(0, 1, false) == null) {
+                if (!announced) System.err.println("jabr: waiting for another build in " + prefix);
+                ch.lock(0, 1, false);
+            }
+            return ch;
+        } catch (IOException | OverlappingFileLockException e) {
+            closeQuietly(ch);
+            throw new JabrException("could not lock " + path + " (the Jabr build lock): " + e, e);
+        }
+    }
+
+    /**
+     * The flock every other Jabr binding takes on {@code <prefix>/.jabr-build-threads.lock}
+     * before the record lock (Linux, macOS, FreeBSD). Record locks belong to the process, so
+     * without it a build by another binding in this JVM (C++, Python or Go code loaded through
+     * JNI or FFM) would "hold" the record lock along with this one, both would build at once, and
+     * whichever closed its descriptor first would release the lock for the other. FileChannel
+     * cannot flock, so libc is called through FFM. Taken under {@link #jvmBuildMonitor}; a
+     * failure is an error, as for the record lock.
+     */
+    static final class ThreadsLock {
+        private static final String OS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        private static final boolean LINUX = OS.startsWith("linux");
+        private static final boolean FREEBSD = OS.startsWith("freebsd");
+        /** Where the other bindings flock (Go skips it on AIX and Solaris; Windows needs none). */
+        static final boolean SUPPORTED = LINUX || FREEBSD || OS.startsWith("mac");
+        private static final int O_RDWR = 2, LOCK_EX = 2, LOCK_NB = 4, EINTR = 4;
+        private static final int O_CLOEXEC = LINUX ? 0x80000 : FREEBSD ? 0x100000 : 0x1000000;
+        private static final int EWOULDBLOCK = LINUX ? 11 : 35;
+        /** How the JVM encodes file names for the OS. */
+        private static final java.nio.charset.Charset PATH_CHARSET =
+                java.nio.charset.Charset.forName(System.getProperty("sun.jnu.encoding", "UTF-8"));
+
+        /** The descriptor to close (-1: none) and whether the wait was reported. */
+        final int fd;
+        final boolean waited;
+
+        private ThreadsLock(int fd, boolean waited) {
+            this.fd = fd;
+            this.waited = waited;
+        }
+
+        /** libc's open, flock and close, with errno captured (loaded on first use). */
+        private static final class Libc {
+            static final Linker LINKER = Linker.nativeLinker();
+            static final StructLayout STATE = Linker.Option.captureStateLayout();
+            static final VarHandle ERRNO = STATE.varHandle(MemoryLayout.PathElement.groupElement("errno"));
+            // open is variadic; without O_CREAT its mode argument is never read.
+            static final MethodHandle OPEN = handle("open", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+            static final MethodHandle FLOCK = handle("flock", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+            static final MethodHandle CLOSE = handle("close", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+
+            private static MethodHandle handle(String name, FunctionDescriptor desc) {
+                MemorySegment sym = LINKER.defaultLookup().find(name)
+                        .orElseThrow(() -> new UnsatisfiedLinkError("libc has no " + name));
+                return LINKER.downcallHandle(sym, desc, Linker.Option.captureCallState("errno"));
+            }
+        }
+
+        static ThreadsLock acquire(Path prefix) {
+            if (!SUPPORTED) return new ThreadsLock(-1, false);
+            Path path = prefix.resolve(".jabr-build-threads.lock");
+            int fd = -1;
+            try (Arena arena = Arena.ofConfined()) {
+                Files.createDirectories(prefix);
+                // Created here (never readable by other users: a read-only descriptor is enough to
+                // hold a flock), then opened through libc, close-on-exec.
+                try {
+                    Files.createFile(path, PosixFilePermissions.asFileAttribute(
+                            PosixFilePermissions.fromString("rw-rw----")));
+                } catch (java.nio.file.FileAlreadyExistsException e) {
+                    // Opened below.
+                }
+                MemorySegment state = arena.allocate(Libc.STATE);
+                fd = (int) Libc.OPEN.invokeExact(state, arena.allocateFrom(path.toString(), PATH_CHARSET),
+                        O_RDWR | O_CLOEXEC);
+                if (fd < 0) throw new IOException("open failed (errno " + errno(state) + ")");
+                boolean waited = false;
+                if ((int) Libc.FLOCK.invokeExact(state, fd, LOCK_EX | LOCK_NB) != 0) {
+                    int err = errno(state);
+                    if (err != EWOULDBLOCK && err != EINTR) throw new IOException("flock failed (errno " + err + ")");
+                    System.err.println("jabr: waiting for another build in " + prefix);
+                    waited = true;
+                    while ((int) Libc.FLOCK.invokeExact(state, fd, LOCK_EX) != 0) {
+                        err = errno(state);
+                        if (err != EINTR) throw new IOException("flock failed (errno " + err + ")");
+                    }
+                }
+                return new ThreadsLock(fd, waited);
+            } catch (Throwable e) {
+                new ThreadsLock(fd, false).release();
+                if (e instanceof VirtualMachineError err) throw err;
+                throw new JabrException("could not lock " + path + " (the Jabr build lock): " + e, e);
+            }
+        }
+
+        private static int errno(MemorySegment state) {
+            return (int) Libc.ERRNO.get(state, 0L);
+        }
+
+        /** Closing the descriptor releases the flock. */
+        void release() {
+            if (fd < 0) return;
+            try (Arena arena = Arena.ofConfined()) {
+                int unused = (int) Libc.CLOSE.invokeExact(arena.allocate(Libc.STATE), fd);
+            } catch (Throwable ignored) {
+                // close does not throw.
+            }
+        }
+    }
+
+    /**
+     * A monitor for the build lock on {@code prefix} shared by every copy of this class in the JVM
+     * (interned strings are JVM-wide). Each class loader that loads these bindings has its own
+     * ensureLibrary lock, and file locks belong to the JVM: a second copy would fail with
+     * OverlappingFileLockException, and closing its channel would release the first copy's lock
+     * (closing any descriptor of a file drops the process's record locks on it).
+     */
+    static Object jvmBuildMonitor(Path prefix) {
+        Path key = prefix.toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(key);
+            key = key.toRealPath();
+        } catch (IOException e) {
+            // buildLock reports it.
+        }
+        return ("jabr build lock " + key).intern();
+    }
+
+    private static void closeQuietly(FileChannel ch) {
+        try {
+            if (ch != null) ch.close();
+        } catch (IOException ignored) {
+            // The lock goes with the channel regardless.
+        }
+    }
+
     static synchronized String ensureLibrary() {
         String env = System.getenv("JABR_LIB");
         if (env != null && !env.trim().isEmpty()) {
@@ -434,18 +610,41 @@ final class Loader {
             if (force || !usable(nativeDir, lib, required)) needsBuild = true;
         }
         if (autoBuild && needsBuild) {
-            try {
-                // Keep every type the existing library exports, so a rebuild
-                // never drops types another binding sharing native/ relies on.
-                String built = lib == null ? null : builtTypes(nativeDir);
-                return buildNative(nativeDir, built == null ? spec : normalizeTypes(built + "," + spec));
-            } catch (JabrException e) {
-                if (lib == null || e instanceof RequestedZigException) throw e;
-                // A needed rebuild that fails is an error, never a reason to run
-                // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
-                throw new JabrException("rebuilding " + lib
-                        + " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): "
-                        + e.getMessage(), e);
+            Path prefix = nativeDir.resolve("zig-out");
+            // Held until the library is built and dated, so another process
+            // never builds in between or loads a library from another build.
+            synchronized (jvmBuildMonitor(prefix)) {
+                // The flock first and the record lock second, as in every binding.
+                ThreadsLock threads = ThreadsLock.acquire(prefix);
+                FileChannel lock;
+                try {
+                    lock = buildLock(prefix, threads.waited);
+                } catch (JabrException e) {
+                    threads.release();
+                    throw e;
+                }
+                try {
+                    // Checked again under the lock: another process may have just
+                    // built what is needed, and the types record may have changed.
+                    lib = findLib(builtLibDir(nativeDir));
+                    if (lib != null && !force && usable(nativeDir, lib, required)) return lib;
+                    // Keep every type the existing library exports, so a rebuild
+                    // never drops types another binding sharing native/ relies on.
+                    String built = lib == null ? null : builtTypes(nativeDir);
+                    return buildNative(nativeDir, built == null ? spec : normalizeTypes(built + "," + spec));
+                } catch (JabrException e) {
+                    if (lib == null || e instanceof RequestedZigException) throw e;
+                    // A needed rebuild that fails is an error, never a reason to run
+                    // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+                    throw new JabrException("rebuilding " + lib
+                            + " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): "
+                            + e.getMessage(), e);
+                } finally {
+                    // The record lock first, so no other copy of Jabr in this process takes the
+                    // flock while this one still holds the record lock.
+                    closeQuietly(lock);
+                    threads.release();
+                }
             }
         }
         if (lib != null) {

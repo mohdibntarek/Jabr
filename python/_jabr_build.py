@@ -8,6 +8,8 @@ packages work without any extra environment variables.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import re
 import shutil
@@ -199,10 +201,14 @@ def _fetch_zig(native: Path):
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"
-        cmd = ["sh", str(script)]
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        # empty entry (the current directory).
+        cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+    # No stdin: Windows PowerShell can wait forever on an inherited one that
+    # stays open (a pipe from the parent process).
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if proc.returncode == 3:
         return None
     # fetch-zig.ps1 writes UTF-8; fetch-zig.sh prints the path's raw bytes,
@@ -224,6 +230,63 @@ def _fetch_zig(native: Path):
     return path
 
 
+def _try_lock(fd, blocking):
+    """Lock byte 0 of ``fd`` exclusively; False if it is busy (non-blocking)."""
+    if sys.platform.startswith("win"):
+        import msvcrt
+
+        # LockFileEx on byte 0. msvcrt.locking cannot wait forever, so a
+        # blocking lock retries a non-blocking one.
+        while True:
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                    raise
+            if not blocking:
+                return False
+            time.sleep(0.1)
+    import fcntl
+
+    # A POSIX record lock (fcntl F_SETLK/F_SETLKW) on byte 0, never flock():
+    # Java can take only fcntl locks, and Linux keeps the two kinds apart.
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB), 1, 0)
+        return True
+    except OSError as exc:
+        if blocking or exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+
+
+@contextlib.contextmanager
+def _build_lock(prefix: Path):
+    """Jabr's cross-process build lock for the Zig install ``prefix`` (as in
+    jabr/_build.py's build_lock, which every binding matches): byte 0 of
+    ``<prefix>/.jabr-build.lock``, held around the freshness check and the
+    build. The file is never deleted; the OS releases the lock when its
+    holder exits. (Setuptools builds from one thread, so no thread lock.)"""
+    path = prefix / ".jabr-build.lock"
+    try:
+        prefix.mkdir(parents=True, exist_ok=True)
+        # Never readable by other users (see jabr/_build.py's build_lock).
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o660)
+    except OSError as exc:
+        raise RuntimeError(f"cannot open the build lock {path}: {exc}") from exc
+    try:
+        try:
+            if not _try_lock(fd, blocking=False):
+                print(f"jabr: waiting for another build in {prefix}", file=sys.stderr)
+                _try_lock(fd, blocking=True)
+        except OSError as exc:
+            raise RuntimeError(f"cannot lock {path}: {exc}") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
 def _build_lib(project_dir: Path, types: str):
     native = _native_dir(project_dir)
     if not _is_native_dir(native):
@@ -234,47 +297,53 @@ def _build_lib(project_dir: Path, types: str):
             f"unknown scalar type(s) {', '.join(sorted(unknown))} in JABR_TYPES; "
             f"valid tags are {', '.join(_ALL_TYPES)} or 'all'"
         )
-    requested = (os.environ.get("JABR_ZIG") or "").strip()
-    if requested:
-        # An explicitly requested Zig is used or reported, never treated as
-        # "Zig not installed" (which would bundle an existing library).
-        zig = _resolve_zig(requested)
-        if zig is None:
-            raise RuntimeError(
-                f"the requested Zig {requested!r} (JABR_ZIG) was not found or is "
-                "not executable"
-            )
-    else:
-        # The pinned Zig release (downloaded once), so the build uses the Zig
-        # version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
-        zig = _fetch_zig(native) or _resolve_zig("zig")
-        if zig is None:
-            return None
-    start = time.time()
-    subprocess.run(
-        # capi.zig accepts only exact lowercase tags: pass the normalized list.
-        [
-            zig,
-            "build",
-            "lib",
-            f"-Dtypes={','.join(t for t in _ALL_TYPES if t in _type_set(types))}",
-            f"-Dcpu={_wheel_cpu()}",
-            "--prefix",
-            str(_zig_out(native, types)),
-        ],
-        cwd=str(native),
-        check=True,
-    )
-    lib = _find_lib(project_dir, types)
-    # Zig keeps a cached library's old mtime when sources were touched but
-    # not changed; date the library to the build start (not now), so a source
-    # saved during the build still looks newer and triggers the next rebuild.
-    if lib is not None:
-        try:
-            os.utime(lib, (start, start))
-        except OSError:
-            pass
-    return lib
+    # Another build may be writing this prefix now: wait for it, then check
+    # again, since it may have built exactly this library.
+    with _build_lock(_zig_out(native, types)):
+        lib = _fresh_lib(project_dir, types)
+        if lib is not None:
+            return lib
+        requested = (os.environ.get("JABR_ZIG") or "").strip()
+        if requested:
+            # An explicitly requested Zig is used or reported, never treated as
+            # "Zig not installed" (which would bundle an existing library).
+            zig = _resolve_zig(requested)
+            if zig is None:
+                raise RuntimeError(
+                    f"the requested Zig {requested!r} (JABR_ZIG) was not found or is "
+                    "not executable"
+                )
+        else:
+            # The pinned Zig release (downloaded once), so the build uses the Zig
+            # version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+            zig = _fetch_zig(native) or _resolve_zig("zig")
+            if zig is None:
+                return None
+        start = time.time()
+        subprocess.run(
+            # capi.zig accepts only exact lowercase tags: pass the normalized list.
+            [
+                zig,
+                "build",
+                "lib",
+                f"-Dtypes={','.join(t for t in _ALL_TYPES if t in _type_set(types))}",
+                f"-Dcpu={_wheel_cpu()}",
+                "--prefix",
+                str(_zig_out(native, types)),
+            ],
+            cwd=str(native),
+            check=True,
+        )
+        lib = _find_lib(project_dir, types)
+        # Zig keeps a cached library's old mtime when sources were touched but
+        # not changed; date the library to the build start (not now), so a source
+        # saved during the build still looks newer and triggers the next rebuild.
+        if lib is not None:
+            try:
+                os.utime(lib, (start, start))
+            except OSError:
+                pass
+        return lib
 
 
 def _sources_newer(native: Path, lib: Path) -> bool:
@@ -296,6 +365,26 @@ def _sources_newer(native: Path, lib: Path) -> bool:
     return False
 
 
+def _fresh_lib(project_dir: Path, types: str):
+    """The wheel prefix's library if it was built for exactly ``types`` and is
+    not older than the Zig sources, else None."""
+    lib = _find_lib(project_dir, types)
+    if lib is None:
+        return None
+    # The record of the wheel prefix's library.
+    marker = _record_for(lib)
+    try:
+        # Unlike the runtime loaders (which accept extra types), a wheel
+        # bundles exactly the requested types (every type by default), so
+        # the match is exact.
+        matches = marker.is_file() and _type_set(marker.read_text()) == _type_set(types)
+    except OSError:
+        matches = False
+    if matches and not _sources_newer(_native_dir(project_dir), lib):
+        return lib
+    return None
+
+
 def _ensure_lib(project_dir: Path, required: bool = True):
     # A blank JABR_TYPES means unset, as in the runtime loader.
     env_types = (os.environ.get("JABR_TYPES") or "").strip() or None
@@ -308,19 +397,7 @@ def _ensure_lib(project_dir: Path, required: bool = True):
         # what a Zig build in native/ produces.
         if (os.environ.get("JABR_LIB") or "").strip():
             return lib
-        native = _native_dir(project_dir)
-        # The record of the wheel prefix's library.
-        marker = _record_for(lib)
-        try:
-            # Unlike the runtime loaders (which accept extra types), a wheel
-            # bundles exactly the requested types (every type by default), so
-            # the match is exact.
-            matches = marker.is_file() and _type_set(marker.read_text()) == _type_set(
-                types
-            )
-        except OSError:
-            matches = False
-        if matches and not _sources_newer(native, lib):
+        if _fresh_lib(project_dir, types) is not None:
             return lib
         # The library is older than the Zig sources, or its recorded types
         # differ from the wheel's: rebuild. A rebuild that cannot run or fails

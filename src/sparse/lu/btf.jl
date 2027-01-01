@@ -1026,6 +1026,17 @@ end
 Base.size(F::KluFactor) = (F.n, F.n)
 Base.size(F::KluFactor, d::Integer) = d == 1 || d == 2 ? F.n : 1
 
+# `Matrix(F)` is the factored matrix `A`. `M = (R .* A .* C')[p, q]` is block
+# upper-triangular: diagonal block `k` is the block LU's matrix with its columns
+# gathered by `blkiq[k]`, and `offB` holds the strictly upper blocks.
+function Base.Matrix(F::KluFactor)
+    M = Matrix(F.offB)
+    for (k, r) in enumerate(F.blkrows)
+        M[r, r] .+= Matrix(F.blocks[k])[:, F.blkiq[k]]
+    end
+    return _lu_unscale(M, F.R, F.C, invperm(F.p), F.iq)
+end
+
 # `Aᴴ x = b` (or `Aᵀ`) in place for a `KluFactor` (see `_lu_adj_ldiv!`). `M` is
 # block upper-triangular with diagonal blocks `Dₖ = Bₖ·Gₖᵀ` (`Bₖ` the block's
 # LU, `Gₖ` the gather by `blkiq[k]`) and strictly upper blocks `offB`, so `Mᴴ`

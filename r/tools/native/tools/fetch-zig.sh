@@ -15,6 +15,27 @@ set -u
 # No pathname expansion: mirror URLs from the network are word-split below.
 set -f
 
+# Tools (dirname, awk, find, curl, tar, ...) only from absolute PATH entries:
+# a relative or empty entry (e.g. PATH=":/usr/bin" from an unset prefix)
+# means the current directory, which for a loader run at load time may be
+# any directory and hold a planted `awk` or `tar`.
+abs_path=""
+old_ifs=$IFS
+IFS=:
+for d in $PATH; do
+  case "$d" in
+    /*) abs_path="${abs_path:+$abs_path:}$d" ;;
+  esac
+done
+IFS=$old_ifs
+# An empty PATH would again mean the current directory (bash, busybox).
+if [ -z "$abs_path" ]; then
+  echo "fetch-zig: PATH has no absolute directories to find tools in" >&2
+  exit 1
+fi
+PATH=$abs_path
+export PATH
+
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 pins="$here/zig-pins.txt"
 
@@ -111,13 +132,14 @@ matches() { # path, find tests: prints the path if it matches; fails if find fai
   shift
   find -H "$m_path" -maxdepth 0 "$@" 2>/dev/null
 }
-unsafe() { # path: prints why it cannot be trusted, if it cannot
+unsafe() { # path [uid]: prints why it cannot be trusted, if it cannot
   if [ ! -e "$1" ]; then
     echo "it does not exist"
     return
   fi
-  # Owned by this user or root (a system-wide cache root installed).
-  u_other=$(matches "$1" ! -user "$me" ! -user 0) &&
+  # Owned by this user or root (a system-wide cache root installed), or by
+  # the uid given.
+  u_other=$(matches "$1" ! -user "$me" ! -user 0 ${2:+! -user "$2"}) &&
     u_world=$(matches "$1" -perm -002) &&
     u_group=$(matches "$1" -perm -020 ! -group "$(id -g)") || {
     echo "its owner and permissions could not be checked (find failed)"
@@ -133,17 +155,55 @@ unsafe() { # path: prints why it cannot be trusted, if it cannot
     echo "a group other users belong to can write to it"
   fi
 }
-check_trusted() { # path
-  why=$(unsafe "$1")
+check_trusted() { # path [uid also trusted as its owner]
+  why=$(unsafe "$1" "${2:-}")
   [ -z "$why" ] || fail "not using $1: $why, so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
 }
-# The cache's parent too, unless it is a sticky directory such as /tmp
-# (where other users cannot rename or replace the cache).
-parent=$(dirname -- "$cache")
-check_parent() {
-  if [ -e "$parent" ] && [ -z "$(matches "$parent" -perm -1000)" ]; then
-    check_trusted "$parent"
+# Every directory above the cache too: whoever can write to one can rename
+# what is below it and put a different cache in its place. A sticky directory
+# such as /tmp (where other users cannot rename or replace what they do not
+# own) is exempt when owned by root or this user: the owner of a sticky
+# directory can still rename anything in it. Both the path as given and its
+# resolved form (through any symlinked directory) are walked, since running
+# the printed path traverses both.
+physical() { # path: its symlink-resolved form (missing parts kept as given)
+  if [ -d "$1" ]; then
+    (CDPATH= cd -P -- "$1" && pwd -P)
+  else
+    p_up=$(physical "$(dirname -- "$1")") || return 1
+    printf '%s/%s\n' "${p_up%/}" "$(basename -- "$1")"
   fi
+}
+# Also trusted as the owner of a directory above the cache: in a user
+# namespace (a Flatpak sandbox, a rootless container, unprivileged
+# Apptainer), a directory whose owner is not mapped into it, such as the
+# host's root-owned /home, shows as the kernel's overflow user (nobody); on
+# Android the system user (1000) owns /data and /data/data.
+above_owner=""
+if [ "$(uname -o 2>/dev/null)" = Android ]; then
+  above_owner=1000
+elif [ -r /proc/self/uid_map ] &&
+  ! awk 'NR == 1 && $1 == 0 && $2 == 0 && $3 == 4294967295 { full = 1 } END { exit !(full && NR == 1) }' /proc/self/uid_map; then
+  above_owner=$(cat /proc/sys/kernel/overflowuid 2>/dev/null)
+  case "$above_owner" in
+    "" | *[!0-9]*) above_owner=65534 ;;
+  esac
+fi
+check_ancestors_of() { # path
+  a=$1
+  while :; do
+    a_up=$(dirname -- "$a")
+    [ "$a_up" != "$a" ] || break
+    a=$a_up
+    if [ -e "$a" ] && [ -z "$(matches "$a" -perm -1000 \( -user "$me" -o -user 0 ${above_owner:+-o -user "$above_owner"} \))" ]; then
+      check_trusted "$a" "$above_owner"
+    fi
+  done
+}
+check_parent() {
+  check_ancestors_of "$cache"
+  cache_phys=$(physical "$cache") || fail "cannot resolve $cache"
+  check_ancestors_of "$cache_phys"
 }
 check_parent
 
@@ -181,6 +241,9 @@ work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot create a temporary dire
 lock="$dest.lock"
 locked=0
 trap 'rm -rf "$work"; [ "$locked" = 0 ] || rmdir "$lock" 2>/dev/null' EXIT
+# Also on a hangup (a closed terminal): dash runs the EXIT trap only on exit,
+# and would otherwise leave the download and unpacked tree in the cache.
+trap 'exit 129' HUP
 trap 'exit 130' INT TERM
 
 download() { # url file

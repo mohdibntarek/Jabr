@@ -143,7 +143,7 @@ with the repository's build script:
 
 ```sh
 npm install              # installs dev tools and optional koffi
-npm run build            # zig build wasi + zig build lib + TS bundles (uses Zig if present)
+npm run build            # zig build wasi + zig build lib + TS bundles (pinned Zig, downloaded once)
 npm run build:js         # only regenerate dist/ declarations and ESM/CJS bundles
 npm run build:wasm       # zig build wasi (default -Dtypes=all; copy to typescript/jabr.wasm)
 npm run build:zig -- --types=f32,f64   # rebuild WASM and native lib for selected types
@@ -172,6 +172,13 @@ jabr-build --types f64 --force    # libjabr with exactly f64
 Without `--force`, the native library also keeps the types its existing build
 recorded, so a narrower `--types` never drops types other bindings sharing
 `native/zig-out` rely on.
+
+Every native build (automatic, `jabr-build`, `npm run build`) holds the lock
+file `native/zig-out/.jabr-build.lock`, which all Jabr bindings share, so
+concurrent builds from any language run one at a time (a waiting process
+prints `jabr: waiting for another build in ...`). Worker threads in one
+process also take `.jabr-build-threads.lock` there. Node has no file-lock
+API, so building the native library needs Koffi, as the native backend does.
 
 Environment variables mirror the Julia and Python workflows:
 

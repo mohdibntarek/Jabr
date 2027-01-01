@@ -278,7 +278,9 @@ else
         case "$fetch_script" in
           *.ps1)
             # Windows PowerShell by its full path, as the other bindings run
-            # it (never a `powershell` found elsewhere on PATH).
+            # it (never a `powershell` found elsewhere on PATH). No stdin:
+            # Windows PowerShell can wait forever on an inherited one that
+            # stays open (e.g. install.packages() run from an IDE).
             ps_root=${SYSTEMROOT:-${SystemRoot:-${WINDIR:-${windir:-}}}}
             if [ -z "$ps_root" ]; then
               fetch_missing="SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
@@ -286,10 +288,12 @@ else
               if command -v cygpath >/dev/null 2>&1; then
                 ps_root=$(cygpath -u "$ps_root")
               fi
-              zigbin=$("$ps_root/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$fetch_script") || fetch_status=$?
+              zigbin=$("$ps_root/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$fetch_script" </dev/null) || fetch_status=$?
             fi
             ;;
-          *) zigbin=$(sh "$fetch_script") || fetch_status=$? ;;
+          # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+          # empty entry (the current directory), as the other bindings do.
+          *) zigbin=$(/bin/sh "$fetch_script") || fetch_status=$? ;;
         esac
       fi
       zigbin=$(printf '%s\n' "$zigbin" | tail -n 1 | tr -d '\r')
@@ -300,8 +304,16 @@ else
         build_error=$fetch_missing
       elif [ "$fetch_status" -ne 0 ] || [ -z "$zigbin" ]; then
         build_error="getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH"
-      elif command -v cygpath >/dev/null 2>&1; then
-        zigbin=$(cygpath -u "$zigbin")
+      else
+        if command -v cygpath >/dev/null 2>&1; then
+          zigbin=$(cygpath -u "$zigbin")
+        fi
+        # fetch-zig always prints an absolute path to a file; anything else
+        # is not run (Zig runs from inside $src).
+        case "$zigbin" in
+          /*) [ -f "$zigbin" ] || build_error="fetch-zig printed $zigbin, which is not an absolute path to a file" ;;
+          *) build_error="fetch-zig printed $zigbin, which is not an absolute path to a file" ;;
+        esac
       fi
     fi
     zigver=""

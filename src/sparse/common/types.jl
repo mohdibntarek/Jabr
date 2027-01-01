@@ -276,9 +276,9 @@ _ip(F::AbstractSupernodal) = getfield(F, :ip)::Vector{Int}
 
 Base.eltype(::AbstractNativeLinearAlgebra{T}) where {T} = T
 Base.eltype(::Type{<:AbstractNativeLinearAlgebra{T}}) where {T} = T
-Base.eltype(::LuFactor{T}) where {T} = T
-Base.eltype(::KluFactor{T}) where {T} = T
-Base.eltype(::QrFactor{T}) where {T} = T
+Base.eltype(::Type{<:LuFactor{T}}) where {T} = T
+Base.eltype(::Type{<:KluFactor{T}}) where {T} = T
+Base.eltype(::Type{<:QrFactor{T}}) where {T} = T
 
 # Lazy adjoint / transpose of a factor: `F'` and `transpose(F)`. `F \ b` with
 # these wrappers solves `Aᴴ x = b` / `Aᵀ x = b` from the stored factors of `A`
@@ -293,7 +293,7 @@ SparseAdjointFactor(F) = SparseAdjointFactor{eltype(F),typeof(F)}(F)
 SparseTransposeFactor(F) = SparseTransposeFactor{eltype(F),typeof(F)}(F)
 const _SparseAdjOrTrans{T,F} = Union{SparseAdjointFactor{T,F},SparseTransposeFactor{T,F}}
 Base.parent(A::_SparseAdjOrTrans) = A.parent
-Base.eltype(::_SparseAdjOrTrans{T}) where {T} = T
+Base.eltype(::Type{<:_SparseAdjOrTrans{T}}) where {T} = T
 Base.size(A::_SparseAdjOrTrans) = reverse(size(A.parent))
 function Base.size(A::_SparseAdjOrTrans, d::Integer)
     return d <= 2 ? size(A.parent, 3 - d) : 1
