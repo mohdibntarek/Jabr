@@ -309,3 +309,27 @@ end
     @test F.Q' * bc ≈ Qm' * bc
     @test Matrix(F.Q') ≈ Qm'
 end
+
+@testset "sparse review round 3 regressions" begin
+    # rank-deficient rank-revealing QR solve (dense pseudoinverse path)
+    Q = [sin(3i + 7j) * (mod(i + 2j, 3) == 0) for i in 1:20, j in 1:8]
+    Q[:, 5] .= Q[:, 1] .+ Q[:, 2]
+    Q[:, 7] .= 0
+    b = [cos(i) for i in 1:20]
+    F = Jabr.qr(Jabr.SparseMatrixCSC(Q); pivot=:rank_revealing, rtol=1e-10)
+    @test Jabr.rank(F) == rank(Q)
+    @test F \ b ≈ pinv(Q) * b
+    # an analysis for another size throws instead of reading out of bounds
+    A = _sparse_lap2(4)
+    A5 = _sparse_lap2(5)
+    @test_throws DimensionMismatch Jabr.factorize(Jabr.analyze(A), A5)
+    @test_throws DimensionMismatch Jabr.ldlt(Jabr.analyze(A), A5)
+    @test_throws DimensionMismatch Jabr.lu_factorize(Jabr.lu_analyze(A), A5)
+    # the raw CSC constructor never reorders the caller's arrays
+    rv = [3, 1, 2]
+    nz = [30.0, 10.0, 20.0]
+    S = Jabr.SparseMatrixCSC(3, 1, [1, 4], rv, nz)
+    @test rv == [3, 1, 2] && nz == [30.0, 10.0, 20.0]
+    @test S.rowval == [1, 2, 3] && S.nzval == [10.0, 20.0, 30.0]
+    @test_throws MethodError Jabr.colamd(A; aggressive=false)
+end

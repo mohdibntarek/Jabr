@@ -265,7 +265,8 @@ square (LU, KLU, Cholesky, LDLᵀ) factors.
 The triplet constructor `Jabr.SparseMatrixCSC(I, J, V, m, n)` sums duplicate
 entries; the raw CSC constructor `Jabr.SparseMatrixCSC(m, n, colptr, rowval,
 nzval)` validates the structure, sorts unsorted row indices within each column
-(permuting the values with them, in place), and throws an `ArgumentError` on
+(permuting the values with them in private copies; the caller's `rowval` and
+`nzval` are never reordered), and throws an `ArgumentError` on
 duplicate (after sorting) or out-of-range row indices. `Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`
 (rectangular) and forwards keyword arguments to the selected factorization.

@@ -44,7 +44,10 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
         # binary-search `getindex` depends on ascending `rowval`). Use the
         # adaptive column sorter (insertion for short columns, counting/radix
         # fallback for long ones) so producer columns cannot trigger an O(len²)
-        # insertion-sort superlinear path.
+        # insertion-sort superlinear path. The caller's arrays are never
+        # reordered: the first unsorted column triggers a private copy of
+        # `rowval`/`nzval`, which the matrix then owns (sorted inputs stay
+        # aliased, as with SparseArrays).
         scratch = nothing
         @inbounds for j in 1:n
             c0 = colptr[j]
@@ -52,6 +55,8 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
             if c0 < c1 && !issorted(view(rowval, c0:c1))
                 if scratch === nothing
                     scratch = _ColumnSortScratch{T}()
+                    rowval = copy(rowval)
+                    nzval = copy(nzval)
                 end
                 _sort_column!(rowval, nzval, c0, c1, scratch)
             end
