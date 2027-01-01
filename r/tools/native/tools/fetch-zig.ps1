@@ -106,10 +106,13 @@ function Assert-Trusted([string]$path) {
 # user, does not. Inherit-only entries do not apply to the directory itself.
 # TrustedInstaller owns C:\ and system folders, and has full control of
 # C:\Windows and C:\Windows\System32, which hold SYSTEM's own profile (a CI
-# agent run as a service).
+# agent run as a service). The built-in LOCAL SERVICE and NETWORK SERVICE
+# accounts are operating-system identities no user can log on as; GitHub's
+# Windows runners, for one, have NETWORK SERVICE own the D:\ volume root.
 $trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
-$ancestorOwners = $trustedOwners + $trustedInstaller
-$ancestorWriters = $trustedWriters + $trustedInstaller
+$serviceAccounts = @('S-1-5-19', 'S-1-5-20')
+$ancestorOwners = $trustedOwners + $trustedInstaller + $serviceAccounts
+$ancestorWriters = $trustedWriters + $trustedInstaller + $serviceAccounts
 # DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership,
 # GENERIC_ALL and GENERIC_WRITE.
 $renameMask = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
