@@ -288,7 +288,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $env:JABR_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'jabr-cache'
+          # RUNNER_TEMP's ancestors are writable by Authenticated Users on some
+          # runners, which fetch-zig.ps1 rightly refuses; the profile is private.
+          $env:JABR_CACHE_DIR = Join-Path $env:LOCALAPPDATA "jabr-cache-$env:GITHUB_RUN_ID"
           $zig = powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File native/tools/fetch-zig.ps1
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $version = & $zig version
