@@ -18,6 +18,9 @@ public final class SparseQRFactor extends SparseFactor {
 
     private static Created create(SparseMatrix a) {
         if (a == null) throw new IllegalArgumentException("null sparse matrix");
+        if (a.rows < a.cols) {
+            throw new JabrException("SparseQR: input must have rows >= cols", 2, 0);
+        }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment desc = Native.sparseCsc(arena, a);
             MemorySegment out = arena.allocate(Native.ADDR);

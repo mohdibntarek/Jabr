@@ -1183,6 +1183,8 @@ def sparse_lu(a: SparseCSC) raises -> SparseFactor:
 
 def _sparse_qr_impl(a: SparseCSC) raises -> SparseFactor:
     _validate_sparse_csc("sparse_qr", a)
+    if a.rows < a.cols:
+        raise Error("sparse_qr: input must have rows >= cols")
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1199,7 +1201,7 @@ def _sparse_qr_impl(a: SparseCSC) raises -> SparseFactor:
 
 
 def sparse_qr(a: SparseCSC) raises -> SparseFactor:
-    """Sparse QR factorization of a CSC matrix (least-squares solves when tall)."""
+    """Sparse QR factorization of a CSC matrix (requires rows >= cols)."""
     return _sparse_qr_impl(a)^
 
 

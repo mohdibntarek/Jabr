@@ -2585,6 +2585,10 @@ contains
     f%raw_status = JABR_INVALID_ARGUMENT
     f%info_count = 0
     if (.not. valid_sparse_csc(a)) return
+    if (kind == 4 .and. a%rows < a%cols) then
+      f%raw_status = JABR_DIMENSION_MISMATCH
+      return
+    end if
     call sparse_csc_desc(a, desc)
     handle = c_null_ptr
     info = 0

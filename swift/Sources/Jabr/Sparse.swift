@@ -290,6 +290,9 @@ public final class SparseLUFactor: SparseFactor {
 /// Sparse Householder QR factorization of a tall or square CSC matrix.
 public final class SparseQRFactor: SparseFactor {
     public init(_ matrix: SparseMatrix) throws {
+        guard matrix.rows >= matrix.cols else {
+            throw JabrError(message: "SparseQR: input must have rows >= cols", status: 2)
+        }
         try Loader.ensureLibrary()
         var out: UnsafeMutableRawPointer? = nil
         var infoVal = 0
