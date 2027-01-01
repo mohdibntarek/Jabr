@@ -5805,7 +5805,8 @@ function _bpack_worker!(
     if ctx.mode == 0
         panels = cld(nj, NRv)
         # The B buffer holds at least _kc_bpack(T) * (_nc_bpack(T) + nw*NR)
-        # elements (_b_need); `_bpack_grid` caps the total packed panels to fit.
+        # elements (`_b_need` sizes it with the host-independent upper bounds
+        # `_nc_bpack_max`/`_bpnr_max`); `_bpack_grid` caps the packed panels.
         ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
         worker < ncg * nrg || return nothing
         cg = worker % ncg

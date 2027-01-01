@@ -10,6 +10,7 @@ julia = "1.12.6"
 label = "12th Gen Intel(R) Core(TM) i9-12900K"
 machine = "intel-core-i9-12900k"
 max_mhz = 3200.0
+notes = "Measured on commit 856c4f9 of the original dense-factorization PR branch (#86), before it was combined with the Octavian-matching GEMM changes (#88) and later review fixes; max_mhz is the base clock Windows reports."
 memory_gb = 31.7
 os = "NT"
 os_version = "Microsoft Windows 11 Home"

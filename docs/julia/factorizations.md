@@ -127,9 +127,11 @@ and Bunch–Kaufman's `block2` vector marking the first row of each 2×2 block.
 The triangular factor `L` is unit lower; `D` stores the 1×1/2×2 block diagonal
 (including the conjugate upper entry of a Hermitian 2×2 block).
 
-Factor storage (`F.factors`/`F.data` and the matrices behind `L`, `U`, `R`),
-eigenvectors and singular vectors are tight column-major matrices
-(`ld == rows`), so `unbox` returns them without a copy.
+Factors built in fresh storage (by `cholesky`, `ldlt`, `lu`, `qr`, `lq` and
+the `lu!`/`qr!`/`ldlt!`/`lq!` variants), eigenvectors and singular vectors
+are tight column-major matrices (`ld == rows`), so `unbox` returns them
+without a copy. `cholesky!(A)` on a layout matrix factors in `A`'s own
+storage, so its factor keeps `A`'s layout and leading dimension.
 
 ### Determinants and status
 
