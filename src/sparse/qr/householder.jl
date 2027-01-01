@@ -10,13 +10,6 @@
 # Dense Householder reflection (generic over the element type)
 # ---------------------------------------------------------------------------
 
-"""
-    householder!(x, a, b) -> (σ, τ)
-
-Compute the Householder reflection `H = I - τ v vᴴ` (with `v[a] = 1`) such that
-`H * x[a:b] = σ e₁`. `x[a:b]` is overwritten with `v`; `σ` is the returned
-diagonal entry of `R` and `τ` the reflection scalar.
-"""
 # Overflow/underflow-safe Euclidean norm (two-pass max scaling; Blue's
 # algorithm, as used by LAPACK's `dnrm2`/`dlarfg` descriptions).
 function _scaled_norm_range(x::AbstractVector, a::Int, b::Int)
@@ -65,6 +58,13 @@ function _scaled_norm_support(x::AbstractVector, sup::Vector{Int})
     return scale * sqrt(s)
 end
 
+"""
+    householder!(x, a, b) -> (σ, τ)
+
+Compute the Householder reflection `H = I - τ v vᴴ` (with `v[a] = 1`) such that
+`H * x[a:b] = σ e₁`. `x[a:b]` is overwritten with `v`; `σ` is the returned
+diagonal entry of `R` and `τ` the reflection scalar.
+"""
 function householder!(x::AbstractVector, a::Int, b::Int)
     T = eltype(x)
     nrm = _scaled_norm_range(x, a, b)

@@ -269,13 +269,6 @@ function _qr_super_geom(C::SparseMatrixCSC, sym::SymbolicQr)
     return geom
 end
 
-"""
-    supernodal_qr(C, sym, q) -> QrFactor
-
-Supernodal multifrontal Householder QR of the column-permuted matrix
-`C = A[:,q]`. Produces the same `Q` (Householder) and `R` factors as
-`simplicial_qr`, using dense supernodal fronts and compact-WY BLAS-3 updates.
-"""
 function _qr_wy_manual_cols!(
     F::Matrix{T}, Tsub, kk::Int, nr::Int, pen::Int, nc::Int, b::Int, cfirst::Int, clast::Int
 ) where {T}
@@ -413,6 +406,13 @@ function _qr_emit_r_parallel!(
     return nothing
 end
 
+"""
+    supernodal_qr(C, sym, q) -> QrFactor
+
+Supernodal multifrontal Householder QR of the column-permuted matrix
+`C = A[:,q]`. Produces the same `Q` (Householder) and `R` factors as
+`simplicial_qr`, using dense supernodal fronts and compact-WY BLAS-3 updates.
+"""
 function supernodal_qr(
     C::SparseMatrixCSC,
     sym::SymbolicQr,

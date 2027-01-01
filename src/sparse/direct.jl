@@ -65,17 +65,38 @@ function _normalize(A::AbstractMatrix)
     return _symmetricize(S)
 end
 
+# `_symmetricize` mirrors with conjugation, so a complex symmetric
+# (non-Hermitian) source would silently be factored as a Hermitian matrix.
+function _normalize_sym_check(::Type{T}, herm::Bool) where {T}
+    herm ||
+        T <: Real ||
+        throw(
+            ArgumentError(
+                "sparse factorizations of complex symmetric (non-Hermitian) views are not supported; use `hermitian`",
+            ),
+        )
+    return nothing
+end
+
 function _normalize_sym(A, upper::Bool, herm::Bool)
     n = size(A, 1)
     n == size(A, 2) || throw(DimensionMismatch("matrix must be square"))
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
-    # normalize to a lower-triangle source before mirroring/conjugating
-    S = upper ? transpose(S) : S
-    if herm
-        # conjugate full lower storage for Hermitian mirroring
-        S = SparseMatrixCSC(S.m, S.n, S.colptr, S.rowval, conj.(S.nzval))
+    _normalize_sym_check(eltype(S), herm)
+    # Normalize to a lower-triangle source before mirroring: the lower triangle
+    # of a Hermitian matrix stored in its upper triangle is `conj(transpose(U))`;
+    # a lower-triangle source is used as is.
+    if upper
+        S = transpose(S)
+        if herm
+            S = SparseMatrixCSC(S.m, S.n, S.colptr, S.rowval, conj.(S.nzval))
+        end
     end
+    # Only the selected triangle is referenced by the view: drop the other one
+    # (otherwise an other-triangle-only parent would be mirrored by
+    # `_symmetricize`), unless the storage is already the full Hermitian matrix.
+    _is_hermitian_full(S) || (S = _tril(S, 0))
     return _symmetricize(S)
 end
 _normalize(A::SymmetricView) = _normalize_sym(parent(A), A.upper, false)
@@ -192,8 +213,8 @@ end
 # triangle. Direct O(nnz) CSC construction (no COO round-trip, no per-column
 # sort): column c of the result is the mirrored rows (ascending), the diagonal,
 # and the stored lower entries (already ascending). If the input already stores
-# the full triangle, the upper entries are skipped and regenerated from the
-# lower triangle; an upper-triangle-only input is also supported and mirrored.
+# the full Hermitian matrix it is returned as is (a non-Hermitian full matrix
+# throws); an upper-triangle-only input is also supported and mirrored.
 function _symmetricize(S::SparseMatrixCSC)
     S.dense && return _symmetricize(SparseMatrixCSC(Matrix(S)))
     _is_hermitian_full(S) && return S
@@ -220,6 +241,16 @@ function _symmetricize(S::SparseMatrixCSC)
     if !has_lower && has_upper
         return _symmetricize_upper(S)
     end
+    # Both triangles stored: only one is read below, so a non-Hermitian matrix
+    # would silently be replaced by the Hermitian matrix of its lower triangle.
+    has_lower &&
+        has_upper &&
+        !ishermitian(S) &&
+        throw(
+            ArgumentError(
+                "matrix is not Hermitian (symmetric); pass only one triangle or wrap it with `hermitian(A, :L)`/`symmetric(A, :L)` to select the triangle to use",
+            ),
+        )
 
     # Column pointers: column c = updeg[c] mirrors ++ [diagonal] ++ lower entries.
     fcp = fill!(Vector{Int}(undef, n + 1), zero(Int))
@@ -765,6 +796,7 @@ function cholesky(
     blas=:auto,
     _fast::Bool=true,
 )
+    A isa SymmetricView && _normalize_sym_check(eltype(A), false)
     mth = _canonical_method(method)
     blas = _resolve_blas(blas)
     tol < 0 && throw(ArgumentError("tol must be nonnegative"))
@@ -1226,8 +1258,10 @@ permutation when pivoting is used); `Jabr.perm(F)` exposes it.
 - `:auto` — benchmark-informed selection: `:simplicial` for small, narrow, or
   banded factors; `:mtl5` for wide dense supernodes with low total fill (3-D
   grids and KKT saddle systems); and `:baspacho` only when the factor is dense
-  (≥50% fill) and threading is enabled (serial `:mtl5` otherwise). Zero-block
-  or indefinite systems that need pivoting fall back to the pivoted multifrontal
+  (≥50% fill) and threading is enabled (serial `:mtl5` otherwise). When the
+  unpivoted factorization hits a zero pivot, or a tiny pivot
+  (`|d| ≤ √eps·max|A|`) of an indefinite matrix (e.g. zero-block or indefinite
+  systems that need pivoting), it is replayed with the pivoted multifrontal
   Bunch–Kaufman backend.
 
 # `parallel`
@@ -1301,12 +1335,17 @@ function _ldlt_method(
         # structural backend first; any zero pivot triggers a pivoted
         # Bunch–Kaufman replay (handled below), matching the runtime kernels.
         chosen = _auto_ldlt_method(sym, enabled)
-        try
-            return _ldlt_method(Ap, sym, p, chosen, enabled, blas)
+        F = try
+            _ldlt_method(Ap, sym, p, chosen, enabled, blas)
         catch err
             err isa SingularException || rethrow()
-            return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel=enabled)
+            nothing
         end
+        # An exactly zero pivot throws above; a tiny (but nonzero) unpivoted
+        # pivot makes the factorization unstable, so replay with pivoting too.
+        (F === nothing || _ldlt_has_tiny_pivot(F, Ap)) &&
+            return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel=enabled)
+        return F
     end
     if m == :simplicial
         return simplicial_ldlt(Ap, sym, p)
@@ -1326,6 +1365,50 @@ function _ldlt_method(
         throw(ArgumentError("unknown LDLᵀ method :$m"))
     end
 end
+
+# Pivots of the unpivoted LDLᵀ factors (the diagonal of `D`).
+_ldlt_pivots(F::LdltSimplicialFactor) = F.D
+function _ldlt_pivots(F::LdltFactor)
+    d = eltype(F)[]
+    for j in eachindex(F.firstcol)
+        Ld = _diag_block(F, j)
+        for k in 1:size(Ld, 1)
+            push!(d, Ld[k, k])
+        end
+    end
+    return d
+end
+
+# True when an unpivoted LDLᵀ of an indefinite matrix (pivots of both signs)
+# has a pivot that is tiny relative to the largest entry of `Ap`
+# (|d| ≤ √eps·max|A|): the multipliers then grow without bound and the
+# factorization is not backward stable. Definite factors (all pivots of one
+# sign) are stable without pivoting and are always accepted.
+function _ldlt_has_tiny_pivot(
+    F::Union{LdltSimplicialFactor,LdltFactor}, Ap::SparseMatrixCSC
+)
+    RT = real(eltype(Ap))
+    RT <: AbstractFloat || return false
+    d = _ldlt_pivots(F)
+    any(v -> real(v) > 0, d) && any(v -> real(v) < 0, d) || return false
+    amax = zero(RT)
+    for v in Ap.nzval
+        a = abs(v)
+        a > amax && (amax = a)
+    end
+    tol = sqrt(eps(RT)) * amax
+    return any(v -> abs(v) <= tol, d)
+end
+_ldlt_has_tiny_pivot(F::AbstractLdlt, Ap::SparseMatrixCSC) = false
+
+struct LuAnalysis
+    q::Vector{Int}    # fill-reducing column permutation (pattern-only)
+    iq::Vector{Int}
+    fill::Float64     # natural-fill ratio nnz(L+U)~nnz(chol(A∪A'))/n²
+end
+
+perm(an::LuAnalysis) = an.q
+colperm(an::LuAnalysis) = an.q
 
 """
     lu(A; method = :gilbert_peierls, tol = 0.0, pivot = :full, shift = 0.0, ordering = :amd, perm = nothing, scale = true, parallel = :auto)
@@ -1352,7 +1435,7 @@ Sparse LU factorization of a square matrix, with `L` unit lower-triangular and
     magnitude slower than `:gilbert_peierls` and produce near-dense factors.
     They are intended for matrices that are already dense enough for the frontal
     BLAS-3 kernels to amortize. `:auto` routes low-density inputs to
-    `:gilbert_peierls` (and `:klu` for BTF-structured inputs); reserve
+    `:gilbert_peierls` (it never selects `:klu`; request it explicitly); reserve
     `:multifrontal`/`:supernodal` for dense or block-dense systems.
 
 # `tol`
@@ -1411,15 +1494,6 @@ is the row pivot permutation `F.p`).
   `F \\ b` still solves `A x = b` exactly. See `condition(F)`.
 - `false` — no scaling.
 """
-struct LuAnalysis
-    q::Vector{Int}    # fill-reducing column permutation (pattern-only)
-    iq::Vector{Int}
-    fill::Float64     # natural-fill ratio nnz(L+U)~nnz(chol(A∪A'))/n²
-end
-
-perm(an::LuAnalysis) = an.q
-colperm(an::LuAnalysis) = an.q
-
 function lu(
     A::Union{
         SparseMatrixCSC,
@@ -1476,19 +1550,6 @@ function lu(
     )
 end
 
-"""
-    lu_analyze(A; ordering = :amd, perm = nothing) -> LuAnalysis
-
-Precompute the fill-reducing column ordering (the symbolic phase of the LU) once,
-for reuse across multiple numeric `lu_factorize` calls with the same sparsity
-pattern (e.g. a Newton iteration or a time-stepping loop). The ordering depends
-only on the structure of `A`, so it is valid for any matrix values.
-
-An explicit custom column permutation (`perm = p`, 1-based `p[new] = old`, or
-`ordering = p` / `:user` + `perm`) is validated and stored in `an.q` / `an.iq`;
-every `lu_factorize(an, A; method=...)` call then reuses that exact ordering.
-The permutation `p` is also returned by `Jabr.colperm(an)`.
-"""
 function _dense_orderable_fill_half(A::AbstractMatrix, n::Int)
     n == 0 && return false
     thresh = (n * n) ÷ 2
@@ -1516,6 +1577,19 @@ function _dense_orderable_fill_half(A::AbstractMatrix, n::Int)
     return cnt >= thresh
 end
 
+"""
+    lu_analyze(A; ordering = :amd, perm = nothing) -> LuAnalysis
+
+Precompute the fill-reducing column ordering (the symbolic phase of the LU) once,
+for reuse across multiple numeric `lu_factorize` calls with the same sparsity
+pattern (e.g. a Newton iteration or a time-stepping loop). The ordering depends
+only on the structure of `A`, so it is valid for any matrix values.
+
+An explicit custom column permutation (`perm = p`, 1-based `p[new] = old`, or
+`ordering = p` / `:user` + `perm`) is validated and stored in `an.q` / `an.iq`;
+every `lu_factorize(an, A; method=...)` call then reuses that exact ordering.
+The permutation `p` is also returned by `Jabr.colperm(an)`.
+"""
 function lu_analyze(A::AbstractMatrix; ordering=:amd, perm=nothing)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
@@ -1562,7 +1636,8 @@ function _lu_analyze_uncached(S::SparseMatrixCSC, ordering, perm)
         nfill = _lu_natfill(S)
         q = _resolve_lu_perm(S, size(S, 2), ordering, perm, nfill)
     end
-    return LuAnalysis(q, invperm(q), nfill / (size(S, 1) * size(S, 1)))
+    n = size(S, 1)
+    return LuAnalysis(q, invperm(q), n == 0 ? 0.0 : nfill / (n * n))
 end
 
 """

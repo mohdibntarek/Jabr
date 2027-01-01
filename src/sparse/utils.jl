@@ -46,11 +46,12 @@ end
 # log|det| and sign for the square factorizations (Cholesky/LDLᵀ/LU). Returns
 # `(log|det|, sign)`; the sign is ±1 for real, a unit phase for complex.
 function _logabsdet_diag(d::AbstractVector, sgn::Number)
-    logd = zero(log(abs(first(d))))  # first(d) may be zero; handled below
-    s = sgn
+    T = eltype(d)
+    logd = zero(real(float(T)))  # also well-defined for an empty (n = 0) factor
+    s = float(one(T)) * sgn
     for v in d
         a = abs(v)
-        iszero(a) && return (-Inf, zero(s))
+        iszero(a) && return (oftype(logd, -Inf), zero(s))
         logd += log(a)
         s *= v / a
     end
@@ -60,7 +61,7 @@ end
 """
     logabsdet(F) -> (log|det|, sign)
 
-`logabsdet` for the square factorizations (`LuFactor`, the LDLᵀ
+`logabsdet` for the square factorizations (`LuFactor`, `KluFactor`, the LDLᵀ
 factors, and the Cholesky factors): `log|det(A)|` and its sign, read straight
 off the factor's diagonal (and, for LU, the permutation sign) with no extra
 factorization. `det` and `logdet` are the corresponding convenience accessors.
@@ -70,19 +71,39 @@ function logabsdet(F::LuFactor)
     logd, s = _logabsdet_diag(d, _perm_sign(F.p) * _perm_sign(F.q))
     # The LU factors satisfy Â = R·A·C with Â[p,q] ≈ L·U and L unit-diagonal, so
     # det(A) = det(U)·sign(p)·sign(q) / (det(R)·det(C)).
-    for r in F.R
+    return _logabsdet_unscale(logd, s, F.R, F.C)
+end
+
+# Divide `(log|d|, sign)` by the scaling determinants `det(R)·det(C)`.
+function _logabsdet_unscale(logd, s, R::AbstractVector, C::AbstractVector)
+    for r in R
         a = abs(r)
-        iszero(a) && return (-Inf, zero(s))
+        iszero(a) && return (oftype(logd, -Inf), zero(s))
         logd -= log(a)
         s *= r / a
     end
-    for c in F.C
+    for c in C
         a = abs(c)
-        iszero(a) && return (-Inf, zero(s))
+        iszero(a) && return (oftype(logd, -Inf), zero(s))
         logd -= log(a)
         s *= c / a
     end
     return (logd, s)
+end
+
+# KLU: Â = R·A·C with Â[p, q] block upper-triangular, so det(Â) is
+# sign(p)·sign(q)·∏ det(diagonal block) and det(A) = det(Â) / (det(R)·det(C)).
+function logabsdet(F::KluFactor)
+    T = eltype(F.R)
+    logd = zero(real(float(T)))
+    s = float(one(T)) * (_perm_sign(F.p) * _perm_sign(F.q))
+    for blk in F.blocks
+        lb, sb = logabsdet(blk)
+        iszero(sb) && return (oftype(logd, -Inf), zero(s))
+        logd += lb
+        s *= sb
+    end
+    return _logabsdet_unscale(logd, s, F.R, F.C)
 end
 logabsdet(F::LdltSimplicialFactor) = _logabsdet_diag(F.D, 1)
 
@@ -99,8 +120,8 @@ end
 
 function logabsdet(F::LdltBunchKaufmanFactor)
     n = size(F, 1)
-    logd = 0.0
-    s = one(eltype(F))
+    logd = zero(real(float(eltype(F))))
+    s = float(one(eltype(F)))
     k = 1
     while k <= n
         if F.block2[k]
@@ -111,13 +132,13 @@ function logabsdet(F::LdltBunchKaufmanFactor)
             dval = a * c - abs2(b)
             # A singular block contributes a zero eigenvalue: det = 0, so
             # log|det| = -Inf and the sign is zero (no NaN from 0/0).
-            iszero(dval) && return (-Inf, zero(s))
+            iszero(dval) && return (oftype(logd, -Inf), zero(s))
             logd += log(abs(dval))
             s *= dval / abs(dval)
             k += 2
         else
             dval = F.Ddiag[k]
-            iszero(dval) && return (-Inf, zero(s))
+            iszero(dval) && return (oftype(logd, -Inf), zero(s))
             logd += log(abs(dval))
             s *= dval / abs(dval)
             k += 1
@@ -134,13 +155,15 @@ function logabsdet(F::SimplicialFactor)
 end
 
 function logabsdet(F::AbstractSupernodal)
-    logd = 0.0
-    s = 1
+    T = eltype(F)
+    logd = zero(real(float(T)))
+    s = float(one(T))
     for j in eachindex(_firstcol(F))
         Ld = _diag_block(F, j)
         for k in 1:size(Ld, 1)
             v = Ld[k, k]
             a = abs(v)
+            iszero(a) && return (oftype(logd, -Inf), zero(s))
             logd += 2 * log(a)
             s *= (v / a)^2
         end
@@ -148,12 +171,14 @@ function logabsdet(F::AbstractSupernodal)
     return (logd, s)
 end
 
-function det(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal})
+function det(F::Union{LuFactor,KluFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal})
     l, s = logabsdet(F)
     return isfinite(l) ? s * exp(l) : s * zero(exp(l))
 end
 
-function logdet(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal})
+function logdet(
+    F::Union{LuFactor,KluFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal}
+)
     return logabsdet(F)[1]
 end
 

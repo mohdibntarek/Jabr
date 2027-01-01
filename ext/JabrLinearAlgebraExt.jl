@@ -677,7 +677,8 @@ LA.rank(F::Jabr.AbstractSupernodal) = Jabr.rank(F)
 LA.rank(F::Jabr.LqFactor) = Jabr.rank(F)
 LA.rank(F::Jabr.WideQrFactor) = Jabr.rank(F)
 
-const _SparseFactorAll = Union{
+# Square factorizations with a determinant (the sparse QR/LQ factors define none).
+const _SparseFactorDet = Union{
     Jabr.LuFactor,
     Jabr.KluFactor,
     Jabr.LdltSimplicialFactor,
@@ -685,13 +686,10 @@ const _SparseFactorAll = Union{
     Jabr.LdltBunchKaufmanFactor,
     Jabr.SimplicialFactor,
     Jabr.AbstractSupernodal,
-    Jabr.QrFactor,
-    Jabr.LqFactor,
-    Jabr.WideQrFactor,
 }
-LA.det(F::_SparseFactorAll) = Jabr.det(F)
-LA.logabsdet(F::_SparseFactorAll) = Jabr.logabsdet(F)
-LA.logdet(F::_SparseFactorAll) = Jabr.logdet(F)
+LA.det(F::_SparseFactorDet) = Jabr.det(F)
+LA.logabsdet(F::_SparseFactorDet) = Jabr.logabsdet(F)
+LA.logdet(F::_SparseFactorDet) = Jabr.logdet(F)
 
 LA.norm(A::_SparseMat, p::Real=2) = Jabr.norm(A, p)
 LA.istril(A::_SparseMat, k::Integer=0) = Jabr.istril(A, k)

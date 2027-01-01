@@ -62,23 +62,6 @@ factor_nnz(F::WideQrFactor) = factor_nnz(F.F)
 # exact for `rtol = 0`; a positive `rtol` is a threshold on `max|diag(R)|`).
 rank(F::WideQrFactor) = rank(F.F)
 
-"""
-    wide_qr(A; method = :auto, ordering = :colamd, perm = nothing, rtol = 0.0, full = false)
-
-Factor a wide `m×n` matrix (`m < n`) through the QR of its transpose, returning a
-[`WideQrFactor`](@ref). `A[:,q] = L * Q_lq` with `L` `m×m` lower-triangular and
-`Q_lq` `m×n` with orthonormal rows; equivalently `(A[:,q])ᵀ = Q * R` with `Q`
-`n×m` orthonormal and `R` `m×m` upper-triangular. `F \\ b` is the minimum-norm
-least-squares solution. The keywords mirror the tall `qr` where they apply:
-`method`/`ordering`/`perm`/`rtol`/`full`.
-
-An explicit `perm = p` (1-based `p[new] = old`, length `n` = columns of `A`) or
-`ordering = p` is applied to `A`'s columns before factorizing `(A[:, p])ᵀ`;
-`Jabr.perm(F) == F.q == p` exactly and `F \\ b` solves the original system in
-the original variable order. `ordering = :user` / `:custom` / `:perm` requires
-`perm`; `:colamd` is treated as `:natural` unless `perm` is given. Invalid
-permutations throw `ArgumentError`.
-"""
 function _dense_wide_qr(
     A::AbstractMatrix{T};
     method::Symbol=:dense,
@@ -107,6 +90,23 @@ function _dense_wide_qr(
     return WideQrFactor(F, q, invperm(q), m, n)
 end
 
+"""
+    wide_qr(A; method = :auto, ordering = :colamd, perm = nothing, rtol = 0.0, full = false)
+
+Factor a wide `m×n` matrix (`m < n`) through the QR of its transpose, returning a
+[`WideQrFactor`](@ref). `A[:,q] = L * Q_lq` with `L` `m×m` lower-triangular and
+`Q_lq` `m×n` with orthonormal rows; equivalently `(A[:,q])ᵀ = Q * R` with `Q`
+`n×m` orthonormal and `R` `m×m` upper-triangular. `F \\ b` is the minimum-norm
+least-squares solution. The keywords mirror the tall `qr` where they apply:
+`method`/`ordering`/`perm`/`rtol`/`full`.
+
+An explicit `perm = p` (1-based `p[new] = old`, length `n` = columns of `A`) or
+`ordering = p` is applied to `A`'s columns before factorizing `(A[:, p])ᵀ`;
+`Jabr.perm(F) == F.q == p` exactly and `F \\ b` solves the original system in
+the original variable order. `ordering = :user` / `:custom` / `:perm` requires
+`perm`; `:colamd` is treated as `:natural` unless `perm` is given. Invalid
+permutations throw `ArgumentError`.
+"""
 function wide_qr(
     A::SparseMatrixCSC{T};
     method::Symbol=:auto,

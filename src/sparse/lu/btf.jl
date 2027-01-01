@@ -922,6 +922,7 @@ end
 
 function ldiv!(F::KluFactor, b::AbstractVector; parallel=:auto)
     n = F.n
+    _check_rhs_rows(n, b)
     T = eltype(b)
     R = F.R
     C = F.C

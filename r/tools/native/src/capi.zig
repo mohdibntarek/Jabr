@@ -612,6 +612,21 @@ fn Api(comptime T: type) type {
                 emptySlice(usize)
             else
                 (d.rowval orelse return null)[0..d.nnz];
+            // Validate the whole CSC structure here so every backend sees the
+            // documented invariants: colptr[0] == 0, non-decreasing column
+            // pointers ending exactly at nnz, in-range row indices and
+            // strictly ascending (duplicate-free) rows inside each column.
+            if (cp[0] != 0 or cp[d.cols] != d.nnz) return null;
+            for (0..d.cols) |j| {
+                const s = cp[j];
+                const e = cp[j + 1];
+                if (e < s or e > d.nnz) return null;
+                var p = s;
+                while (p < e) : (p += 1) {
+                    if (rv[p] >= d.rows) return null;
+                    if (p > s and rv[p] <= rv[p - 1]) return null;
+                }
+            }
             const nz: []const T = if (d.nnz == 0)
                 emptySlice(T)
             else blk: {
@@ -754,7 +769,15 @@ fn Api(comptime T: type) type {
                     },
                     .lu => |*f| {
                         if (f.n == 0) return ok;
-                        sparse_mod.luSolve(T, .zero, f, bslice[0..f.n], xslice[0..f.n]) catch |e| return sparseCode(e);
+                        // luSolve gathers the row-permuted right-hand side into x,
+                        // so an in-place call (b == x) needs a copy of b.
+                        if (bp == xp) {
+                            const tmp = allocator.dupe(T, bslice[0..f.n]) catch return @backingInt(Status.out_of_memory);
+                            defer allocator.free(tmp);
+                            sparse_mod.luSolve(T, .zero, f, tmp, xslice[0..f.n]) catch |e| return sparseCode(e);
+                        } else {
+                            sparse_mod.luSolve(T, .zero, f, bslice[0..f.n], xslice[0..f.n]) catch |e| return sparseCode(e);
+                        }
                     },
                     .qr => |*f| {
                         if (f.n == 0) return ok;

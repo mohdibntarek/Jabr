@@ -227,17 +227,9 @@
   } else {
     stop("colptr must start at 0 or 1", call. = FALSE)
   }
-  rv_base <- if (length(rv) == 0L) {
-    0
-  } else if (any(rv == 0)) {
-    0
-  } else if (any(rv == nr)) {
-    1
-  } else if (cp_base == 1) {
-    1
-  } else {
-    0
-  }
+  # The index base is fixed by colptr[1] (0 or 1); rowval must use the same
+  # base, so out-of-range indices are reported instead of silently re-based.
+  rv_base <- cp_base
   .jabr_sparse_canonical(values, rv - rv_base, cp - cp_base, nr, nc)
 }
 

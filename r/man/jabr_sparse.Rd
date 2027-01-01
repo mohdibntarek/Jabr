@@ -31,7 +31,8 @@ free(x, ...)
 Matrix package \code{dgCMatrix}/\code{dgRMatrix}, or a list with components
 \code{colptr}, \code{rowval}, \code{values}, \code{nrow} and \code{ncol}.
 The \code{colptr} and \code{rowval} components may use 0-based or 1-based
-indices (detected automatically). Values may be double or complex.}
+indices; the base is taken from \code{colptr[1]} (0 or 1) and
+\code{rowval} must use the same base. Values may be double or complex.}
 \item{check}{Logical scalar; if \code{TRUE} (the default), sparse Cholesky
 reports non-positive pivots as an error.}
 \item{F, x}{A sparse factor object returned by one of the constructors.}

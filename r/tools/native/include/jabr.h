@@ -446,11 +446,25 @@ JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
  * `b` and `x` are column vectors of T: length rows for QR input and length
  * cols for the solution (square factors have rows == cols). For QR, b has
  * `rows` entries and x has `cols` entries (least-squares solve when tall).
+ * The minimum-norm solution of a wide system (rows < cols) is only available
+ * for f64 in native (non-WebAssembly) builds; other builds and types return
+ * JABR_DIMENSION_MISMATCH. QR is not rank revealing: exactly zero R pivots
+ * return JABR_SINGULAR, numerically rank-deficient inputs are not detected.
+ * Square solves may pass b == x; otherwise b and x must not overlap. Solves
+ * on one handle may run concurrently.
+ *
+ * Cholesky and LDLT read only the lower triangle (diagonal included) of `a`
+ * as a Hermitian matrix; strictly-upper entries are ignored. LDLT is
+ * unpivoted (no 2x2 or symmetric pivoting), so a zero diagonal pivot returns
+ * JABR_SINGULAR even for nonsingular indefinite matrices. With `check == 0`
+ * Cholesky replaces a non-positive pivot d by sqrt(|d|) instead of failing.
+ *
  * `info` receives 0 on success (nonzero pivot position is reserved for future
- * detailed diagnostics). Invalid or unsorted CSC data returns
- * JABR_INVALID_ARGUMENT; non-positive Cholesky pivots return
- * JABR_NOT_POSITIVE_DEFINITE when `check` is nonzero, zero pivots return
- * JABR_SINGULAR.
+ * detailed diagnostics). CSC data violating the descriptor invariants
+ * (colptr[0] != 0, decreasing colptr, colptr[cols] != nnz, row index >= rows,
+ * unsorted or duplicate rows in a column) returns JABR_INVALID_ARGUMENT;
+ * non-positive Cholesky pivots return JABR_NOT_POSITIVE_DEFINITE when `check`
+ * is nonzero, zero pivots return JABR_SINGULAR.
  */
 #define JABR_DECLARE_SPARSE_FACTORIZATIONS(t, T)                                           \
     jabr_status jabr_##t##_sparse_cholesky_factor(const jabr_sparse_csc *a, int check,     \

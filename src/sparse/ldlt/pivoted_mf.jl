@@ -473,8 +473,63 @@ function _pivoted_mf_core!(
                     t = abs(ucol[i])
                     rmax = ifelse(t > rmax, t, rmax)
                 end
-                if abs(a) >= convert(RT, _PIVOTED_PIVOT_THRESHOLD) * rmax
+                thr = convert(RT, _PIVOTED_PIVOT_THRESHOLD)
+                one_by_one = abs(a) >= thr * rmax
+                r = 0
+                if !one_by_one
+                    @inbounds for i in (k + 1):P
+                        if abs(ucol[i]) == rmax
+                            r = i
+                            break
+                        end
+                    end
+                    if r <= cand_hi
+                        # Candidate 2×2 pivot on k and r (swap partner into k+1).
+                        if r != k + 1
+                            _pivoted_swap_sym!(F, k + 1, r, k, P)
+                            vars[k + 1], vars[r] = vars[r], vars[k + 1]
+                            fullsum[k + 1], fullsum[r] = fullsum[r], fullsum[k + 1]
+                            if tcols > 0
+                                @inbounds for t in 1:tcols
+                                    Lp[k + 1, t], Lp[r, t] = Lp[r, t], Lp[k + 1, t]
+                                    Wp[k + 1, t], Wp[r, t] = Wp[r, t], Wp[k + 1, t]
+                                end
+                            end
+                        end
+                        _pivoted_updated_col!(ucol, F, k, k, P, Wp, Lp, tcols, lrow)
+                        _pivoted_updated_col!(
+                            ycol, F, k + 1, k + 1, P, Wp, Lp, tcols, lrow2
+                        )
+                        # Bunch–Kaufman tests (with the threshold in place of α):
+                        # σ is the largest off-diagonal magnitude of the partner
+                        # column. Without them the 2×2 block can be (nearly)
+                        # singular even though a stable 1×1 pivot exists.
+                        σ = rmax
+                        @inbounds for i in (k + 2):P
+                            t = abs(ycol[i])
+                            t > σ && (σ = t)
+                        end
+                        if abs(ucol[k]) * σ >= thr * rmax * rmax
+                            one_by_one = true
+                        elseif abs(ycol[k + 1]) >= thr * σ
+                            # 1×1 pivot on the partner: move it to position k.
+                            _pivoted_swap_sym!(F, k, k + 1, k, P)
+                            vars[k], vars[k + 1] = vars[k + 1], vars[k]
+                            fullsum[k], fullsum[k + 1] = fullsum[k + 1], fullsum[k]
+                            if tcols > 0
+                                @inbounds for t in 1:tcols
+                                    Lp[k, t], Lp[k + 1, t] = Lp[k + 1, t], Lp[k, t]
+                                    Wp[k, t], Wp[k + 1, t] = Wp[k + 1, t], Wp[k, t]
+                                end
+                            end
+                            _pivoted_updated_col!(ucol, F, k, k, P, Wp, Lp, tcols, lrow)
+                            one_by_one = true
+                        end
+                    end
+                end
+                if one_by_one
                     # 1×1 pivot
+                    a = ucol[k]
                     pos = next_pos
                     next_pos += 1
                     pv = vars[k]
@@ -512,30 +567,9 @@ function _pivoted_mf_core!(
                     tcols += 1
                     k += 1
                 else
-                    r = 0
-                    @inbounds for i in (k + 1):P
-                        if abs(ucol[i]) == rmax
-                            r = i
-                            break
-                        end
-                    end
                     if r <= cand_hi
-                        # 2×2 pivot on k and r (swap partner into k+1)
-                        if r != k + 1
-                            _pivoted_swap_sym!(F, k + 1, r, k, P)
-                            vars[k + 1], vars[r] = vars[r], vars[k + 1]
-                            fullsum[k + 1], fullsum[r] = fullsum[r], fullsum[k + 1]
-                            if tcols > 0
-                                @inbounds for t in 1:tcols
-                                    Lp[k + 1, t], Lp[r, t] = Lp[r, t], Lp[k + 1, t]
-                                    Wp[k + 1, t], Wp[r, t] = Wp[r, t], Wp[k + 1, t]
-                                end
-                            end
-                        end
-                        _pivoted_updated_col!(ucol, F, k, k, P, Wp, Lp, tcols, lrow)
-                        _pivoted_updated_col!(
-                            ycol, F, k + 1, k + 1, P, Wp, Lp, tcols, lrow2
-                        )
+                        # 2×2 pivot on k and the partner (already at k+1, with
+                        # ucol/ycol holding the updated columns)
                         a = ucol[k]
                         b = ucol[k + 1]
                         c = ycol[k + 1]

@@ -218,6 +218,63 @@ fn checkSquareCsc(comptime T: type, mat: SparseMatrixView(T), comptime base: Ind
     return mat.rows;
 }
 
+/// Full Hermitian matrix built from the lower triangle (diagonal included) of
+/// a validated square CSC matrix; strictly-upper stored entries are ignored.
+/// Cholesky/LDLT read only the lower triangle (like the native f64 backend),
+/// while the symbolic analysis needs the mirrored upper pattern.
+fn hermitianFromLower(comptime T: type, comptime base: IndexBase, allocator: std.mem.Allocator, mat: SparseMatrixView(T)) !SparseMatrix(T) {
+    const ops = FactorOps(T);
+    const n = mat.cols;
+    // cnt[c] = entries of output column c (mirrors + diagonal + lower).
+    const cp = try allocator.alloc(usize, n + 1);
+    errdefer allocator.free(cp);
+    @memset(cp, 0);
+    for (0..n) |c| {
+        var p = colStart(base, mat.colptr, c);
+        const pe = colEnd(base, mat.colptr, c);
+        while (p < pe) : (p += 1) {
+            const r = decodeIndex(base, mat.rowval[p]);
+            if (r < c) continue;
+            cp[c + 1] += 1;
+            if (r > c) cp[r + 1] += 1;
+        }
+    }
+    for (1..n + 1) |i| cp[i] += cp[i - 1];
+    const nnz = cp[n];
+    const rv = try allocator.alloc(usize, nnz);
+    errdefer allocator.free(rv);
+    const xv = try allocator.alloc(T, nnz);
+    errdefer allocator.free(xv);
+    const fill = try allocator.dupe(usize, cp[0..n]);
+    defer allocator.free(fill);
+    // Mirrors first: source columns are visited in ascending order, so the
+    // mirrored rows (< c) land ascending and before the diagonal/lower rows.
+    for (0..n) |c| {
+        var p = colStart(base, mat.colptr, c);
+        const pe = colEnd(base, mat.colptr, c);
+        while (p < pe) : (p += 1) {
+            const r = decodeIndex(base, mat.rowval[p]);
+            if (r <= c) continue;
+            rv[fill[r]] = encodeIndex(base, c);
+            xv[fill[r]] = ops.conj(mat.nzval[p]);
+            fill[r] += 1;
+        }
+    }
+    for (0..n) |c| {
+        var p = colStart(base, mat.colptr, c);
+        const pe = colEnd(base, mat.colptr, c);
+        while (p < pe) : (p += 1) {
+            const r = decodeIndex(base, mat.rowval[p]);
+            if (r < c) continue;
+            rv[fill[c]] = mat.rowval[p];
+            xv[fill[c]] = mat.nzval[p];
+            fill[c] += 1;
+        }
+    }
+    for (cp) |*v| v.* = encodeIndex(base, v.*);
+    return .{ .rows = n, .cols = n, .colptr = cp, .rowval = rv, .nzval = xv };
+}
+
 // ---------------------------------------------------------------------------
 // Sparse Cholesky (simplicial left-looking)
 // ---------------------------------------------------------------------------
@@ -256,10 +313,13 @@ pub fn choleskyFactor(
     comptime T: type,
     comptime base: IndexBase,
     allocator: std.mem.Allocator,
-    mat: SparseMatrixView(T),
+    input: SparseMatrixView(T),
     check: bool,
 ) !CholeskyFactor(T, base) {
-    const n = try checkSquareCsc(T, mat, base);
+    const n = try checkSquareCsc(T, input, base);
+    var full = try hermitianFromLower(T, base, allocator, input);
+    defer full.deinit(allocator);
+    const mat = full.view();
     const ops = FactorOps(T);
     const Rops = FactorOps(ops.RealScalar);
     var sym = try symbolicFactor(T, allocator, mat, base);
@@ -400,9 +460,12 @@ pub fn ldltFactor(
     comptime T: type,
     comptime base: IndexBase,
     allocator: std.mem.Allocator,
-    mat: SparseMatrixView(T),
+    input: SparseMatrixView(T),
 ) !LdltFactor(T, base) {
-    const n = try checkSquareCsc(T, mat, base);
+    const n = try checkSquareCsc(T, input, base);
+    var full = try hermitianFromLower(T, base, allocator, input);
+    defer full.deinit(allocator);
+    const mat = full.view();
     const ops = FactorOps(T);
     var sym = try symbolicFactor(T, allocator, mat, base);
     defer sym.deinit(allocator);
@@ -616,6 +679,10 @@ pub fn luFactor(
     @memset(marked, n);
     const stack = try allocator.alloc(usize, n);
     defer allocator.free(stack);
+    const dfs = try allocator.alloc(usize, n);
+    defer allocator.free(dfs);
+    const dfs_pos = try allocator.alloc(usize, n);
+    defer allocator.free(dfs_pos);
     const xmark = try allocator.alloc(usize, n);
     defer allocator.free(xmark);
     @memset(xmark, n);
@@ -641,7 +708,7 @@ pub fn luFactor(
         while (c < ce) : (c += 1) {
             const i = decodeIndex(base, mat.rowval[c]);
             if (pinv[i] != n) {
-                top = gpReach(pinv[i], Lp_l.items, Li_l.items, pinv, marked, stack, top, k);
+                top = gpReach(pinv[i], Lp_l.items, Li_l.items, pinv, marked, stack, dfs, dfs_pos, top, k);
             }
         }
         var j: usize = top;
@@ -716,11 +783,13 @@ pub fn luFactor(
     errdefer allocator.free(Ui_out);
     const Ux_out = try Ux_l.toOwnedSlice(allocator);
     errdefer allocator.free(Ux_out);
-    Lp_l.deinit(allocator);
-    Li_l.deinit(allocator);
-    Up_l.deinit(allocator);
-    Ui_l.deinit(allocator);
+    // clearAndFree keeps the lists valid for the errdefers above.
+    Lp_l.clearAndFree(allocator);
+    Li_l.clearAndFree(allocator);
+    Up_l.clearAndFree(allocator);
+    Ui_l.clearAndFree(allocator);
     const p_out = try allocator.alloc(usize, n);
+    errdefer allocator.free(p_out);
     for (p, 0..) |v, i| p_out[i] = encodeIndex(base, v);
     const ip_out = try allocator.alloc(usize, n);
     for (p, 0..) |v, i| ip_out[v] = encodeIndex(base, i);
@@ -737,19 +806,39 @@ pub fn luFactor(
     };
 }
 
-fn gpReach(J: usize, Lp: []const usize, Li: []const usize, pinv: []const usize, marked: []usize, stack: []usize, top_in: usize, k: usize) usize {
+/// Depth-first reach from column J of the partial L (Gilbert-Peierls). Uses
+/// an explicit stack (`dfs`/`dfs_pos`) so deep elimination chains cannot
+/// overflow the native call stack. Finished columns are pushed onto
+/// `stack[top..]` in topological order.
+fn gpReach(J: usize, Lp: []const usize, Li: []const usize, pinv: []const usize, marked: []usize, stack: []usize, dfs: []usize, dfs_pos: []usize, top_in: usize, k: usize) usize {
     if (marked[J] == k) return top_in;
-    marked[J] = k;
     var top = top_in;
-    var q = Lp[J] + 1;
-    while (q < Lp[J + 1]) : (q += 1) {
-        const r = Li[q];
-        if (pinv[r] != pinv.len) {
-            top = gpReach(pinv[r], Lp, Li, pinv, marked, stack, top, k);
+    var depth: usize = 0;
+    dfs[0] = J;
+    marked[J] = k;
+    dfs_pos[0] = Lp[J] + 1;
+    while (true) {
+        const col = dfs[depth];
+        var q = dfs_pos[depth];
+        var descended = false;
+        while (q < Lp[col + 1]) : (q += 1) {
+            const r = Li[q];
+            const child = pinv[r];
+            if (child == pinv.len or marked[child] == k) continue;
+            dfs_pos[depth] = q + 1;
+            depth += 1;
+            dfs[depth] = child;
+            marked[child] = k;
+            dfs_pos[depth] = Lp[child] + 1;
+            descended = true;
+            break;
         }
+        if (descended) continue;
+        top -= 1;
+        stack[top] = col;
+        if (depth == 0) break;
+        depth -= 1;
     }
-    top -= 1;
-    stack[top] = J;
     return top;
 }
 
@@ -1007,14 +1096,20 @@ pub fn qrFactor(
         try Vp_l.append(allocator, Vi_l.items.len);
     }
     const Vp_out = try encodePointerArray(allocator, Vp_l.items, base);
+    errdefer allocator.free(Vp_out);
     const Vi_out = try encodeIndexArray(allocator, Vi_l.items, base);
+    errdefer allocator.free(Vi_out);
     const Rp_out = try encodePointerArray(allocator, Rp_l.items, base);
+    errdefer allocator.free(Rp_out);
     const Ri_out = try encodeIndexArray(allocator, Ri_l.items, base);
-    Vp_l.deinit(allocator);
-    Vi_l.deinit(allocator);
-    Rp_l.deinit(allocator);
-    Ri_l.deinit(allocator);
+    errdefer allocator.free(Ri_out);
+    // clearAndFree keeps the lists valid for the errdefers above.
+    Vp_l.clearAndFree(allocator);
+    Vi_l.clearAndFree(allocator);
+    Rp_l.clearAndFree(allocator);
+    Ri_l.clearAndFree(allocator);
     const Vx_out = try Vx_l.toOwnedSlice(allocator);
+    errdefer allocator.free(Vx_out);
     const Rx_out = try Rx_l.toOwnedSlice(allocator);
     return .{
         .m = m,
@@ -1245,5 +1340,50 @@ test "sparse ldlt lu qr f64 index bases" {
             qerr = @max(qerr, @abs(s - b[row]));
         }
         try testing.expect(qerr < 1e-10);
+    }
+}
+
+test "sparse cholesky/ldlt read the lower triangle" {
+    const allocator = testing.allocator;
+    var A = try buildLaplacian(f64, .zero, allocator, 3);
+    defer A.deinit(allocator);
+    const n = A.rows;
+    // Lower-triangle-only copy of A.
+    var cp: [10]usize = undefined;
+    var rv: [64]usize = undefined;
+    var xv: [64]f64 = undefined;
+    var k: usize = 0;
+    cp[0] = 0;
+    for (0..n) |j| {
+        for (A.colptr[j]..A.colptr[j + 1]) |p| {
+            if (A.rowval[p] < j) continue;
+            rv[k] = A.rowval[p];
+            xv[k] = A.nzval[p];
+            k += 1;
+        }
+        cp[j + 1] = k;
+    }
+    const low = SparseMatrixView(f64){ .rows = n, .cols = n, .colptr = cp[0 .. n + 1], .rowval = rv[0..k], .nzval = xv[0..k] };
+    const b = [_]f64{ 1, -2, 3, 0.5, 5, -6, 7, 8, 9 };
+    var Fc = try choleskyFactor(f64, .zero, allocator, low, true);
+    defer Fc.deinit(allocator);
+    var Fl = try ldltFactor(f64, .zero, allocator, low);
+    defer Fl.deinit(allocator);
+    var Flu = try luFactor(f64, .zero, allocator, A.view());
+    defer Flu.deinit(allocator);
+    var xs: [3][9]f64 = .{ b, b, undefined };
+    try Fc.solve(&xs[0]);
+    try Fl.solve(&xs[1]);
+    try luSolve(f64, .zero, &Flu, &b, &xs[2]);
+    for (xs) |x| {
+        for (0..n) |row| {
+            var s: f64 = 0;
+            for (0..n) |col| {
+                for (A.colptr[col]..A.colptr[col + 1]) |p| {
+                    if (A.rowval[p] == row) s += A.nzval[p] * x[col];
+                }
+            }
+            try testing.expectApproxEqAbs(b[row], s, 1e-12);
+        }
     }
 }

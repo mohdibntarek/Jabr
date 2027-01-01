@@ -898,22 +898,42 @@ function _veq(a::AbstractVector, b::AbstractVector)
     return true
 end
 
+# Value equality (as for any `AbstractMatrix`): structurally absent entries
+# compare equal to explicitly stored zeros.
 function Base.:(==)(A::SparseMatrixCSC, B::SparseMatrixCSC)
-    return A.dense == B.dense && (
-        if A.dense
-            (
-                A.m == B.m &&
-                A.n == B.n &&
-                A.triangular == B.triangular &&
-                _veq(A.nzval, B.nzval)
-            )
-        else
-            size(A) == size(B) &&
-            _veq(A.colptr, B.colptr) &&
-            _veq(A.rowval, B.rowval) &&
-            _veq(A.nzval, B.nzval)
+    size(A) == size(B) || return false
+    if A.dense || B.dense
+        A.dense && B.dense && A.triangular == B.triangular && return _veq(A.nzval, B.nzval)
+        return Matrix(A) == Matrix(B)
+    end
+    _veq(A.colptr, B.colptr) && _veq(A.rowval, B.rowval) && return _veq(A.nzval, B.nzval)
+    return _sparse_values_equal(A, B)
+end
+
+# Column-wise merge of two sorted sparse columns, treating missing entries as 0.
+function _sparse_values_equal(A::SparseMatrixCSC, B::SparseMatrixCSC)
+    @inbounds for j in 1:A.n
+        pa = A.colptr[j]
+        pb = B.colptr[j]
+        ea = A.colptr[j + 1]
+        eb = B.colptr[j + 1]
+        while pa < ea || pb < eb
+            ra = pa < ea ? A.rowval[pa] : typemax(Int)
+            rb = pb < eb ? B.rowval[pb] : typemax(Int)
+            if ra == rb
+                A.nzval[pa] == B.nzval[pb] || return false
+                pa += 1
+                pb += 1
+            elseif ra < rb
+                iszero(A.nzval[pa]) || return false
+                pa += 1
+            else
+                iszero(B.nzval[pb]) || return false
+                pb += 1
+            end
         end
-    )
+    end
+    return true
 end
 
 # --- Structural predicates (O(nnz)) -----------------------------------------

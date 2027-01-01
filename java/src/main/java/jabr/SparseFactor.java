@@ -2,16 +2,21 @@ package jabr;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.ref.Cleaner;
+import java.lang.ref.Reference;
 import static java.lang.foreign.ValueLayout.*;
 
 /** Base class for sparse direct factorizations backed by opaque native handles. */
 public abstract class SparseFactor implements AutoCloseable {
+    // Frees the native handle when the factor is collected without close().
+    private static final Cleaner CLEANER = Cleaner.create();
     final int rows;
     final int cols;
     final int info;
     final String opName;
     private MemorySegment handle;
     private boolean closed;
+    private final Cleaner.Cleanable cleanable;
 
     SparseFactor(MemorySegment handle, int rows, int cols, int info, String opName) {
         this.handle = handle;
@@ -19,6 +24,19 @@ public abstract class SparseFactor implements AutoCloseable {
         this.cols = cols;
         this.info = info;
         this.opName = opName;
+        // The action must capture only the handle, never `this`.
+        final MemorySegment h = handle;
+        this.cleanable = CLEANER.register(this, () -> Native.callVoid(Native.lib().SPARSE_FREE, h));
+    }
+
+    // Calls sparse_factor_solve; the fence keeps `this` reachable until the
+    // call returns, so the Cleaner cannot free the handle mid-solve.
+    private int callSolve(MemorySegment bseg, MemorySegment xseg) {
+        try {
+            return Native.callInt(Native.lib().SPARSE_SOLVE, handle, bseg, xseg);
+        } finally {
+            Reference.reachabilityFence(this);
+        }
     }
 
     public boolean success() { return info == 0; }
@@ -42,9 +60,7 @@ public abstract class SparseFactor implements AutoCloseable {
     public synchronized void close() {
         if (!closed) {
             closed = true;
-            if (handle != null && handle.address() != 0) {
-                Native.callVoid(Native.lib().SPARSE_FREE, handle);
-            }
+            cleanable.clean();
             handle = MemorySegment.NULL;
         }
     }
@@ -61,7 +77,7 @@ public abstract class SparseFactor implements AutoCloseable {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment bseg = Workspace.allocArray(arena, b);
             MemorySegment xseg = arena.allocate((long) cols * 8L, 8);
-            int status = Native.callInt(Native.lib().SPARSE_SOLVE, handle, bseg, xseg);
+            int status = callSolve(bseg, xseg);
             Native.checkStatus(opName + ".Solve", status, 0);
             return Workspace.readArray(xseg, cols);
         }
@@ -82,7 +98,7 @@ public abstract class SparseFactor implements AutoCloseable {
                 for (int i = 0; i < rows; ++i) {
                     bseg.set(JAVA_DOUBLE, (long) i * 8L, b.get(i, j));
                 }
-                int status = Native.callInt(Native.lib().SPARSE_SOLVE, handle, bseg, xseg);
+                int status = callSolve(bseg, xseg);
                 Native.checkStatus(opName + ".Solve", status, 0);
                 for (int i = 0; i < cols; ++i) {
                     out.set(i, j, xseg.get(JAVA_DOUBLE, (long) i * 8L));
@@ -117,7 +133,7 @@ public abstract class SparseFactor implements AutoCloseable {
                 for (int i = 0; i < rows; ++i) {
                     bseg.set(JAVA_DOUBLE, (long) i * 8L, b[i][j]);
                 }
-                int status = Native.callInt(Native.lib().SPARSE_SOLVE, handle, bseg, xseg);
+                int status = callSolve(bseg, xseg);
                 Native.checkStatus(opName + ".Solve", status, 0);
                 for (int i = 0; i < cols; ++i) {
                     out[i][j] = xseg.get(JAVA_DOUBLE, (long) i * 8L);

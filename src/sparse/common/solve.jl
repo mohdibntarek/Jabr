@@ -619,8 +619,16 @@ end
 # Public solve interface
 # ---------------------------------------------------------------------------
 
+# Every solve entry point gathers the RHS with `@inbounds`, so the row count
+# must be validated first.
+@inline function _check_rhs_rows(n::Int, b::AbstractVecOrMat)
+    size(b, 1) == n || throw(DimensionMismatch("RHS has $(size(b, 1)) rows; expected $n"))
+    return nothing
+end
+
 function ldiv!(F::SimplicialFactor, b::AbstractVector; parallel=:auto)
     p = F.p
+    _check_rhs_rows(length(p), b)
     bp = _acquire_scratch(eltype(b), :solve_bp, length(p))
     @inbounds for k in 1:length(p)
         bp[k] = b[p[k]]
@@ -637,6 +645,7 @@ function Base.:\(F::SimplicialFactor{TF}, b::Vector{TB}; parallel=:auto) where {
     T2 = promote_type(TF, TB)
     p = F.p
     n = length(p)
+    _check_rhs_rows(n, b)
     x = Vector{T2}(undef, n)
     bp = _acquire_scratch(T2, :solve_bp, n)
     try
@@ -657,6 +666,7 @@ function ldiv!(
     F::AbstractSupernodal{TF}, b::AbstractVector{TB}; parallel=:auto
 ) where {TF,TB}
     p = _p(F)
+    _check_rhs_rows(length(p), b)
     bp = _acquire_scratch(TB, :solve_bp, length(p))
     @inbounds for k in 1:length(p)
         bp[k] = b[p[k]]
@@ -673,6 +683,7 @@ function Base.:\(F::AbstractSupernodal{TF}, b::Vector{TB}; parallel=:auto) where
     T2 = promote_type(TF, TB)
     p = _p(F)
     n = length(p)
+    _check_rhs_rows(n, b)
     x = Vector{T2}(undef, n)
     bp = _acquire_scratch(T2, :solve_bp, n)
     try
@@ -690,6 +701,7 @@ function Base.:\(F::AbstractSupernodal{TF}, b::Vector{TB}; parallel=:auto) where
 end
 
 function ldiv!(F::AbstractNativeLinearAlgebra, B::AbstractMatrix; parallel=:auto)
+    _check_rhs_rows(size(F, 1), B)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return _ldiv_col!(F, view(B, :, c), enabled)
@@ -943,6 +955,7 @@ end
 
 function ldiv!(F::LuFactor, b::AbstractVector; parallel=:auto)
     n = size(F.L, 1)
+    _check_rhs_rows(n, b)
     R = F.R
     C = F.C
     p = F.p
@@ -969,6 +982,7 @@ end
 function Base.:\(F::LuFactor{TF}, b::Vector{TB}; parallel=:auto) where {TF,TB}
     T2 = promote_type(TF, TB)
     n = size(F.L, 1)
+    _check_rhs_rows(n, b)
     x = Vector{T2}(undef, n)
     bp = _acquire_scratch(T2, :solve_bp, n)
     R = F.R
@@ -1705,6 +1719,7 @@ _solve_ldlt_core!(F::LdltFactor, bp, enabled) = _solve_supernodal_ldl!(F, bp, en
 
 function ldiv!(F::AbstractLdlt, b::AbstractVector; parallel=:auto)
     p = _ldlt_p(F)
+    _check_rhs_rows(length(p), b)
     bp = _acquire_scratch(eltype(b), :solve_bp, length(p))
     try
         @inbounds for k in 1:length(p)
@@ -1724,6 +1739,7 @@ function Base.:\(F::AbstractLdlt{TF}, b::Vector{TB}; parallel=:auto) where {TF,T
     T2 = promote_type(TF, TB)
     p = _ldlt_p(F)
     n = length(p)
+    _check_rhs_rows(n, b)
     x = Vector{T2}(undef, n)
     bp = _acquire_scratch(T2, :solve_bp, n)
     try
@@ -1741,6 +1757,7 @@ function Base.:\(F::AbstractLdlt{TF}, b::Vector{TB}; parallel=:auto) where {TF,T
 end
 
 function ldiv!(F::AbstractLdlt, B::AbstractMatrix; parallel=:auto)
+    _check_rhs_rows(length(_ldlt_p(F)), B)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return _ldlt_col!(F, view(B, :, c), enabled)

@@ -11,16 +11,7 @@
 
 const _BK_ALPHA = (1 + sqrt(17.0)) / 8
 
-"""
-    bunch_kaufman_ldlt(Ap, sym, p) -> LdltBunchKaufmanFactor
-
-Factor the already-permuted symmetric matrix `Ap` (symbolic structure `sym`) as
-`Ap[pk, pk] ≈ L * D * L'` with Bunch–Kaufman pivoting: `L` is unit
-lower-triangular, `D` is block-diagonal with 1×1 and 2×2 blocks, and `pk` is the
-pivot permutation. The inertia `(n+, n-, n0)` is computed from the signs of the
-blocks of `D`.
-"""
-# Speculative unpivoted fast path for large BK / BK-reach inputs (n >= 512).
+# Speculative unpivoted fast path for BK-reach inputs (n >= 32, Float32/Float64).
 # Runs the packed right-looking LDLᵀ (fundamental supernodes, no pivoting) and
 # accepts it only when every column is finite, nonsingular and satisfies the
 # Bunch–Kaufman α-test with a safety margin (α·max|L[i,k]| < 0.95); otherwise it
@@ -134,6 +125,15 @@ function _bk_unpivoted_fast(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
     return LdltBunchKaufmanFactor{T}(L, Ddiag, Dsub, block2, full_p, invperm(full_p), inert)
 end
 
+"""
+    bunch_kaufman_ldlt(Ap, sym, p) -> LdltBunchKaufmanFactor
+
+Factor the already-permuted symmetric matrix `Ap` (symbolic structure `sym`) as
+`Ap[pk, pk] ≈ L * D * L'` with Bunch–Kaufman pivoting: `L` is unit
+lower-triangular, `D` is block-diagonal with 1×1 and 2×2 blocks, and `pk` is the
+pivot permutation. The inertia `(n+, n-, n0)` is computed from the signs of the
+blocks of `D`.
+"""
 function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int})
     n = sym.n
     T = eltype(Ap)
@@ -206,7 +206,12 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
                 t = abs(y[i])
                 t > rowmax && (rowmax = t)
             end
-            if abs(y[r]) >= α * max(rmax, rowmax)
+            σ = max(rmax, rowmax)
+            if abs(x[k]) * σ >= α * rmax * rmax
+                # 1×1 pivot at k after all (Bunch–Kaufman case 2); without this
+                # test the 2×2 block below is not guaranteed well-conditioned.
+                fill!(y, zero(T))
+            elseif abs(y[r]) >= α * σ
                 # 1×1 pivot at r: swap positions k and r
                 perm[k], perm[r] = perm[r], perm[k]
                 ip[perm[k]] = k
@@ -457,7 +462,14 @@ function bunch_kaufman_reach_ldlt(
                 t = abs(y[i])
                 t > rowmax && (rowmax = t)
             end
-            if abs(y[r]) >= α * max(rmax, rowmax)
+            σ = max(rmax, rowmax)
+            if abs(x[k]) * σ >= α * rmax * rmax
+                # 1×1 pivot at k after all (Bunch–Kaufman case 2); without this
+                # test the 2×2 block below is not guaranteed well-conditioned.
+                for j in 1:ny
+                    y[ypat[j]] = zero(T)
+                end
+            elseif abs(y[r]) >= α * σ
                 # 1×1 pivot at r: swap positions k and r
                 perm[k], perm[r] = perm[r], perm[k]
                 ip[perm[k]] = k

@@ -46,6 +46,8 @@ public abstract class SparseFactor : IDisposable
         return _handle;
     }
 
+    ~SparseFactor() => Close();
+
     /// <summary>Releases the native factor handle immediately. Idempotent.</summary>
     public void Close()
     {
@@ -54,6 +56,7 @@ public abstract class SparseFactor : IDisposable
         IntPtr handle = _handle;
         _handle = IntPtr.Zero;
         if (handle != IntPtr.Zero) Native.SparseFree(handle);
+        GC.SuppressFinalize(this);
     }
 
     public void Dispose() => Close();
@@ -73,6 +76,8 @@ public abstract class SparseFactor : IDisposable
             fixed (double* xp = output)
             {
                 int status = Native.SparseSolve(handle, bp, xp);
+                // Keep the factor (and so its finalizer) alive across the native call.
+                GC.KeepAlive(this);
                 Native.CheckStatus($"{_op}.Solve", status, 0);
             }
         }

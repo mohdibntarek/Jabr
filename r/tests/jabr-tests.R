@@ -875,6 +875,24 @@ check("sparse Matrix package input", {
   }
 })
 
+check("sparse nonsymmetric dgRMatrix input and mixed index bases", {
+  ok <- TRUE
+  if (requireNamespace("Matrix", quietly = TRUE)) {
+    # M_sp is nonsymmetric, so a transposed CSR -> CSC conversion would fail.
+    Sg <- methods::as(Matrix::Matrix(M_sp, sparse = TRUE), "generalMatrix")
+    Sr <- tryCatch(methods::as(Sg, "RsparseMatrix"), error = function(e) NULL)
+    if (!is.null(Sr) && inherits(Sr, "dgRMatrix")) {
+      Fr <- jabr_sparse_lu(Sr)
+      ok <- ok && max(abs(M_sp %*% solve(Fr, b_sp) - b_sp)) < 1e-9
+      free(Fr)
+    }
+  }
+  # 1-based colptr with 0-based rowval must be rejected, not re-based.
+  mixed <- dense_to_csc(M_sp, 0L)
+  mixed$colptr <- mixed$colptr + 1
+  ok && inherits(try(jabr_sparse_lu(mixed), silent = TRUE), "try-error")
+})
+
 check("sparse complex factorizations", {
   if (!jabr_has_type("c64")) {
     TRUE

@@ -258,5 +258,12 @@ supported by the Julia kernels (`Float32`, `Float64`, complex types,
 `BigFloat`, `Float16`, custom scalars) work on sparse inputs. Scratch blocks
 reuse a task-local arena so repeated supernodal/multifrontal factorizations do
 not pay repeated allocation costs. The `LinearAlgebra` extension forwards
-`cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul!`, `rank`, `det`, `logabsdet`, and
-symmetric/Hermitian wrappers to the sparse implementations.
+`cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul!`, `rank`, and symmetric/Hermitian
+wrappers to the sparse implementations, and `det`/`logdet`/`logabsdet` for the
+square (LU, KLU, Cholesky, LDLᵀ) factors.
+
+`cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
+a matrix storing only one triangle is mirrored, a matrix storing both triangles
+must be Hermitian (otherwise an `ArgumentError` is thrown), and
+`Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)` select the triangle to use.
+Complex symmetric (non-Hermitian) views are rejected with an `ArgumentError`.

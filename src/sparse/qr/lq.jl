@@ -27,24 +27,6 @@ function LqFactor(L::SparseMatrixCSC{T}, Q::SparseQRQ{T}, m::Int, n::Int) where 
     return LqFactor(L, Q, m, n, collect(1:n), collect(1:n))
 end
 
-"""
-    lq(A; method = :auto, ordering = :natural, perm = nothing)
-
-Sparse LQ factorization `A = L * Q` of a wide `m×n` matrix (`m ≤ n`), with `L`
-`m×m` lower-triangular and `Q` `m×n` with orthonormal rows. `F.L` is the
-triangular factor; `F.Q'` is the orthogonal factor (the adjoint of the QR `Q`
-operator of the factorized matrix's transpose).
-
-# Custom column ordering
-The factor is computed for `C = A[:, q]` and `C = L * Q_lq`; solves and
-`Matrix(F)` map back to `A`'s original column order. `perm = p` is an explicit
-1-based Julia column permutation of length `n` with `p[new] = old`
-(column `p[new]` of `A` becomes column `new` of `C`); `Jabr.perm(F) == p`.
-`ordering = p` is an alias, and `ordering = :user` / `:custom` / `:perm`
-requires `perm`. Automatic `ordering = :natural` (default), `:colamd` (treated
-as `:natural` for wide LQ) and `:auto` use the natural column order. Invalid
-permutations throw `ArgumentError`.
-"""
 # Build the sparse-backed lower triangular L = adjoint(R) directly from the
 # dense-backed upper triangular packed R of the QR of Aᵀ, skipping the
 # dense-transpose + generic SparseMatrixCSC construction (which scans/sorts
@@ -74,6 +56,24 @@ function _dense_lq_lower_from_qr(R::SparseMatrixCSC{T}) where {T}
     return SparseMatrixCSC{T}(m, m, colptr, rowval, Lnz, Val(:trusted_sorted))
 end
 
+"""
+    lq(A; method = :auto, ordering = :natural, perm = nothing)
+
+Sparse LQ factorization `A = L * Q` of a wide `m×n` matrix (`m ≤ n`), with `L`
+`m×m` lower-triangular and `Q` `m×n` with orthonormal rows. `F.L` is the
+triangular factor; `F.Q'` is the orthogonal factor (the adjoint of the QR `Q`
+operator of the factorized matrix's transpose).
+
+# Custom column ordering
+The factor is computed for `C = A[:, q]` and `C = L * Q_lq`; solves and
+`Matrix(F)` map back to `A`'s original column order. `perm = p` is an explicit
+1-based Julia column permutation of length `n` with `p[new] = old`
+(column `p[new]` of `A` becomes column `new` of `C`); `Jabr.perm(F) == p`.
+`ordering = p` is an alias, and `ordering = :user` / `:custom` / `:perm`
+requires `perm`. Automatic `ordering = :natural` (default), `:colamd` (treated
+as `:natural` for wide LQ) and `:auto` use the natural column order. Invalid
+permutations throw `ArgumentError`.
+"""
 function lq(
     A::Union{
         SparseMatrixCSC,

@@ -422,7 +422,10 @@ pub const CholeskyHandle = struct {
     pub fn solve(self: *const CholeskyHandle, b: []const Real, x: []Real) !void {
         if (b.len != self.n or x.len != self.n) return error.DimensionMismatch;
         if (self.n == 0) return;
-        try chol_rightlooking.solveInto(&self.f.?, b, x, self.work);
+        // Per-call scratch keeps concurrent solves on one handle race-free.
+        const work = try self.allocator.alloc(Real, self.work.len);
+        defer self.allocator.free(work);
+        try chol_rightlooking.solveInto(&self.f.?, b, x, work);
     }
 
     pub fn deinit(self: *@This()) void {
@@ -731,11 +734,14 @@ pub const QrHandle = struct {
     pub fn solve(self: *const QrHandle, b: []const Real, x: []Real) !void {
         if (b.len != self.m or x.len != self.n) return error.DimensionMismatch;
         if (self.n == 0) return;
+        // Per-call scratch keeps concurrent solves on one handle race-free.
+        const work = try self.allocator.alloc(Real, self.work.len);
+        defer self.allocator.free(work);
         if (self.lq) |*lq| {
-            try qr_core.lqSolveInto(lq, b, x, self.work);
+            try qr_core.lqSolveInto(lq, b, x, work);
             return;
         }
-        try qr_core.solveInto(self.allocator, &self.f.?, b, x, self.work);
+        try qr_core.solveInto(self.allocator, &self.f.?, b, x, work);
     }
 
     pub fn deinit(self: *@This()) void {
@@ -785,6 +791,11 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
             var ff = f;
             ff.deinit();
         }
+        // rtol = 0 solves zero the component of an exactly zero R pivot and
+        // would silently return a basic solution; report it as singular.
+        for (0..v.cols) |j| {
+            if (f.diagonal(j) == 0) return error.SingularMatrix;
+        }
         const work = try allocator.alloc(Real, v.rows);
         return .{ .allocator = allocator, .f = f, .lq = null, .work = work, .m = v.rows, .n = v.cols };
     }
@@ -798,6 +809,9 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
     errdefer {
         var ff = lq;
         ff.deinit();
+    }
+    for (0..v.rows) |j| {
+        if (lq.qr.diagonal(j) == 0) return error.SingularMatrix;
     }
     const work = try allocator.alloc(Real, v.cols);
     return .{ .allocator = allocator, .f = null, .lq = lq, .work = work, .m = v.rows, .n = v.cols };

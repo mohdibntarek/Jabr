@@ -106,7 +106,7 @@ function _apply_reflectors_dense!(Q::SparseQRQ, y::AbstractVector, rev::Bool)
                 vi = i == k ? one(eltype(Vz)) : Vz[_dense_lower_pos(m, i, k)]
                 s += conj(vi) * y[i]
             end
-            s *= Q.tau[k]
+            s *= rev ? Q.tau[k] : conj(Q.tau[k])
             for i in k:m
                 vi = i == k ? one(eltype(Vz)) : Vz[_dense_lower_pos(m, i, k)]
                 y[i] -= s * vi
@@ -276,9 +276,9 @@ function Base.Matrix(Q::SparseQRQ)
     return _qmul!(Q, M, true)
 end
 function Base.Matrix(A::SparseAdjointQRQ)
-    Q = A.Q
-    M = Matrix(Q)
-    return adjoint(M)
+    # `_adjoint_dense` (not `adjoint`, which needs LinearAlgebra and returns a
+    # lazy wrapper) materializes Qᴴ as a plain `Matrix`.
+    return _adjoint_dense(Matrix(A.Q))
 end
 function Base.:*(Q::SparseQRQ, B::AbstractVecOrMat)
     return lmul!(Q, copy(B))

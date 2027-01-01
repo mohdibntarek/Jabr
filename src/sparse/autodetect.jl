@@ -27,6 +27,7 @@ end
 # Forward substitution L x = b (L lower-triangular, non-unit diagonal).
 function _solve_lower!(L::SparseMatrixCSC, b::AbstractVector)
     n = L.n
+    _check_rhs_rows(n, b)
     Lp = L.colptr
     Li = L.rowval
     Lx = L.nzval
@@ -45,6 +46,7 @@ end
 # Backward substitution U x = b (U upper-triangular, non-unit diagonal).
 function _solve_upper!(U::SparseMatrixCSC, b::AbstractVector)
     n = U.n
+    _check_rhs_rows(n, b)
     Up = U.colptr
     Ui = U.rowval
     Ux = U.nzval

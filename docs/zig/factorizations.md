@@ -239,6 +239,12 @@ points and is available as `jabr.sparse`:
   `CholeskyFactor(T, base)`; `ldltFactor`, `luFactor` + `luSolve`, and
   `qrFactor` return the corresponding factor objects with encoded CSC
   structure, generic solves and `deinit`.
+- `choleskyFactor` and `ldltFactor` read only the lower triangle (diagonal
+  included) as a Hermitian matrix; LDLᵀ is unpivoted and returns
+  `error.Singular` on a zero pivot. `luFactor` uses Gilbert–Peierls partial
+  pivoting; `qrFactor` is an unpivoted Householder QR for `rows >= cols`
+  (least squares when tall) whose solve returns `error.Singular` on a zero
+  R pivot.
 - Symbolic analysis computes the elimination tree and left-looking fill
   pattern; numeric kernels use support-aware loops and reuse the scalar
   protocol without conversions. Tests exercise both index bases, a custom
