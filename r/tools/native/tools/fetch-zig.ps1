@@ -62,14 +62,30 @@ $dest = Join-Path $cache "zig-$version-$platform"
 $zig = Join-Path $dest 'zig.exe'
 
 # A cached Zig is run without re-verifying it, so only a cache owned by this
-# user, the Administrators group or SYSTEM is used: in a shared directory
-# another user could plant a different zig.exe. (SIDs, not names, which are
-# localized.)
+# user, the Administrators group or SYSTEM, that no one else can write to, is
+# used: in a shared directory another user could plant a different zig.exe
+# (on Windows, overwriting a file keeps its owner, so the ACL is checked too).
+# SIDs, not names, which are localized.
 $trustedOwners = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544', 'S-1-5-18')
+# CREATOR OWNER only ever grants a file's own creator.
+$trustedWriters = $trustedOwners + 'S-1-3-0'
+# WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+# WriteAttributes, Delete, ChangePermissions, TakeOwnership, GENERIC_ALL and
+# GENERIC_WRITE.
+$writeMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
 function Assert-Trusted([string]$path) {
-    $owner = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $acl = Get-Acl -LiteralPath $path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin $trustedOwners) {
         Fail "not using ${path}: it is owned by another user ($owner), so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
+    }
+    # Inherit-only entries count too: they apply to everything inside.
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        if ($rule.IdentityReference.Value -in $trustedWriters) { continue }
+        if (([int64]$rule.FileSystemRights -band $writeMask) -ne 0) {
+            Fail "not using ${path}: $($rule.IdentityReference.Value) can write to it, so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
+        }
     }
 }
 
@@ -81,7 +97,20 @@ if (Test-Path -LiteralPath $zig -PathType Leaf) {
     exit 0
 }
 
+$created = -not (Test-Path -LiteralPath $cache)
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
+if ($created) {
+    # Private from the start, rather than inheriting what its location
+    # grants others (e.g. Authenticated Users under C:\).
+    $private = New-Object Security.AccessControl.DirectorySecurity
+    $private.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $trustedOwners) {
+        $private.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+                    (New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl',
+                    'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $cache -AclObject $private
+}
 Assert-Trusted $cache
 $work = Join-Path $cache (".fetch." + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
