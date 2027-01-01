@@ -165,5 +165,6 @@ the Julia package's automatic Zig build workflow:
   `JABR_REBUILD=1` (force rebuild on import), `JABR_NATIVE_DIR` (override the
   `native/` directory).
 - Source checkouts with no library at all build automatically on first import
-  when Zig 0.17+ is on `PATH`; installed wheels carry their platform's shared
+  with the pinned Zig (downloaded once; `zig` on `PATH` with
+  `JABR_ZIG_DOWNLOAD=0`); installed wheels carry their platform's shared
   library in `jabr/_lib/`.

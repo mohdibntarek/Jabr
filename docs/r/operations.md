@@ -104,8 +104,9 @@ examples and [BLAS calls](blas.md) for the explicit BLAS surface.
 ## Building the Zig library
 
 Installation runs the bundled `configure` script, which executes
-`zig build lib -Dtypes=all` (all scalar types) with the Zig compiler found via `JABR_ZIG`,
-`ZIG` or `PATH`, into its own `native/zig-out/r-<cpu>` prefix. The archive
+`zig build lib -Dtypes=all` (all scalar types) with the Zig named by `JABR_ZIG`
+or `ZIG`, else the pinned Zig release (downloaded once; `zig` on `PATH` with
+`JABR_ZIG_DOWNLOAD=0`), into its own `native/zig-out/r-<cpu>` prefix. The archive
 is linked into the package, which may be installed on other machines, so it
 targets Zig's portable baseline CPU (`-Dcpu=baseline`); set
 `JABR_ZIG_CPU=native` for a faster build used only on this machine. A fresh
