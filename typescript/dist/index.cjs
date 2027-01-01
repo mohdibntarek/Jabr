@@ -9843,7 +9843,7 @@ async function runZigBuild(requestedZig, nativeDir, types) {
         fs.utimesSync(p, buildStart, buildStart);
       } catch {
       }
-      return p;
+      return pathMod?.resolve ? pathMod.resolve(p) : p;
     }
   }
   throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);

@@ -4822,7 +4822,9 @@ async function runZigBuild(
       } catch {
         // Best effort: at worst the next load rebuilds (a Zig cache hit).
       }
-      return p;
+      // Absolute (nativeDir may be a relative JABR_NATIVE_DIR): Windows'
+      // LoadLibrary looks a relative path up along the DLL search path.
+      return pathMod?.resolve ? pathMod.resolve(p) : p;
     }
   }
   throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);
