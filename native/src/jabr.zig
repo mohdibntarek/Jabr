@@ -476,7 +476,7 @@ pub fn Blas3(comptime Real: type) type {
         /// in fewer passes; the N block is about half NC, rounded up to 4*NR
         /// (so power-of-two sizes such as 2048 fit in one block), and
         /// Workspace.init sizes the B buffer for the deeper panel too.
-        const KCB: usize = if (use_simd and !(Real == f32 and config.arch == .x86_avx512)) 2 * KCP else if (use_simd) KCP else KC;
+        const KCB: usize = if (use_simd) 2 * KCP else KC;
         const NC_BPACK: usize = if (use_simd) alignUp((NC + 1) / 2, 4 * NR) else NC;
         /// Narrow column panels fall back to the packed path (with row
         /// splitting) consistently for every thread count.
