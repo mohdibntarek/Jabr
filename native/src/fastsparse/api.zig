@@ -31,8 +31,6 @@ fn matFromView(allocator: std.mem.Allocator, v: View) !matrices.Mat {
     errdefer allocator.free(cp);
     const rv = try allocator.alloc(Index, v.rowval.len);
     errdefer allocator.free(rv);
-    const nz = try allocator.alloc(Real, v.nzval.len);
-    errdefer allocator.free(nz);
     var prev: usize = 0;
     if (v.colptr.len > 0) {
         if (v.colptr[0] != 0) return error.InvalidArgument;
@@ -48,7 +46,8 @@ fn matFromView(allocator: std.mem.Allocator, v: View) !matrices.Mat {
         if (r >= v.rows) return error.InvalidArgument;
         rv[i] = std.math.cast(Index, r + 1) orelse return error.SizeOverflow;
     }
-    @memcpy(nz, v.nzval);
+    // Values are read-only during factorization; borrow the caller's slice
+    // instead of copying it into the temporary matrix view.
     return .{
         .dim = 0,
         .N = 0,
@@ -56,11 +55,12 @@ fn matFromView(allocator: std.mem.Allocator, v: View) !matrices.Mat {
         .nnz = @intCast(v.rowval.len),
         .colptr = cp,
         .rowval = rv,
-        .nzval = nz,
+        .nzval = @constCast(v.nzval),
     };
 }
 
 var g_sym_scratch_pool: supernodal.ArenaPool = .{};
+var g_lu_scratch_pool: supernodal.ArenaPool = .{};
 
 fn naturalEnvelope(allocator: std.mem.Allocator, mat: *const matrices.Mat) !u64 {
     const n = std.math.cast(usize, mat.n) orelse return error.SizeOverflow;
@@ -418,6 +418,10 @@ pub const CholeskyHandle = struct {
     f: ?chol_rightlooking.Factor,
     work: []Real,
     n: usize,
+    /// `check = false` only: 1-based column of the input (original
+    /// numbering) holding the first non-positive pivot, which was replaced by
+    /// `sqrt(abs(d))`; 0 when every pivot was positive.
+    info: usize = 0,
 
     pub fn solve(self: *const CholeskyHandle, b: []const Real, x: []Real) !void {
         if (b.len != self.n or x.len != self.n) return error.DimensionMismatch;
@@ -442,6 +446,41 @@ fn isIdentityPerm(p: []const Index, n: usize) bool {
         if (p[i] != @as(Index, @intCast(i))) return false;
     }
     return true;
+}
+
+fn inversePerm(allocator: std.mem.Allocator, p: []const Index, n: usize) ![]Index {
+    if (p.len != n + 1) return error.BadPermutation;
+    const ip = try allocator.alloc(Index, n + 1);
+    errdefer allocator.free(ip);
+    @memset(ip, 0);
+    var i: usize = 1;
+    while (i <= n) : (i += 1) {
+        const old = p[i];
+        if (old < 1 or old > @as(Index, @intCast(n))) return error.BadPermutation;
+        const oldu: usize = @intCast(old);
+        if (ip[oldu] != 0) return error.BadPermutation;
+        ip[oldu] = @intCast(i);
+    }
+    return ip;
+}
+
+fn luMethodCode(method: lu_structured.Method) u8 {
+    return switch (method) {
+        .gilbert_peierls => 1,
+        .multifrontal => 2,
+        .supernodal => 3,
+        .klu => 4,
+    };
+}
+
+fn luMethodFromCode(code: u8) ?lu_structured.Method {
+    return switch (code) {
+        1 => .gilbert_peierls,
+        2 => .multifrontal,
+        3 => .supernodal,
+        4 => .klu,
+        else => null,
+    };
 }
 
 fn computePerm(allocator: std.mem.Allocator, base: *const matrices.Mat, n: usize) ![]Index {
@@ -538,6 +577,9 @@ fn factorChol(
     const salloc = scratch_arena.allocator();
 
     var mat = try matFromView(salloc, v);
+    // Only the lower triangle is read; an upper-only input would silently
+    // factor its diagonal.
+    if (symmetrize.isStrictUpperOnly(&mat)) return error.InvalidArgument;
     var sym_owned: ?matrices.Mat = null;
     const base = try symmetrize.symmetrizeView(salloc, &mat, &sym_owned);
 
@@ -587,27 +629,34 @@ fn factorChol(
         setup_ptr = &fl_opt.?.setup;
     }
 
+    // `check = false` mirrors the dense convention: factor through
+    // non-positive pivots with `sqrt(abs(d))` but report the first one in
+    // `info`. The checked attempt locates it (the kernels only record the
+    // pivot when checking); the unchecked retry runs only on failure.
+    var info: usize = 0;
     var pivot_k: u64 = 0;
-    const f = try chol_rightlooking.factorize(
-        allocator,
-        ap,
-        sn_ptr,
-        setup_ptr,
-        .{
-            .style = style,
-            .check = check,
-            .p = p_slice,
-            .threads = 1,
-            .pivot_k = &pivot_k,
-            .plan = plan_ptr,
-        },
-    );
+    const opts: chol_rightlooking.Options = .{
+        .style = style,
+        .check = true,
+        .p = p_slice,
+        .threads = 1,
+        .pivot_k = &pivot_k,
+        .plan = plan_ptr,
+    };
+    const f = chol_rightlooking.factorize(allocator, ap, sn_ptr, setup_ptr, opts) catch |err| blk: {
+        if (err != error.NotPositiveDefinite or check or style != .chol) return err;
+        if (pivot_k == 0 or pivot_k > n) return err;
+        info = if (p_slice) |p| @intCast(p[@intCast(pivot_k)]) else @intCast(pivot_k);
+        var unchecked = opts;
+        unchecked.check = false;
+        break :blk try chol_rightlooking.factorize(allocator, ap, sn_ptr, setup_ptr, unchecked);
+    };
     errdefer {
         var ff = f;
         ff.deinit(allocator);
     }
     const work = try allocator.alloc(Real, n);
-    return .{ .allocator = allocator, .f = f, .work = work, .n = n };
+    return .{ .allocator = allocator, .f = f, .work = work, .n = n, .info = info };
 }
 pub fn cholesky(allocator: std.mem.Allocator, v: View, check: bool) !CholeskyHandle {
     return factorChol(allocator, v, .chol, check);
@@ -689,38 +738,278 @@ fn tryDenseSpdLu(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]Rea
     return m;
 }
 
+const LuPlan = struct {
+    method: lu_structured.Method = .supernodal,
+    natfill: usize = 0,
+    zero_diag: bool = false,
+    identity: bool = false,
+    q: []Index = &.{},
+    iq: []Index = &.{},
+    klu: ?cache_mod.KluAnalysis = null,
+
+    fn deinit(self: *LuPlan, allocator: std.mem.Allocator) void {
+        if (self.q.len != 0) allocator.free(self.q);
+        if (self.iq.len != 0) allocator.free(self.iq);
+        if (self.klu) |*k| k.deinit();
+        self.q = &.{};
+        self.iq = &.{};
+        self.klu = null;
+    }
+};
+
+fn selectLuMethodFill(mat: *const matrices.Mat, n: usize, natfill: usize) lu_structured.Method {
+    if (n <= 64) return .gilbert_peierls;
+    const nn: u128 = @as(u128, mat.n) * @as(u128, mat.n);
+    if (@as(u128, mat.nnz) >= nn / 2) return .supernodal;
+    if (n < 512) {
+        const fill = @as(f64, @floatFromInt(natfill)) / @as(f64, @floatFromInt(nn));
+        const crit = 1.4 / @sqrt(@as(f64, @floatFromInt(n)));
+        if (fill >= crit or @as(u128, mat.nnz) * 8 >= nn) return .supernodal;
+        return .gilbert_peierls;
+    }
+    return .supernodal;
+}
+
+fn gridSelectsKlu(salloc: std.mem.Allocator, mat: *const matrices.Mat, n: usize) bool {
+    if (n < 256) return false;
+    const nn: u128 = @as(u128, mat.n) * @as(u128, mat.n);
+    if (@as(u128, mat.nnz) * 64 > nn) return false;
+    var sym_owned: ?matrices.Mat = null;
+    defer if (sym_owned) |*sm| sm.deinit(salloc);
+    const sym = symmetrize.symmetrizeView(salloc, mat, &sym_owned) catch return false;
+    const gs = detectGridShape(sym, n, 0, false) orelse return false;
+    if (gs.dof_per_node != 1) return false;
+    return (gs.nz == 1 and n <= 512) or (gs.nz > 1 and n >= 6000);
+}
+
+fn buildLuPlan(
+    allocator: std.mem.Allocator,
+    salloc: std.mem.Allocator,
+    mat: *const matrices.Mat,
+    n: usize,
+) !LuPlan {
+    var plan = LuPlan{};
+    errdefer plan.deinit(allocator);
+    plan.zero_diag = ord_extra.hasZeroOrMissingDiag(mat);
+    if (gridSelectsKlu(salloc, mat, n)) {
+        plan.method = .klu;
+        plan.klu = try cache_mod.buildKluAnalysis(mat);
+        return plan;
+    }
+    const of = try lu_structured.luOrderWithFill(allocator, mat);
+    plan.q = of.q;
+    plan.natfill = of.natfill;
+    plan.method = selectLuMethodFill(mat, n, of.natfill);
+    plan.identity = isIdentityPerm(plan.q, n);
+    plan.iq = try inversePerm(allocator, plan.q, n);
+    return plan;
+}
+
 pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
     if (v.rows != v.cols) return error.DimensionMismatch;
     if (v.rows == 0) return .{ .allocator = allocator, .f = null, .n = 0 };
-    var mat = try matFromView(allocator, v);
-    defer mat.deinit(allocator);
     const n = v.rows;
+    const use_pool = supernodal.RealPool.isCAllocator(allocator);
+    var scratch_arena = g_lu_scratch_pool.acquire(allocator, use_pool);
+    defer g_lu_scratch_pool.release(&scratch_arena, use_pool);
+    const salloc = scratch_arena.allocator();
+    const mat = try matFromView(salloc, v);
     if (try tryDenseSpdLu(allocator, &mat)) |dense_l| {
         return .{ .allocator = allocator, .f = null, .dense_l = dense_l, .n = n };
     }
-    const cacheable = supernodal.RealPool.isCAllocator(allocator) and
+    const cacheable = use_pool and
         n <= 20_000 and mat.nnz <= 500_000 and mat.nnz <= std.math.maxInt(u32);
+    var plan: ?LuPlan = null;
+    defer if (plan) |*p| p.deinit(allocator);
     var perm_entry: ?*cache_mod.PermEntry = null;
     if (cacheable) {
         perm_entry = cache_mod.lookupPerm(&mat);
         if (perm_entry == null) {
-            const q = try lu_structured.luOrder(allocator, &mat);
-            defer allocator.free(q);
-            cache_mod.insertPerm(&mat, q);
+            var pl = try buildLuPlan(allocator, salloc, &mat, n);
+            if (pl.klu) |*k| {
+                cache_mod.insertPerm(&mat, &.{}, luMethodCode(pl.method), pl.natfill, pl.zero_diag, k);
+                // A successful insert moves the analysis into the cache entry,
+                // leaving an empty husk. If the entry is gone before the
+                // lookup below (concurrent eviction or a duplicate-hash
+                // insert), fall back to the uncached KLU path instead of
+                // factoring with the empty analysis.
+                if (k.p.len == 0) pl.klu = null;
+            } else {
+                cache_mod.insertPerm(&mat, pl.q, luMethodCode(pl.method), pl.natfill, pl.zero_diag, null);
+            }
             perm_entry = cache_mod.lookupPerm(&mat);
+            plan = pl;
         }
     }
     defer if (perm_entry) |e| cache_mod.releasePerm(e);
-    const f = try lu_structured.factorize(allocator, &mat, .{
-        .method = .supernodal,
+    if (perm_entry == null and plan == null) {
+        plan = try buildLuPlan(allocator, salloc, &mat, n);
+    }
+
+    var method: lu_structured.Method = .supernodal;
+    var q_slice: []const Index = &.{};
+    var iq_slice: []const Index = &.{};
+    var natfill: usize = 0;
+    var zero_diag = false;
+    var identity_perm = false;
+    var prep_ptr: ?*const cache_mod.PreparedColumns = null;
+    var klu_ref: ?*const cache_mod.KluAnalysis = null;
+    if (perm_entry) |e| {
+        method = luMethodFromCode(e.method) orelse .supernodal;
+        q_slice = e.q;
+        iq_slice = e.iq;
+        natfill = e.natfill;
+        // Zero-diagonal status depends on the values (explicitly stored
+        // zeros count), so it is recomputed rather than taken from the
+        // pattern-keyed cache entry.
+        zero_diag = ord_extra.hasZeroOrMissingDiag(&mat);
+        identity_perm = e.identity;
+        if (e.prepared) |*p| prep_ptr = p;
+        if (e.klu) |*k| klu_ref = k;
+    } else if (plan) |*pl| {
+        method = pl.method;
+        q_slice = pl.q;
+        iq_slice = pl.iq;
+        natfill = pl.natfill;
+        zero_diag = pl.zero_diag;
+        identity_perm = pl.identity;
+        if (pl.klu) |*k| klu_ref = k;
+    }
+
+    if (!use_pool) {
+        const f = try lu_structured.factorize(allocator, &mat, .{
+            .method = method,
+            .pivot = .full,
+            .ordering = .amd,
+            .supernode_min = 16,
+            .scale = true,
+            .threads = 1,
+            .q_override = if (method == .klu) null else q_slice,
+        });
+        return .{ .allocator = allocator, .f = f, .n = n };
+    }
+
+    if (method == .klu) {
+        if (klu_ref) |k| {
+            var bt = lu_structured.Btf{
+                .n = n,
+                .p = @constCast(k.p),
+                .q = @constCast(k.q),
+                .blk_start = @constCast(k.blk_start),
+                .nblocks = k.nblocks,
+            };
+            const kf = try lu_structured.kluFactorizeScaled(allocator, &mat, &bt, k.blkiq);
+            return .{ .allocator = allocator, .f = .{ .klu = kf }, .n = n };
+        }
+        const f = try lu_structured.factorize(allocator, &mat, .{
+            .method = .klu,
+            .pivot = .full,
+            .ordering = .amd,
+            .supernode_min = 16,
+            .scale = true,
+            .threads = 1,
+        });
+        return .{ .allocator = allocator, .f = f, .n = n };
+    }
+
+    const sc = try lu_structured.luScale(allocator, &mat);
+    const R = sc.R;
+    const C = sc.C;
+    errdefer {
+        allocator.free(R);
+        allocator.free(C);
+    }
+    const q_dup = try allocator.dupe(Index, q_slice);
+    errdefer allocator.free(q_dup);
+    const iq = if (iq_slice.len != 0)
+        try allocator.dupe(Index, iq_slice)
+    else
+        try inversePerm(allocator, q_slice, n);
+    errdefer allocator.free(iq);
+
+    const nnz: usize = @intCast(mat.nnz);
+    var aq_storage: matrices.Mat = undefined;
+    var aq: *const matrices.Mat = &mat;
+    if (identity_perm) {
+        const nz = try salloc.alloc(Real, nnz);
+        var j: usize = 1;
+        while (j <= n) : (j += 1) {
+            const p0: usize = @intCast(mat.colptr[j - 1] - 1);
+            const p1: usize = @intCast(mat.colptr[j] - 1);
+            const cj = C[j];
+            var p = p0;
+            while (p < p1) : (p += 1) {
+                const r: usize = @intCast(mat.rowval[p]);
+                nz[p] = mat.nzval[p] * R[r] * cj;
+            }
+        }
+        aq_storage = .{
+            .dim = mat.dim,
+            .N = mat.N,
+            .n = mat.n,
+            .nnz = mat.nnz,
+            .colptr = @constCast(mat.colptr),
+            .rowval = @constCast(mat.rowval),
+            .nzval = nz,
+        };
+        aq = &aq_storage;
+    } else if (prep_ptr) |prep| {
+        const nz = try salloc.alloc(Real, nnz);
+        var k: usize = 1;
+        while (k <= n) : (k += 1) {
+            const c: usize = @intCast(q_slice[k]);
+            const cj = C[c];
+            const p0: usize = @intCast(prep.colptr[k - 1] - 1);
+            const p1: usize = @intCast(prep.colptr[k] - 1);
+            var p = p0;
+            while (p < p1) : (p += 1) {
+                const src: usize = prep.gather[p];
+                const r: usize = @intCast(mat.rowval[src]);
+                nz[p] = mat.nzval[src] * R[r] * cj;
+            }
+        }
+        aq_storage = .{
+            .dim = mat.dim,
+            .N = mat.N,
+            .n = mat.n,
+            .nnz = mat.nnz,
+            .colptr = @constCast(prep.colptr),
+            .rowval = @constCast(prep.rowval),
+            .nzval = nz,
+        };
+        aq = &aq_storage;
+    } else {
+        aq_storage = try lu_structured.scalePermuteColumns(salloc, &mat, R, C, q_slice);
+        aq = &aq_storage;
+    }
+
+    const fopts = lu_structured.Options{
+        .method = method,
         .pivot = .full,
-        .ordering = .amd,
+        .max_width_override = if (n < 1024 and zero_diag) 32 else 0,
+        .ordering = .natural,
         .supernode_min = 16,
-        .scale = true,
+        .tol = 0.0,
+        .scale = false,
         .threads = 1,
-        .q_override = if (perm_entry) |e| e.q else null,
-    });
-    return .{ .allocator = allocator, .f = f, .n = v.rows };
+        .attach_placeholders = false,
+        .q_override = null,
+    };
+    var f: lu_structured.LuFactor = switch (method) {
+        .multifrontal => try lu_structured.multifrontalLu(allocator, aq, fopts),
+        .supernodal => try lu_structured.supernodalLu(allocator, aq, fopts),
+        .gilbert_peierls => try lu_structured.gilbertPeierlsLuEx(allocator, aq, 0.0, false, true, natfill),
+        .klu => unreachable,
+    };
+    errdefer {
+        var tmp = f;
+        tmp.deinit(allocator);
+    }
+    f.q = q_dup;
+    f.iq = iq;
+    f.R = R;
+    f.C = C;
+    return .{ .allocator = allocator, .f = .{ .lu = f }, .n = n };
 }
 
 pub const QrHandle = struct {

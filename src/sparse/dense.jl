@@ -349,11 +349,7 @@ function gemm_conjtrans_update!(
     nrow, ncol = size(C)
     k = size(A, 2)
     if nrow * ncol * k >= _GEMM_NT_HOST_MIN_WORK && eltype(A) == T && eltype(B) == T
-        try
-            gemm!(C, A, adjoint(B), α, β)
-            return C
-        catch
-        end
+        return gemm!(C, A, adjoint(B), α, β)
     end
     @inbounds for j in 1:ncol
         if iszero(β)
@@ -400,11 +396,7 @@ function gemm_weighted_conjtrans_update!(
                 Wv[i, l] = A[i, l] * dl
             end
         end
-        try
-            gemm!(C, Wv, adjoint(B), α, β)
-            return C
-        catch
-        end
+        return gemm!(C, Wv, adjoint(B), α, β)
     end
     @inbounds for j in 1:ncol
         if iszero(β)

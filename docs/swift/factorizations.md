@@ -1,4 +1,4 @@
-# Dense factorizations (Swift)
+# Factorizations (Swift)
 
 ## Entry points
 
@@ -70,5 +70,55 @@ you want to detect a failed factorization explicitly. Eigen input must be
 square (status 2), and a non-converging eigen or SVD iteration throws with
 `isNoConvergence` (status 7). Asking for vectors from a values-only result
 throws `JabrError`.
+
+## Sparse factorizations
+
+`SparseCholeskyFactor`, `SparseLDLTFactor`, `SparseLUFactor` and
+`SparseQRFactor` (also `ws.sparseCholesky(_:check:)`, `ws.sparseLdlt(_:)`,
+`ws.sparseLu(_:)`, `ws.sparseQr(_:)`) factor a double-precision `SparseMatrix`
+once into an opaque native handle and then solve any number of right-hand
+sides.
+
+**Input.** `SparseMatrix(rows:cols:colptr:rowval:values:)` validates 0-based
+CSC arrays: `colptr` has `cols + 1` entries starting at 0 and ending at
+`values.count`, and every row index is in `0..<rows`. Row indices may be
+unsorted within a column; the matrix stores each column sorted (values permuted
+along). A duplicate row index within a column is a precondition failure, like
+the other structural checks: entries are never summed. `SparseMatrix(matrix)`
+(or `SparseMatrix.fromDense(_:)`) keeps the nonzeros of a dense `Matrix`.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `SparseCholeskyFactor(a, check: true)` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws `JabrError` (status 4) |
+| `SparseLDLTFactor(a)` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws (status 5) even for a nonsingular indefinite matrix |
+| `SparseLUFactor(a)` | `A = P L U` | square, partial pivoting |
+| `SparseQRFactor(a)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Each factor frees its handle on `deinit` or earlier with `destroy()`/`close()`;
+solving a closed factor throws. `solve(_:)` takes `[Double]`, a `Matrix` or
+`[[Double]]` (column by column) and supports repeated solves; `success`,
+`info`, `rows` and `cols` describe the factor. Failures throw `JabrError`
+(status 6 not positive definite, 5 singular, 2 dimension mismatch, 4 invalid
+input). With `check: false`, Cholesky replaces non-positive pivots instead of
+failing: `info` is the 1-based column of the first such pivot and `success` is
+`false`; such a factor does not represent `A` and its solves are meaningless.
+
+```swift
+import Jabr
+
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+let a = SparseMatrix(rows: 3, cols: 3, colptr: [0, 2, 4, 5],
+                     rowval: [0, 1, 1, 2, 2], values: [4, 1, 4, 1, 4])
+let chol = try SparseCholeskyFactor(a)
+print(try chol.solve([1, 2, 3]))            // [0.1786, 0.2857, 0.6786]
+
+let t = SparseMatrix(rows: 4, cols: 2, colptr: [0, 4, 7],
+                     rowval: [0, 1, 2, 3, 1, 2, 3], values: [1, 1, 1, 1, 1, 2, 3])
+print(try SparseQRFactor(t).solve([1, 2, 2, 4])) // least squares: [0.9, 0.9]
+
+let d = SparseMatrix(rows: 2, cols: 2, colptr: [0, 1, 2], rowval: [0, 1], values: [1, -1])
+let u = try SparseCholeskyFactor(d, check: false)
+print(u.info, u.success)                    // 2 false
+```
 
 Next: [NumPy-style API](numpy.md).

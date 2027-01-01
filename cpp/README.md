@@ -80,7 +80,8 @@ int main() {
 `SparseCholeskyFactor<T>`, `SparseLDLTFactor<T>`, `SparseLUFactor<T>` and
 `SparseQRFactor<T>` own opaque native handles with RAII (move-only, `close()`
 releases early) and support repeated `solve(Vector<T>)` and `solve(Matrix<T>)`
-(per-column) calls plus `success()`/`info()`.
+(per-column) calls plus `success()`/`info()`. Sparse Cholesky and LDLT read only
+the lower triangle (diagonal included); strictly-upper entries are ignored.
 
 ```cpp
 SparseMatrixF64 S = SparseMatrixF64::from_dense(A);

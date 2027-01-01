@@ -148,7 +148,13 @@ function _ngpeyton_factorize(
     ser_ldlt = is_ldlt && !use_threads
     workbuf = ser_ldlt ? _acquire_scratch(T, :chol_work, maxm * maxw) : T[]
     work = if (ser_ldlt && maxm > 0 && maxw > 0)
-        unsafe_wrap(Array, pointer(workbuf), (maxm, maxw))
+        # Alias pooled scratch only for isbits scalars; boxed ones (BigFloat)
+        # would bypass the GC write barrier.
+        if isbitstype(T)
+            unsafe_wrap(Array, pointer(workbuf), (maxm, maxw))
+        else
+            Matrix{T}(undef, maxm, maxw)
+        end
     else
         Matrix{T}(undef, 0, 0)
     end

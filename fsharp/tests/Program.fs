@@ -179,8 +179,27 @@ let main _ =
 
     throwsJabr (fun () -> SparseMatrix.FromTriplets(2, 2, [| 2 |], [| 0 |], [| 1.0 |]) |> ignore)
         (fun e -> e.Status = 4) "sparse triplet out of range"
-    throwsJabr (fun () -> SparseMatrix(2, 1, [| 0; 2 |], [| 1; 0 |], [| 1.0; 1.0 |]) |> ignore)
-        (fun e -> e.Status = 4) "sparse unsorted row indices"
+    // Unsorted rows are sorted on a copy (values permuted along); duplicates throw.
+    let unsortedRows = [| 1; 0; 1; 0 |]
+    let unsortedSparse = SparseMatrix(2, 2, [| 0; 2; 4 |], unsortedRows, [| 1.0; 4.0; 3.0; 1.0 |])
+    check (unsortedRows.[0] = 1 && unsortedSparse.RowVal() = [| 0; 1; 0; 1 |]
+           && unsortedSparse.NzVal() = [| 4.0; 1.0; 1.0; 3.0 |]) "sparse unsorted rows sorted"
+    using (LinearAlgebra.sparseLu unsortedSparse) (fun f ->
+        check (maxResidual (unsortedSparse.ToDense()) (f.Solve([| 5.0; 4.0 |])) [| 5.0; 4.0 |] < 1e-12)
+            "sparse unsorted solve")
+    throwsJabr (fun () -> SparseMatrix(2, 1, [| 0; 3 |], [| 1; 0; 1 |], [| 1.0; 1.0; 1.0 |]) |> ignore)
+        (fun e -> e.Status = 4) "sparse duplicate row indices"
+    // Lower-only input equals the full matrix; upper-only is rejected; unchecked
+    // Cholesky of an indefinite matrix reports the first bad pivot in Info.
+    using (LinearAlgebra.sparseCholesky (SparseMatrix(2, 2, [| 0; 2; 3 |], [| 0; 1; 1 |], [| 4.0; 1.0; 3.0 |]))) (fun f ->
+        let full = SparseMatrix(2, 2, [| 0; 2; 4 |], [| 0; 1; 0; 1 |], [| 4.0; 1.0; 1.0; 3.0 |])
+        check (maxResidual (full.ToDense()) (f.Solve([| 5.0; 4.0 |])) [| 5.0; 4.0 |] < 1e-12)
+            "sparse cholesky lower-only")
+    throwsJabr (fun () ->
+        LinearAlgebra.sparseCholesky (SparseMatrix(2, 2, [| 0; 1; 3 |], [| 0; 0; 1 |], [| 4.0; 1.0; 3.0 |])) |> ignore)
+        (fun e -> e.Status = 4) "sparse cholesky upper-only rejected"
+    using (LinearAlgebra.sparseCholeskyCheck (SparseMatrix(2, 2, [| 0; 1; 2 |], [| 0; 1 |], [| 1.0; -1.0 |])) false) (fun f ->
+        check (not f.Success && f.Info = 2) "sparse unchecked cholesky info")
     throwsJabr (fun () -> SparseMatrix(2, 2, [| 0; 1 |], [| 0 |], [| 1.0 |]) |> ignore)
         (fun e -> e.Status = 2) "sparse colptr length"
     throwsJabr (fun () -> SparseMatrix(1, 1, [| 0; 1 |], [| 1 |], [| 1.0 |]) |> ignore)

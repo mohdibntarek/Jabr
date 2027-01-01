@@ -121,5 +121,5 @@ int main() {
 ```
 
 See the [quick start](index.md), [matrices](matrices.md),
-[operations and BLAS](operations.md), [dense factorizations](factorizations.md)
+[operations and BLAS](operations.md), [factorizations](factorizations.md)
 and [NumPy-style API](numpy.md) guides for walkthroughs of each section.

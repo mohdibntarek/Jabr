@@ -188,6 +188,13 @@ def main() raises:
     print("All Mojo tests passed.")
 
 
+def _uints(values: List[Int]) -> List[UInt]:
+    var out = List[UInt]()
+    for v in values:
+        out.append(UInt(v))
+    return out^
+
+
 def test_sparse() raises:
     var spd = array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
     var csc: SparseCSC = sparse_from_dense(spd)
@@ -276,6 +283,59 @@ def test_sparse() raises:
         check(near(qr_tall_res[i, 0], expected[i]), "sparse tall qr residual")
     f_qr_tall.free()
     check(not f_qr_tall.success(), "sparse tall qr freed")
+
+    # Unsorted rows are factored from a sorted copy; the input is untouched.
+    var uns = SparseCSC(
+        2,
+        2,
+        _uints(List[Int]([0, 2, 4])),
+        _uints(List[Int]([1, 0, 1, 0])),
+        List[Float64]([1.0, 4.0, 3.0, 1.0]),
+    )
+    var f_uns = sparse_lu(uns)
+    var ux = f_uns.solve_vec(List[Float64]([5.0, 4.0]))
+    check(
+        near(4.0 * ux[0] + ux[1], 5.0) and near(ux[0] + 3.0 * ux[1], 4.0),
+        "sparse unsorted solve",
+    )
+    check(uns.rowval[0] == UInt(1) and uns.data[0] == 1.0, "sparse unsorted input untouched")
+    var dup = SparseCSC(
+        2,
+        2,
+        _uints(List[Int]([0, 2, 4])),
+        _uints(List[Int]([1, 1, 1, 0])),
+        List[Float64]([1.0, 4.0, 3.0, 1.0]),
+    )
+    var dup_raised = False
+    try:
+        _ = sparse_lu(dup)
+    except:
+        dup_raised = True
+    check(dup_raised, "sparse duplicate rows rejected")
+    # Lower-only input equals the full matrix; upper-only is rejected.
+    var lower = SparseCSC(
+        2, 2, _uints(List[Int]([0, 2, 3])), _uints(List[Int]([0, 1, 1])), List[Float64]([4.0, 1.0, 3.0])
+    )
+    var lx = sparse_cholesky(lower).solve_vec(List[Float64]([5.0, 4.0]))
+    check(
+        near(4.0 * lx[0] + lx[1], 5.0) and near(lx[0] + 3.0 * lx[1], 4.0),
+        "sparse lower-only cholesky",
+    )
+    var upper = SparseCSC(
+        2, 2, _uints(List[Int]([0, 1, 3])), _uints(List[Int]([0, 0, 1])), List[Float64]([4.0, 1.0, 3.0])
+    )
+    var upper_raised = False
+    try:
+        _ = sparse_cholesky(upper)
+    except:
+        upper_raised = True
+    check(upper_raised, "sparse upper-only rejected")
+    # Unchecked Cholesky of an indefinite matrix reports the bad column.
+    var indef = SparseCSC(
+        2, 2, _uints(List[Int]([0, 1, 2])), _uints(List[Int]([0, 1])), List[Float64]([1.0, -1.0])
+    )
+    var f_unc = sparse_cholesky(indef, check=False)
+    check(not f_unc.success() and f_unc.info() == 2, "sparse unchecked cholesky info")
 
 
 def test_spectral() raises:

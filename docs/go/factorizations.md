@@ -1,4 +1,4 @@
-# Dense factorizations
+# Factorizations
 
 The Go wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
@@ -203,3 +203,61 @@ status table.
 For the array-returning counterparts that build a temporary default workspace
 and return `(Q, R)`, `(P, L, U)`, etc., see the
 [NumPy-style API](numpy.md#factorizations).
+
+## Sparse factorizations
+
+`ws.SparseCholesky`, `ws.SparseLDLT`, `ws.SparseLU` and `ws.SparseQR` factor a
+`*SparseCSC[T]` once into an opaque native handle and then solve any number of
+right-hand sides. `T` is any `Scalar` built into `libjabr`.
+
+**Input.** `NewSparseCSC(rows, cols, colPtr, rowVal, values)` copies and
+validates 0-based CSC arrays: `colPtr` has `cols+1` entries starting at 0 and
+ending at `len(values)`, and every row index is in `[0, rows)`. Row indices may
+be unsorted within a column; the copies are sorted (values permuted along), so
+the caller's slices are never modified. A duplicate row index within a column
+returns a `StatusInvalidArgument` error: entries are never summed.
+`NewSparseCSCFromTriplets(rows, cols, []SparseTriplet[T])` builds from
+`(Row, Col, Value)` entries in any order and does sum duplicates.
+`WrapSparseCSC` validates caller-owned slices without copying them, so it
+requires sorted rows. The factor methods revalidate the struct, which has
+exported fields.
+
+| Method | Factorization | Input |
+|---|---|---|
+| `ws.SparseCholesky(A)` / `SparseCholeskyWith(A, SparseCholeskyOptions{NoCheck})` | `A = L*L^H` | square Hermitian positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage returns `StatusInvalidArgument` |
+| `ws.SparseLDLT(A)` | `A = L*D*L^H`, unpivoted | square symmetric/Hermitian, lower triangle as for Cholesky; no 2x2 or symmetric pivoting, so a zero pivot returns `StatusSingular` even for a nonsingular indefinite matrix |
+| `ws.SparseLU(A)` | `A = P*L*U` | square, partial pivoting |
+| `ws.SparseQR(A)` | Householder QR | `Rows >= Cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Each factor has `SolveVec([]T)`, `Solve(*Matrix[T])` (column by column),
+`Success()`, `Info()`, `Shape()` and `Close()` (alias `Free()`). There is no
+finalizer: call `Close()` to release the native handle (closing twice is
+harmless), and solving a closed factor returns `ClosedFactorError`. Failures return `*Error` values
+(`IsNotPositiveDefinite`, `IsSingular`, `StatusDimensionMismatch`,
+`StatusInvalidArgument`). With `NoCheck: true`, Cholesky replaces non-positive
+pivots instead of failing: `Info()` is the 1-based column of the first such
+pivot and `Success()` is false; such a factor does not represent `A` and its
+solves are meaningless.
+
+```go
+ws, _ := jabr.NewWorkspaceDefault[float64]()
+defer ws.Close()
+
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+A, _ := jabr.NewSparseCSC(3, 3, []int{0, 2, 4, 5}, []int{0, 1, 1, 2, 2},
+	[]float64{4, 1, 4, 1, 4})
+chol, _ := ws.SparseCholesky(A)
+x, _ := chol.SolveVec([]float64{1, 2, 3}) // [0.1786 0.2857 0.6786]
+chol.Close()
+
+T, _ := jabr.NewSparseCSC(4, 2, []int{0, 4, 7}, []int{0, 1, 2, 3, 1, 2, 3},
+	[]float64{1, 1, 1, 1, 1, 2, 3})
+qr, _ := ws.SparseQR(T)
+ls, _ := qr.SolveVec([]float64{1, 2, 2, 4}) // least squares: [0.9 0.9]
+qr.Close()
+
+D, _ := jabr.NewSparseCSC(2, 2, []int{0, 1, 2}, []int{0, 1}, []float64{1, -1})
+u, _ := ws.SparseCholeskyWith(D, jabr.SparseCholeskyOptions{NoCheck: true})
+fmt.Println(x, ls, u.Info(), u.Success()) // ... 2 false
+u.Close()
+```

@@ -1,4 +1,4 @@
-# Dense factorizations and eigen/SVD
+# Factorizations and eigen/SVD
 
 The Rust wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
@@ -161,3 +161,61 @@ let back = f.reconstruct()?;
 ```
 
 An iteration that does not converge returns `Status::NoConvergence`.
+
+## Sparse factorizations
+
+`ws.sparse_cholesky`, `ws.sparse_ldlt`, `ws.sparse_lu` and `ws.sparse_qr`
+factor a `SparseMatrix<T>` (alias `SparseCsc<T>`) once into an opaque native
+handle and then solve any number of right-hand sides. `T` is `f32`, `f64`,
+`Complex32` or `Complex64`, as built into `libjabr`.
+
+**Input.** `SparseMatrix::from_csc(rows, cols, colptr, rowval, values)` takes
+ownership of 0-based CSC vectors (`from_csc_slices` copies borrowed slices):
+`colptr` has `cols + 1` entries starting at 0 and ending at `values.len()`,
+and every row index is in `0..rows`. Row indices may be unsorted within a
+column; each column is sorted (values permuted along). A duplicate row index
+within a column returns `Status::InvalidArgument`: entries are never summed.
+`SparseMatrix::from_triplets(rows, cols, &[(row, col, value)])` accepts entries
+in any order and does sum duplicates. The fields are private, so a
+`SparseMatrix` is always valid.
+
+| Method | Factorization | Input |
+|---|---|---|
+| `ws.sparse_cholesky(&a)` / `sparse_cholesky_with(&a, SparseCholeskyOptions { no_check })` | `A = L * L^H` | square Hermitian positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage returns `Status::InvalidArgument` |
+| `ws.sparse_ldlt(&a)` | `A = L * D * L^H`, unpivoted | square symmetric/Hermitian, lower triangle as for Cholesky; no 2x2 or symmetric pivoting, so a zero pivot returns `Status::Singular` even for a nonsingular indefinite matrix |
+| `ws.sparse_lu(&a)` | `A = P * L * U` | square, partial pivoting |
+| `ws.sparse_qr(&a)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Each factor owns its handle (dropping it frees the native factor) and has
+`solve_vec(&[T])`, `solve(&Matrix<T>)` (column by column), `success()`,
+`info()` and `shape()`. Failures return `Error` with `Status::NotPositiveDefinite`,
+`Status::Singular`, `Status::DimensionMismatch` or `Status::InvalidArgument`.
+With `no_check: true`, Cholesky replaces non-positive pivots instead of
+failing: `info()` is the 1-based column of the first such pivot and `success()`
+is false; such a factor does not represent `A` and its solves are meaningless.
+
+```rust
+use jabr::{SparseCholeskyOptions, SparseMatrix, Workspace};
+
+let ws = Workspace::<f64>::new(1)?;
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+let a = SparseMatrix::from_csc(
+    3,
+    3,
+    vec![0, 2, 4, 5],
+    vec![0, 1, 1, 2, 2],
+    vec![4.0, 1.0, 4.0, 1.0, 4.0],
+)?;
+let x = ws.sparse_cholesky(&a)?.solve_vec(&[1.0, 2.0, 3.0])?; // [0.1786, 0.2857, 0.6786]
+
+let t = SparseMatrix::from_triplets(
+    4,
+    2,
+    &[(0, 0, 1.0), (1, 0, 1.0), (2, 0, 1.0), (3, 0, 1.0), (1, 1, 1.0), (2, 1, 2.0), (3, 1, 3.0)],
+)?;
+let ls = ws.sparse_qr(&t)?.solve_vec(&[1.0, 2.0, 2.0, 4.0])?; // least squares: [0.9, 0.9]
+
+let d = SparseMatrix::from_csc(2, 2, vec![0, 1, 2], vec![0, 1], vec![1.0, -1.0])?;
+let u = ws.sparse_cholesky_with(&d, SparseCholeskyOptions { no_check: true })?;
+assert_eq!((u.info(), u.success()), (2, false));
+```

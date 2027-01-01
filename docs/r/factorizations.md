@@ -1,4 +1,4 @@
-# Dense factorizations and eigen/SVD
+# Factorizations and eigen/SVD
 
 The R wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
@@ -145,3 +145,59 @@ Hessenberg reduction and shifted QR iterations; the SVD uses Householder
 bidiagonalization. An iteration that does not converge raises an R error.
 Plain R matrices carry no symmetry, so pass `hermitian = TRUE` for the
 symmetric/Hermitian solver.
+
+## Sparse factorizations
+
+`jabr_sparse_cholesky(A, check = TRUE)`, `jabr_sparse_ldlt(A)`,
+`jabr_sparse_lu(A)` and `jabr_sparse_qr(A)` factor a sparse matrix once into
+an opaque native handle and then solve any number of right-hand sides.
+
+**Input.** `A` is a Matrix package `dgCMatrix`/`dgRMatrix` (or the complex
+`zgCMatrix`/`zgRMatrix`), or a list with `colptr`, `rowval`, `values`, `nrow`
+and `ncol`. List indices may be 0-based or 1-based: the base is taken from
+`colptr[1]` (0 or 1) and `rowval` must use the same base. `colptr` has
+`ncol + 1` entries ending at the number of stored values, and every row index
+must be in range. Row indices may be unsorted within a column; they are sorted
+(values permuted along) on a copy. A duplicate row index within a column is an
+error: entries are never summed. Values may be double or complex.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `jabr_sparse_cholesky(A, check = TRUE)` | `A = L Lᴴ` | square Hermitian positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage is an error |
+| `jabr_sparse_ldlt(A)` | `A = L D Lᴴ`, unpivoted | square symmetric/Hermitian, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot fails as singular even for a nonsingular indefinite matrix |
+| `jabr_sparse_lu(A)` | `A = P L U` | square, partial pivoting |
+| `jabr_sparse_qr(A)` | Householder QR | `nrow >= ncol`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+The result is a `jabr_sparse_factor` list with `kind`, `type`, `rows`, `cols`,
+`shape`, `info` and `issuccess`. `solve(F, b)` (or `F$solve(b)`) takes a
+vector or a matrix (solved column by column). `free(F)`, `jabr_sparse_free(F)`
+or `F$free()` release the handle early; a finalizer releases it otherwise.
+Failures (not positive definite, singular, invalid CSC) raise R errors. With
+`check = FALSE`, Cholesky replaces non-positive pivots instead of failing:
+`F$info` is the 1-based column of the first such pivot and `F$issuccess` is
+`FALSE`; such a factor does not represent `A` and its solves are meaningless.
+
+```r
+# Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+A <- list(
+  colptr = c(0, 2, 4, 5), rowval = c(0, 1, 1, 2, 2),
+  values = c(4, 1, 4, 1, 4), nrow = 3L, ncol = 3L
+)
+F <- jabr_sparse_cholesky(A)
+solve(F, c(1, 2, 3)) # 0.1786 0.2857 0.6786
+free(F)
+
+Tall <- list(
+  colptr = c(0, 4, 7), rowval = c(0, 1, 2, 3, 1, 2, 3),
+  values = c(1, 1, 1, 1, 1, 2, 3), nrow = 4L, ncol = 2L
+)
+Q <- jabr_sparse_qr(Tall)
+solve(Q, c(1, 2, 2, 4)) # least squares: 0.9 0.9
+free(Q)
+
+D <- list(colptr = c(0, 1, 2), rowval = c(0, 1), values = c(1, -1), nrow = 2L, ncol = 2L)
+U <- jabr_sparse_cholesky(D, check = FALSE)
+U$info # 2
+U$issuccess # FALSE
+free(U)
+```

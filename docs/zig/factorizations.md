@@ -240,8 +240,12 @@ points and is available as `jabr.sparse`:
   `qrFactor` return the corresponding factor objects with encoded CSC
   structure, generic solves and `deinit`.
 - `choleskyFactor` and `ldltFactor` read only the lower triangle (diagonal
-  included) as a Hermitian matrix; LDLᵀ is unpivoted and returns
-  `error.Singular` on a zero pivot. `luFactor` uses Gilbert–Peierls partial
+  included) as a Hermitian matrix and return `error.InvalidArgument` for
+  upper-triangle-only storage; LDLᵀ is unpivoted and returns
+  `error.Singular` on a zero pivot. `choleskyFactor` with `check = false`
+  continues through a non-positive pivot with `sqrt(|d|)` and records the
+  first such column (1-based) in the factor's `info` field, like dense
+  Cholesky. `luFactor` uses Gilbert–Peierls partial
   pivoting; `qrFactor` is an unpivoted Householder QR for `rows >= cols`
   (least squares when tall) whose solve returns `error.Singular` on a zero
   R pivot.

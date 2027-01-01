@@ -92,7 +92,7 @@ print(L); print(QR$R); print(LU$P); print(LD$D); print(SD)
 The NumPy-style `cholesky` and `ldlt` always read the upper triangle of a
 dense matrix (unless `uplo` is passed to `ldlt`); wrap input with the
 appropriate symmetry in mind, or use the Julia-style constructors in
-[Dense factorizations](factorizations.md) for explicit `uplo = "L"` control.
+[Factorizations](factorizations.md) for explicit `uplo = "L"` control.
 
 ## Julia `LinearAlgebra`-style vs NumPy-style
 
@@ -125,5 +125,5 @@ supported; inputs are R vectors or 2-D matrices.
 Invalid shapes, unsupported norms, real-only operations on complex data and
 singular checked factorizations raise R errors via `stop()`. See
 [Operations and workspaces](operations.md#errors-and-library-information) for
-library/workspace controls and [Dense factorizations](factorizations.md) for
+library/workspace controls and [Factorizations](factorizations.md) for
 factor error handling.

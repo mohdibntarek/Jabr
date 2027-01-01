@@ -1,6 +1,9 @@
 namespace Jabr;
 
-/// <summary>Compressed sparse column (CSC, 0-based) double-precision matrix.</summary>
+/// <summary>Compressed sparse column (CSC, 0-based) double-precision matrix.
+/// The constructor copies its arrays and sorts unsorted row indices within each
+/// column (values permuted along); a duplicate row index within a column throws
+/// (only <see cref="FromTriplets(int, int, int[], int[], double[])"/> sums duplicates).</summary>
 public sealed class SparseMatrix
 {
     public readonly int Rows;
@@ -34,19 +37,11 @@ public sealed class SparseMatrix
                 throw new JabrException("SparseMatrix: column pointers must be nondecreasing", 4, 0);
             if (ce > rowVal.Length)
                 throw new JabrException("SparseMatrix: column pointer exceeds number of nonzeros", 4, 0);
-            bool first = true;
-            int lastRow = 0;
             for (int p = cs; p < ce; ++p)
             {
                 int r = rowVal[p];
                 if (r < 0 || r >= rows)
                     throw new JabrException("SparseMatrix: row index out of range", 4, 0);
-                if (!first && r <= lastRow)
-                    throw new JabrException(
-                        "SparseMatrix: row indices must be sorted strictly ascending within each column",
-                        4, 0);
-                lastRow = r;
-                first = false;
             }
         }
         if (colPtr[cols] != rowVal.Length)
@@ -57,6 +52,19 @@ public sealed class SparseMatrix
         _colPtr = (int[])colPtr.Clone();
         _rowVal = (int[])rowVal.Clone();
         _nzVal = (double[])nzVal.Clone();
+        // Sort each column of the copies by row (values permuted along); the
+        // caller's arrays are untouched. Duplicate rows are an error.
+        for (int j = 0; j < cols; ++j)
+        {
+            int cs = _colPtr[j];
+            int len = _colPtr[j + 1] - cs;
+            Array.Sort(_rowVal, _nzVal, cs, len);
+            for (int p = cs + 1; p < cs + len; ++p)
+                if (_rowVal[p] == _rowVal[p - 1])
+                    throw new JabrException(
+                        $"SparseMatrix: duplicate row index {_rowVal[p]} in column {j} (duplicates are not summed)",
+                        4, 0);
+        }
         ColPtrNative = new nuint[_colPtr.Length];
         for (int i = 0; i < _colPtr.Length; ++i) ColPtrNative[i] = (nuint)_colPtr[i];
         RowValNative = new nuint[_rowVal.Length];

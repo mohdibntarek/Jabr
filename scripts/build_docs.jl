@@ -237,7 +237,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="python/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/python/factorizations.md",
         lang=:python,
         section=:core,
@@ -286,7 +286,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="typescript/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/typescript/factorizations.md",
         lang=:typescript,
         section=:core,
@@ -328,7 +328,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="javascript/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/javascript/factorizations.md",
         lang=:javascript,
         section=:core,
@@ -377,7 +377,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="webassembly/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/webassembly/factorizations.md",
         lang=:webassembly,
         section=:core,
@@ -426,7 +426,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="r/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/r/factorizations.md",
         lang=:r,
         section=:core,
@@ -475,7 +475,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="go/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/go/factorizations.md",
         lang=:go,
         section=:core,
@@ -517,7 +517,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="rust/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/rust/factorizations.md",
         lang=:rust,
         section=:core,
@@ -559,7 +559,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="cpp/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/cpp/factorizations.md",
         lang=:cpp,
         section=:core,
@@ -601,7 +601,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="csharp/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/csharp/factorizations.md",
         lang=:csharp,
         section=:core,
@@ -643,7 +643,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="java/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/java/factorizations.md",
         lang=:java,
         section=:core,
@@ -685,7 +685,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="kotlin/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/kotlin/factorizations.md",
         lang=:kotlin,
         section=:core,
@@ -727,7 +727,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="swift/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/swift/factorizations.md",
         lang=:swift,
         section=:core,
@@ -769,7 +769,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="fortran/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/fortran/factorizations.md",
         lang=:fortran,
         section=:core,
@@ -811,7 +811,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="fsharp/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/fsharp/factorizations.md",
         lang=:fsharp,
         section=:core,
@@ -853,7 +853,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="mojo/factorizations",
-        label="Dense factorizations",
+        label="Factorizations",
         source="docs/mojo/factorizations.md",
         lang=:mojo,
         section=:core,

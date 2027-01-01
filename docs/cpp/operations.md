@@ -52,7 +52,7 @@ std::cout << C(0, 0) << " " << C(1, 1) << "\n"; // 4 11
 | `solve(A, B)`, `det(A)`, `inv(A)` | Free-function equivalents in namespace `jabr`. |
 
 `ws.mul` uses the dense GEMM/GEMV kernels. Factorizations are documented on
-the [Dense factorizations](factorizations.md) page.
+the [Factorizations](factorizations.md) page.
 
 ```cpp
 MatrixF64 A = {{4, 1}, {1, 3}};
@@ -179,7 +179,7 @@ try {
 
 Factorization constructors with `check = false` return a partial factor with
 `success() == false` and `info()` set to the first bad pivot instead of
-throwing; see [Dense factorizations](factorizations.md).
+throwing; see [Factorizations](factorizations.md).
 
 The default `Workspace<T>` used by operators is per-thread and runs its
 kernels on one thread. For repeated multi-threaded calls, hold an explicit

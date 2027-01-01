@@ -2605,8 +2605,9 @@ fn supernodalQr(
     // with an overflow COO path for rank-deficient factors.
     var fill_est: usize = 0;
     for (reach_info.colcount) |c| fill_est += c;
-    // Symbolic column counts of the Householder vectors (`ccL`) sum to an
-    // exact upper bound on nnz(V); reserving it once up front prevents the
+    // Symbolic column counts (`ccL`) estimate nnz(V) (rows >= n of a tall
+    // input are not counted; the exact need is reserved per supernode
+    // below); reserving the estimate once up front prevents the
     // per-supernode worst-case `w*nr` capacity requests from repeatedly
     // growing/copying the V buffers (arena realloc cannot extend in place
     // once later front allocations sit above them).
@@ -3069,11 +3070,17 @@ fn supernodalQr(
         }
 
         // --- store V (columns of the supernode) ---
-        // Reserve this supernode's symbolic V support bound (sum of its ccL
-        // column counts); the total was already reserved up front so this is
-        // normally a no-op capacity check.
+        // Reserve this supernode's exact V support. The symbolic `ccL`
+        // counts only cover rows < n (the Cholesky pattern of AᵀA), so they
+        // undercount Householder vectors reaching the extra rows of a tall
+        // matrix; count the emitted entries instead.
         var v_bound: usize = 0;
-        for (f..l + 1) |grow| v_bound += reach_info.ccL[grow];
+        for (0..w) |col| {
+            v_bound += 1;
+            for (F[col * nr + col + 1 .. (col + 1) * nr]) |v| {
+                if (v != 0) v_bound += 1;
+            }
+        }
         try vi.ensureUnusedCapacity(fac_alloc, v_bound);
         try vx.ensureUnusedCapacity(fac_alloc, v_bound);
         {

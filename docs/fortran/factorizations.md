@@ -1,4 +1,4 @@
-# Dense factorizations (Fortran)
+# Factorizations (Fortran)
 
 ## Entry points
 
@@ -97,5 +97,71 @@ Eigen and SVD factors work the same way: a non-square eigen input gives
 `JABR_DIMENSION_MISMATCH` and a failed iteration gives `JABR_NO_CONVERGENCE`.
 Their accessors stop the program on a failed factor. `vectors()`, `u()` and
 `vt()` also stop on a factor built with `vectors=.false.`.
+
+## Sparse factorizations
+
+`jabr_sparse_cholesky(a [, check])`, `jabr_sparse_ldlt(a)`,
+`jabr_sparse_lu(a)` and `jabr_sparse_qr(a)` factor a double-precision
+`sparse_csc` once into an opaque native handle (`sparse_factor`) and then solve
+any number of right-hand sides.
+
+**Input.** `sparse_csc` holds the C ABI arrays directly: `rows`, `cols`,
+`nnz`, `colptr(cols + 1)` and `rowval(nnz)` (`integer(c_size_t)`, **0-based**)
+and `data(nnz)`. `colptr` starts at 0 and ends at `nnz`, and every row index is
+in `[0, rows)`. Row indices may be unsorted within a column: the factor
+constructors sort a private copy (values permuted along) and never modify `a`.
+A duplicate row index within a column is rejected with status
+`JABR_INVALID_ARGUMENT`; entries are never summed.
+`jabr_sparse_from_dense(a)` builds a `sparse_csc` from the nonzeros of a dense
+array.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `jabr_sparse_cholesky(a [, check])` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage gives `JABR_INVALID_ARGUMENT` |
+| `jabr_sparse_ldlt(a)` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot gives `JABR_SINGULAR` even for a nonsingular indefinite matrix |
+| `jabr_sparse_lu(a)` | `A = P L U` | square, partial pivoting |
+| `jabr_sparse_qr(a)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+The constructors do not stop the program on failure: check `f%status()`
+(`JABR_OK`, `JABR_NOT_POSITIVE_DEFINITE`, `JABR_SINGULAR`,
+`JABR_DIMENSION_MISMATCH`, `JABR_INVALID_ARGUMENT`) or `f%success()`. The
+generic `f%solve(b)` (also `jabr_sparse_solve(f, b)`) takes a vector or a
+matrix (column by column) and stops the program on a failed or freed factor.
+`sparse_factor` has no finalizer: call `f%free()` (or `jabr_sparse_free(f)`)
+to release the handle. With `check=.false.`, Cholesky replaces non-positive
+pivots instead of failing: `f%status()` is `JABR_OK`, `f%info()` is the
+1-based column of the first such pivot and `f%success()` is `.false.`; such a
+factor does not represent `A` and its solves are meaningless.
+
+```fortran
+use, intrinsic :: iso_c_binding, only: c_double, c_size_t
+use jabr
+type(sparse_csc) :: a, d
+type(sparse_factor) :: f, q, u
+real(c_double), allocatable :: x(:)
+
+! Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+a%rows = 3
+a%cols = 3
+a%nnz = 5
+a%colptr = [0_c_size_t, 2_c_size_t, 4_c_size_t, 5_c_size_t]
+a%rowval = [0_c_size_t, 1_c_size_t, 1_c_size_t, 2_c_size_t, 2_c_size_t]
+a%data = [4.0_c_double, 1.0_c_double, 4.0_c_double, 1.0_c_double, 4.0_c_double]
+f = jabr_sparse_cholesky(a)
+x = f%solve([1.0_c_double, 2.0_c_double, 3.0_c_double])   ! 0.1786 0.2857 0.6786
+call f%free()
+
+q = jabr_sparse_qr(jabr_sparse_from_dense(reshape([1.0_c_double, 1.0_c_double, &
+    1.0_c_double, 1.0_c_double, 0.0_c_double, 1.0_c_double, 2.0_c_double, &
+    3.0_c_double], [4, 2])))
+x = q%solve([1.0_c_double, 2.0_c_double, 2.0_c_double, 4.0_c_double])   ! least squares: 0.9 0.9
+call q%free()
+
+d = jabr_sparse_from_dense(reshape([1.0_c_double, 0.0_c_double, 0.0_c_double, &
+    -1.0_c_double], [2, 2]))
+u = jabr_sparse_cholesky(d, check=.false.)
+print *, u%status() == JABR_OK, u%info(), u%success()   ! T 2 F
+call u%free()
+```
 
 Next: [NumPy-style API](numpy.md).

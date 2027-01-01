@@ -64,6 +64,4 @@ Dimension mismatches, invalid options and native status failures throw
 `Jabr.JabrException` (or the underlying C# exception type) with `Status`,
 `Info`, `IsSingular` and `IsNotPositiveDefinite`.
 
-Next: [Dense factorizations](factorizations.md).
-
 Next: [Factorizations](factorizations.md).

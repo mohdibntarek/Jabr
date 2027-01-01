@@ -136,7 +136,12 @@ def _copy_list(values: List[Float64]) -> List[Float64]:
 
 
 struct SparseCSC:
-    """Compressed sparse column matrix with 0-based indices."""
+    """Compressed sparse column matrix with 0-based indices.
+
+    Rows may be unsorted within a column: the sparse factorizations sort a
+    private copy (values permuted along). A duplicate row index within a
+    column raises; duplicates are never summed.
+    """
 
     var rows: Int
     var cols: Int
@@ -1065,14 +1070,14 @@ struct SparseFactor:
 
     def success(self) -> Bool:
         if self.handle:
-            return True
+            return self.info_count == 0
         return False
 
     def info(self) -> Int:
         return self.info_count
 
     def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
-        if not self.success():
+        if not self.handle:
             raise Error("Sparse.solve: factor has been freed")
         if len(b) != self.rows:
             raise Error("Sparse.solve: wrong RHS length")
@@ -1088,7 +1093,7 @@ struct SparseFactor:
         return x^
 
     def solve_mat(self, b: Matrix) raises -> Matrix:
-        if not self.success():
+        if not self.handle:
             raise Error("Sparse.solve: factor has been freed")
         if b.rows != self.rows:
             raise Error("Sparse.solve: wrong RHS rows")
@@ -1112,8 +1117,71 @@ def _validate_sparse_csc(op: String, a: SparseCSC) raises:
         raise Error(op, ": rowval/data length must match nnz")
 
 
-def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
-    _validate_sparse_csc("sparse_cholesky", a)
+def _sparse_sift(
+    mut r: List[UInt], mut v: List[Float64], base: Int, start: Int, hi: Int
+):
+    # Max-heap sift-down on the 1-based heap r[base + 1 .. base + hi].
+    var root = start
+    while 2 * root <= hi:
+        var child = 2 * root
+        if child < hi and r[base + child - 1] < r[base + child]:
+            child += 1
+        if r[base + root - 1] >= r[base + child - 1]:
+            return
+        var tr = r[base + root - 1]
+        r[base + root - 1] = r[base + child - 1]
+        r[base + child - 1] = tr
+        var tv = v[base + root - 1]
+        v[base + root - 1] = v[base + child - 1]
+        v[base + child - 1] = tv
+        root = child
+
+
+def _sparse_canonical(op: String, a: SparseCSC) raises -> SparseCSC:
+    """Return a copy of `a` with each column's rows sorted ascending (values
+    permuted along); `a` is not modified. Duplicate rows raise."""
+    _validate_sparse_csc(op, a)
+    if Int(a.colptr[0]) != 0 or Int(a.colptr[a.cols]) != a.nnz:
+        raise Error(op, ": colptr must start at 0 and end at nnz")
+    var rowval = List[UInt]()
+    for r in a.rowval:
+        if Int(r) >= a.rows:
+            raise Error(op, ": row index out of range")
+        rowval.append(r)
+    var data = _copy_list(a.data)
+    var colptr = List[UInt]()
+    for c in a.colptr:
+        colptr.append(c)
+    for j in range(a.cols):
+        var cs = Int(a.colptr[j])
+        var ce = Int(a.colptr[j + 1])
+        if ce < cs or ce > a.nnz:
+            raise Error(op, ": colptr must be non-decreasing")
+        var n = ce - cs
+        var k = n // 2
+        while k >= 1:
+            _sparse_sift(rowval, data, cs, k, n)
+            k -= 1
+        var last = n
+        while last >= 2:
+            var tr = rowval[cs]
+            rowval[cs] = rowval[cs + last - 1]
+            rowval[cs + last - 1] = tr
+            var tv = data[cs]
+            data[cs] = data[cs + last - 1]
+            data[cs + last - 1] = tv
+            _sparse_sift(rowval, data, cs, 1, last - 1)
+            last -= 1
+        for p in range(cs + 1, ce):
+            if rowval[p] == rowval[p - 1]:
+                raise Error(
+                    op, ": duplicate row index in column ", j, " (not summed)"
+                )
+    return SparseCSC(a.rows, a.cols, colptr^, rowval^, data^)^
+
+
+def _sparse_cholesky_impl(a_in: SparseCSC, check: Bool = True) raises -> SparseFactor:
+    var a = _sparse_canonical("sparse_cholesky", a_in)
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1133,12 +1201,15 @@ def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFact
 
 
 def sparse_cholesky(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
-    """Sparse Cholesky factorization of a symmetric positive-definite CSC matrix."""
+    """Sparse Cholesky factorization of a symmetric positive-definite CSC matrix.
+
+    Only the lower triangle (diagonal included) is read; upper entries are ignored.
+    """
     return _sparse_cholesky_impl(a, check)^
 
 
-def _sparse_ldlt_impl(a: SparseCSC) raises -> SparseFactor:
-    _validate_sparse_csc("sparse_ldlt", a)
+def _sparse_ldlt_impl(a_in: SparseCSC) raises -> SparseFactor:
+    var a = _sparse_canonical("sparse_ldlt", a_in)
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1155,12 +1226,15 @@ def _sparse_ldlt_impl(a: SparseCSC) raises -> SparseFactor:
 
 
 def sparse_ldlt(a: SparseCSC) raises -> SparseFactor:
-    """Sparse LDL^T factorization of a symmetric CSC matrix."""
+    """Sparse LDL^T factorization of a symmetric CSC matrix.
+
+    Only the lower triangle (diagonal included) is read; upper entries are ignored.
+    """
     return _sparse_ldlt_impl(a)^
 
 
-def _sparse_lu_impl(a: SparseCSC) raises -> SparseFactor:
-    _validate_sparse_csc("sparse_lu", a)
+def _sparse_lu_impl(a_in: SparseCSC) raises -> SparseFactor:
+    var a = _sparse_canonical("sparse_lu", a_in)
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1181,8 +1255,8 @@ def sparse_lu(a: SparseCSC) raises -> SparseFactor:
     return _sparse_lu_impl(a)^
 
 
-def _sparse_qr_impl(a: SparseCSC) raises -> SparseFactor:
-    _validate_sparse_csc("sparse_qr", a)
+def _sparse_qr_impl(a_in: SparseCSC) raises -> SparseFactor:
+    var a = _sparse_canonical("sparse_qr", a_in)
     if a.rows < a.cols:
         raise Error("sparse_qr: input must have rows >= cols")
     var desc = _sparse_desc(a)

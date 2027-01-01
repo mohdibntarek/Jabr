@@ -454,15 +454,20 @@ JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
  * on one handle may run concurrently.
  *
  * Cholesky and LDLT read only the lower triangle (diagonal included) of `a`
- * as a Hermitian matrix; strictly-upper entries are ignored. LDLT is
- * unpivoted (no 2x2 or symmetric pivoting), so a zero diagonal pivot returns
- * JABR_SINGULAR even for nonsingular indefinite matrices. With `check == 0`
- * Cholesky replaces a non-positive pivot d by sqrt(|d|) instead of failing.
+ * as a Hermitian matrix; strictly-upper entries are ignored, and an input
+ * with strictly-upper but no strictly-lower entries (upper-triangle storage)
+ * returns JABR_INVALID_ARGUMENT. LDLT is unpivoted (no 2x2 or symmetric
+ * pivoting), so a zero diagonal pivot returns JABR_SINGULAR even for
+ * nonsingular indefinite matrices. As for dense Cholesky, `check == 0`
+ * replaces a non-positive pivot d by sqrt(|d|) instead of failing and
+ * returns JABR_OK with `info` set to the 1-based column of `a` (original
+ * numbering) holding the first such pivot; the factor is then not a
+ * Cholesky factor of `a` and its solves are meaningless.
  *
- * `info` receives 0 on success (nonzero pivot position is reserved for future
- * detailed diagnostics). CSC data violating the descriptor invariants
- * (colptr[0] != 0, decreasing colptr, colptr[cols] != nnz, row index >= rows,
- * unsorted or duplicate rows in a column) returns JABR_INVALID_ARGUMENT;
+ * `info` receives 0 on success (except Cholesky with `check == 0` above).
+ * CSC data violating the descriptor invariants (colptr[0] != 0, decreasing
+ * colptr, colptr[cols] != nnz, row index >= rows, unsorted or duplicate rows
+ * in a column) returns JABR_INVALID_ARGUMENT;
  * non-positive Cholesky pivots return JABR_NOT_POSITIVE_DEFINITE when `check`
  * is nonzero, zero pivots return JABR_SINGULAR.
  */

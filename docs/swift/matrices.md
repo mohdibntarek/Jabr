@@ -39,7 +39,7 @@ print(t, m.norm(), m.trace())
 ```
 
 The package also exposes `Matrix` via `NumPy.array` and factor `.L()`,
-`.U()`, `.Q()`, `.R()` accessors (see [Dense factorizations](factorizations.md)).
+`.U()`, `.Q()`, `.R()` accessors (see [Factorizations](factorizations.md)).
 
 ## Errors and scalar types
 

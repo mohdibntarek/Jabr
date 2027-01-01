@@ -37,9 +37,26 @@ function supernodal_lu(
     full && return _supernodal_lu_faer(
         A, tol, q; supernode_min=supernode_min, max_width=max_width, enabled=enabled
     )
-    return _supernodal_lu_legacy(
-        A, tol, pivot, q; supernode_min=supernode_min, max_width=max_width
-    )
+    return _within_rowperm_lu(A, q) do Ar
+        return _supernodal_lu_legacy(
+            Ar, tol, pivot, q; supernode_min=supernode_min, max_width=max_width
+        )
+    end
+end
+
+# `pivot = :within` restricts pivoting to each supernode's diagonal block, whose
+# candidate rows are the rows `f:l` of the matrix handed to the backend. `A` is
+# already column-permuted (`A = A₀[:, q]`), so the rows are permuted the same
+# way (`A₀[q, q]`) to put the diagonal of `A₀[:, q]` in those blocks; otherwise
+# a fill-reducing `q` leaves unrelated (often structurally zero) rows there and
+# nonsingular matrices fail with `SingularException`. The backend's row pivots
+# refer to `A₀[q, :]` and are mapped back to rows of `A₀`.
+function _within_rowperm_lu(f::F, A::SparseMatrixCSC, q::Vector{Int}) where {F}
+    all(k -> q[k] == k, eachindex(q)) && return f(A)
+    Ar = transpose(_permute_columns(transpose(A), q))
+    Fr = f(Ar)
+    p = q[Fr.p]
+    return LuFactor(Fr.L, Fr.U, p, invperm(p), Fr.q, Fr.iq)
 end
 
 function _supernodal_lu_legacy(

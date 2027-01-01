@@ -32,9 +32,15 @@ Matrix package \code{dgCMatrix}/\code{dgRMatrix}, or a list with components
 \code{colptr}, \code{rowval}, \code{values}, \code{nrow} and \code{ncol}.
 The \code{colptr} and \code{rowval} components may use 0-based or 1-based
 indices; the base is taken from \code{colptr[1]} (0 or 1) and
-\code{rowval} must use the same base. Values may be double or complex.}
+\code{rowval} must use the same base. Row indices may be unsorted within a
+column (they are sorted, values permuted along); a duplicate row index within
+a column is an error (duplicates are never summed). Values may be double or
+complex.}
 \item{check}{Logical scalar; if \code{TRUE} (the default), sparse Cholesky
-reports non-positive pivots as an error.}
+reports non-positive pivots as an error. With \code{FALSE} the factorization
+succeeds and \code{info} holds the 1-based column of the first non-positive
+pivot (0 if none, then \code{issuccess} is \code{TRUE}); when it is nonzero
+the factor does not represent \code{A} and its solves are meaningless.}
 \item{F, x}{A sparse factor object returned by one of the constructors.}
 \item{a}{A sparse factor object.}
 \item{b}{Right-hand side: a vector of length \code{nrow(A)} or a matrix with
@@ -47,8 +53,11 @@ The constructors return objects of class \code{jabr_sparse_factor} with
 components \code{kind}, \code{type}, \code{rows}, \code{cols}, \code{shape},
 \code{info} and \code{issuccess}, plus \code{solve(b)} and \code{free()}
 closures. For sparse Cholesky/LDLT/LU the input must be square; for sparse QR
-it must have at least as many rows as columns. Cholesky expects a full
-symmetric positive-definite sparse matrix (both triangles stored).
+it must have at least as many rows as columns. Cholesky and LDLT read
+only the lower triangle (diagonal included) of a symmetric/Hermitian input;
+strictly-upper entries are ignored, so either the full matrix or its lower
+triangle may be passed (upper-triangle-only storage is rejected). LDLT is
+unpivoted, so an indefinite matrix with a zero pivot fails as singular.
 
 \code{solve(F, b)} (also available as \code{F$solve(b)} and via
 \code{jabr_ldiv(F, b)}) returns the solution vector or matrix.

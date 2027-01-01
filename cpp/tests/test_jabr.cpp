@@ -311,12 +311,43 @@ static void testSparse() {
                                                  std::vector<double>{1.0});
         },
         Status::InvalidArgument, "sparse triplet row out of range");
+    {
+        // Unsorted rows are sorted (values permuted along) on the copy.
+        const std::vector<std::size_t> urows = {1, 0, 1, 0};
+        SparseMatrixF64 uns(2, 2, std::vector<std::size_t>{0, 2, 4}, urows,
+                            std::vector<double>{1.0, 4.0, 3.0, 1.0});
+        check(uns.rowval() == (std::vector<std::size_t>{0, 1, 0, 1}) &&
+                  uns.nzval() == (std::vector<double>{4.0, 1.0, 1.0, 3.0}) && urows[0] == 1,
+              "sparse unsorted rows sorted");
+        SparseLUFactor<double> ulu(uns);
+        VectorF64 ux = ulu.solve(VectorF64{5, 4});
+        check(max_residual(uns.to_dense(), ux, VectorF64{5, 4}) < 1e-12, "sparse unsorted solve");
+    }
     expect_error(
         [&] {
-            (void)SparseMatrixF64(2, 1, std::vector<std::size_t>{0, 2},
-                                  std::vector<std::size_t>{1, 0}, std::vector<double>{1.0, 1.0});
+            (void)SparseMatrixF64(2, 1, std::vector<std::size_t>{0, 3},
+                                  std::vector<std::size_t>{1, 0, 1},
+                                  std::vector<double>{1.0, 1.0, 1.0});
         },
-        Status::InvalidArgument, "sparse unsorted row indices");
+        Status::InvalidArgument, "sparse duplicate row indices");
+    {
+        // Lower-only input equals the full matrix; upper-only is rejected;
+        // unchecked Cholesky of an indefinite matrix reports info.
+        SparseMatrixF64 lower(2, 2, std::vector<std::size_t>{0, 2, 3},
+                              std::vector<std::size_t>{0, 1, 1}, std::vector<double>{4, 1, 3});
+        SparseCholeskyFactor<double> lch(lower);
+        VectorF64 lx = lch.solve(VectorF64{5, 4});
+        check(max_residual(MatrixF64{{4, 1}, {1, 3}}, lx, VectorF64{5, 4}) < 1e-12,
+              "sparse cholesky lower-only");
+        SparseMatrixF64 upper(2, 2, std::vector<std::size_t>{0, 1, 3},
+                              std::vector<std::size_t>{0, 0, 1}, std::vector<double>{4, 1, 3});
+        expect_error([&] { (void)SparseCholeskyFactor<double>(upper); }, Status::InvalidArgument,
+                     "sparse cholesky upper-only rejected");
+        SparseMatrixF64 indef(2, 2, std::vector<std::size_t>{0, 1, 2},
+                              std::vector<std::size_t>{0, 1}, std::vector<double>{1, -1});
+        SparseCholeskyFactor<double> unchecked(indef, false);
+        check(!unchecked.success() && unchecked.info() == 2, "sparse unchecked cholesky info");
+    }
     expect_error(
         [&] {
             (void)SparseMatrixF64(2, 2, std::vector<std::size_t>{0, 1}, std::vector<std::size_t>{0},

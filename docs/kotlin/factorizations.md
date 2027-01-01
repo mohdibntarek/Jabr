@@ -1,4 +1,4 @@
-# Dense factorizations (Kotlin)
+# Factorizations (Kotlin)
 
 `Workspace` constructors return factor objects with Julia-style accessors,
 solves, reconstruction and determinants. Pivots and permutations are
@@ -75,5 +75,55 @@ Workspace().use { ws ->
 `isNoConvergence()` set. `ws.solve(a, b)` uses LU with
 partial pivoting and throws on dimension errors or singular input; check
 `factor.success()`/`info()` for the exact first failing pivot.
+
+## Sparse factorizations
+
+Kotlin uses the Java classes directly: `SparseCholeskyFactor`,
+`SparseLDLTFactor`, `SparseLUFactor` and `SparseQRFactor` (also
+`ws.sparseCholesky(a[, check])`, `ws.sparseLdlt(a)`, `ws.sparseLu(a)`,
+`ws.sparseQr(a)`) factor a double-precision `SparseMatrix` once into an opaque
+native handle and then solve any number of right-hand sides.
+
+**Input.** `SparseMatrix(rows, cols, colptr, rowval, values)` (`IntArray`,
+`IntArray`, `DoubleArray`) copies and validates 0-based CSC arrays: `colptr`
+has `cols + 1` entries starting at 0 and ending at `values.size`, and every
+row index is in `[0, rows)`. Row indices may be unsorted within a column; the
+copies are sorted (values permuted along), so the caller's arrays are never
+modified. A duplicate row index within a column throws
+`IllegalArgumentException`: entries are never summed.
+`SparseMatrix.fromDense(a)` keeps the nonzeros of a `Matrix`.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `SparseCholeskyFactor(a[, check])` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws `JabrException` (status 4) |
+| `SparseLDLTFactor(a)` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws with `isSingular()` even for a nonsingular indefinite matrix |
+| `SparseLUFactor(a)` | `A = P L U` | square, partial pivoting |
+| `SparseQRFactor(a)` | Householder QR | `rows() >= cols()`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Factors are `AutoCloseable` (use `use { }`); a `Cleaner` frees unclosed
+handles, and solving a closed factor throws. `solve(DoubleArray)` and
+`solve(Matrix)` (column by column) support repeated solves; `success()` and
+`info()` describe the factor. Failures throw `JabrException`. With
+`check = false`, Cholesky replaces non-positive pivots instead of failing:
+`info()` is the 1-based column of the first such pivot and `success()` is
+`false`; such a factor does not represent `A` and its solves are meaningless.
+
+```kotlin
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+val a = SparseMatrix(3, 3, intArrayOf(0, 2, 4, 5), intArrayOf(0, 1, 1, 2, 2),
+    doubleArrayOf(4.0, 1.0, 4.0, 1.0, 4.0))
+SparseCholeskyFactor(a).use { chol ->
+    println(chol.solve(doubleArrayOf(1.0, 2.0, 3.0)).contentToString()) // [0.1786, 0.2857, 0.6786]
+}
+
+val t = SparseMatrix(4, 2, intArrayOf(0, 4, 7), intArrayOf(0, 1, 2, 3, 1, 2, 3),
+    doubleArrayOf(1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0))
+SparseQRFactor(t).use { qr ->
+    println(qr.solve(doubleArrayOf(1.0, 2.0, 2.0, 4.0)).contentToString()) // least squares: [0.9, 0.9]
+}
+
+val d = SparseMatrix(2, 2, intArrayOf(0, 1, 2), intArrayOf(0, 1), doubleArrayOf(1.0, -1.0))
+SparseCholeskyFactor(d, false).use { u -> println("${u.info()} ${u.success()}") } // 2 false
+```
 
 Next: [NumPy-style API](numpy.md).

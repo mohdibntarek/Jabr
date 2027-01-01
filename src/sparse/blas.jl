@@ -103,13 +103,7 @@ function _generic_syrk!(C::AbstractMatrix, A::AbstractMatrix, α, β)
     return C
 end
 function _syrk!(C::AbstractMatrix, A::AbstractMatrix, α, β)
-    if eltype(C) === eltype(A)
-        try
-            syrk!(C, A, α, β; uplo=:L, trans=:N)
-            return C
-        catch
-        end
-    end
+    eltype(C) === eltype(A) && return syrk!(C, A, α, β; uplo=:L, trans=:N)
     return _generic_syrk!(C, A, α, β)
 end
 
@@ -128,26 +122,18 @@ function _generic_herk!(C::AbstractMatrix, A::AbstractMatrix, α, β)
 end
 function _herk!(C::AbstractMatrix, A::AbstractMatrix, α, β)
     if eltype(C) === eltype(A) && isreal(α) && isreal(β)
-        try
-            herk!(C, A, real(α), real(β); uplo=:L, trans=:N)
-            return C
-        catch
-        end
+        return herk!(C, A, real(α), real(β); uplo=:L, trans=:N)
     end
     return _generic_herk!(C, A, α, β)
 end
 
 function _jul_syrk_lower!(α, A::AbstractMatrix{T}, β, C::AbstractMatrix{T}) where {T}
     if T <: BlasFloat
-        try
-            if T <: Complex
-                (isreal(α) && isreal(β)) || return _generic_herk!(C, A, α, β)
-                herk!(C, A, real(T(α)), real(T(β)); uplo=:L, trans=:N)
-            else
-                syrk!(C, A, T(α), T(β); uplo=:L, trans=:N)
-            end
-            return C
-        catch
+        if T <: Complex
+            (isreal(α) && isreal(β)) || return _generic_herk!(C, A, α, β)
+            return herk!(C, A, real(T(α)), real(T(β)); uplo=:L, trans=:N)
+        else
+            return syrk!(C, A, T(α), T(β); uplo=:L, trans=:N)
         end
     end
     return T <: Complex ? _generic_herk!(C, A, α, β) : _generic_syrk!(C, A, α, β)
@@ -175,24 +161,14 @@ function _jul_trsm_right_lower_trans!(
     X::AbstractMatrix{T}, Ld::AbstractMatrix{T}; unit_diag::Bool=false
 ) where {T}
     (size(X, 1) == 0 || size(X, 2) == 0) && return X
-    try
-        trsm!(
-            Ld, X; side=:R, uplo=:L, transa=T <: Complex ? :C : :T, diag=unit_diag ? :U : :N
-        )
-        return X
-    catch
-    end
-    return _rdiv_upper_adj!(X, Ld; unit_diag=unit_diag)
+    return trsm!(
+        Ld, X; side=:R, uplo=:L, transa=T <: Complex ? :C : :T, diag=unit_diag ? :U : :N
+    )
 end
 function _jul_gemm_nt!(
     α, A::AbstractMatrix{T}, B::AbstractMatrix{T}, β, C::AbstractMatrix{T}
 ) where {T}
-    try
-        gemm!(C, A, adjoint(B), α, β)
-        return C
-    catch
-    end
-    return _generic_mul!(C, A, adjoint(B), α, β)
+    return gemm!(C, A, adjoint(B), α, β)
 end
 @inline function _jul_nb_chol(::Type{T}, n::Int=0) where {T}
     if T === Float64
@@ -369,13 +345,12 @@ function _resolve_blas(blas)
 end
 
 function _smul!(C, A, B, α=one(eltype(C)), β=zero(eltype(C)))
-    if C isa AbstractMatrix && A isa AbstractMatrix && B isa AbstractMatrix
-        try
-            gemm!(C, A, B, α, β)
-            return C
-        catch
-            # views with vector adjoints or other wrappers fall back
-        end
+    if C isa AbstractMatrix &&
+        A isa AbstractMatrix &&
+        B isa AbstractMatrix &&
+        eltype(A) === eltype(C) &&
+        eltype(B) === eltype(C)
+        return gemm!(C, A, B, α, β)
     end
     _generic_mul!(C, A, B, α, β)
     return C
@@ -407,8 +382,14 @@ function _generic_mul!(C, A, B, α, β)
                 b = B isa AbstractVector ? B[l] : B[l, j]
                 s += a * b
             end
-            old = C isa AbstractVector ? C[i] : C[i, j]
-            v = iszero(β) ? α * s : α * s + β * old
+            # β == 0 must not read `C` (BLAS semantics): it may be
+            # uninitialized, which for non-isbits scalars (`BigFloat`) is an
+            # undefined reference.
+            v = if iszero(β)
+                α * s
+            else
+                α * s + β * (C isa AbstractVector ? C[i] : C[i, j])
+            end
             if C isa AbstractVector
                 C[i] = v
             else

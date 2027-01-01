@@ -36,7 +36,11 @@ def _check_shape(shape):
 
 
 def _canonicalize_csc(data, indices, indptr, rows, cols):
-    """Validate CSC structure and sort/coalesce columns into canonical form."""
+    """Validate CSC structure and sort columns into canonical form.
+
+    Unsorted row indices are sorted (values permuted along, on copies);
+    duplicate row indices within a column raise :class:`InvalidArgument`.
+    """
     data = np.asarray(data)
     indices = np.asarray(indices)
     indptr = np.asarray(indptr)
@@ -89,36 +93,26 @@ def _canonicalize_csc(data, indices, indptr, rows, cols):
                 break
 
     if need_sort:
-        new_data = []
-        new_rows = []
-        new_ptr = np.empty(cols + 1, dtype=np.int64)
-        new_ptr[0] = 0
-        total = 0
+        new_data = np.empty_like(data)
+        new_rows = np.empty_like(row)
         for j in range(cols):
             start = int(ptr[j])
             end = int(ptr[j + 1])
             if end > start:
                 seg_rows = row[start:end]
-                seg_data = data[start:end]
                 order = np.argsort(seg_rows, kind="stable")
                 sorted_rows = seg_rows[order]
-                sorted_data = seg_data[order]
-                keep = np.empty(sorted_rows.size, dtype=bool)
-                keep[0] = True
-                keep[1:] = sorted_rows[1:] != sorted_rows[:-1]
-                starts = np.flatnonzero(keep)
-                uniq_rows = sorted_rows[starts]
-                if uniq_rows.size == sorted_rows.size:
-                    uniq_data = sorted_data
-                else:
-                    uniq_data = np.add.reduceat(sorted_data, starts)
-                new_rows.append(uniq_rows)
-                new_data.append(uniq_data)
-                total += int(uniq_rows.size)
-            new_ptr[j + 1] = total
-        data = np.concatenate(new_data) if new_data else np.empty(0, dtype=data.dtype)
-        row = np.concatenate(new_rows) if new_rows else np.empty(0, dtype=np.int64)
-        ptr = new_ptr
+                dup = np.flatnonzero(sorted_rows[1:] == sorted_rows[:-1])
+                if dup.size:
+                    raise InvalidArgument(
+                        f"CSC column {j} has duplicate row index "
+                        f"{int(sorted_rows[dup[0]])}; duplicate entries are "
+                        "rejected, not summed"
+                    )
+                new_rows[start:end] = sorted_rows
+                new_data[start:end] = data[start:end][order]
+        data = new_data
+        row = new_rows
 
     return (
         np.ascontiguousarray(data),
@@ -143,7 +137,9 @@ class SparseCSC:
         Matrix shape; an integer creates a square matrix.
 
     The structure is validated and each column is canonicalized to strictly
-    ascending row indices (duplicate entries are summed).  ``values``,
+    ascending row indices: unsorted rows are sorted (values permuted along,
+    without mutating the inputs) and duplicate row indices within a column
+    raise :class:`jabr.InvalidArgument`.  ``values``,
     ``rowval`` and ``colptr`` are aliases for ``data``, ``indices`` and
     ``indptr`` respectively.
     """

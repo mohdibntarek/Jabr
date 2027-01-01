@@ -54,4 +54,4 @@ call ws%axpy(2.0_c_double, x, y)
 Invalid arguments or dimension mismatches report the status and terminate
 with `error stop`; check `factor%success()` for factorization results.
 
-Next: [Dense factorizations](factorizations.md).
+Next: [Factorizations](factorizations.md).

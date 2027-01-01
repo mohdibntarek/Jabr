@@ -187,6 +187,96 @@ arithmetic exactly. Each takes `t = f80` or `t = f128`:
 alignment of a scalar type by name. `jabr_has_type(name)` returns nonzero if
 the scalar type's kernel API is compiled into the library.
 
+## Sparse factorizations
+
+Sparse direct factorizations take a compressed sparse column (CSC) matrix and
+return an opaque factor handle for repeated solves. Like the rest of the ABI
+they exist once per compiled scalar type, prefixed `jabr_<t>_`. For `f64` in
+native builds they run the optimized sparse kernels (fill-reducing
+orderings, supernodal and multifrontal factorizations, and block triangular
+KLU-style LU); the other scalar types and the WebAssembly build use the
+generic kernels of the Zig `jabr.sparse` module. Every language binding wraps
+these functions.
+
+**Descriptor.** A `jabr_sparse_csc {data, colptr, rowval, rows, cols, nnz}`
+borrows caller-owned arrays for the duration of the call; factors keep no
+reference to them and never modify the values. Indices are 0-based `size_t`:
+
+- `colptr` has `cols + 1` entries, starts at `colptr[0] == 0`, never
+  decreases, and ends at `colptr[cols] == nnz`; column `j` occupies
+  positions `colptr[j]` to `colptr[j+1] - 1` of `rowval` and `data`.
+- `rowval` holds `nnz` row indices, each `< rows` and strictly ascending
+  within a column (sorted, no duplicates).
+- `data` holds `nnz` values of the scalar type `T`.
+- `rowval` and `data` may be NULL when `nnz == 0`; `colptr` may not.
+
+Any violation returns `JABR_INVALID_ARGUMENT` before factorization starts.
+Explicitly stored zeros are allowed, but duplicate entries must be summed by
+the caller.
+
+| Function | Operation |
+|---|---|
+| `sparse_cholesky_factor(a, check, out, info)` | Cholesky `L Lᴴ` of a symmetric/Hermitian positive definite `A` |
+| `sparse_ldlt_factor(a, out, info)` | unpivoted `L D Lᴴ` of a symmetric/Hermitian `A` |
+| `sparse_lu_factor(a, out, info)` | LU with row pivoting of a square `A` |
+| `sparse_qr_factor(a, out, info)` | Householder QR for least-squares solves (minimum-norm solves when wide, see below) |
+| `sparse_factor_solve(factor, b, x)` | solve with any of the factors above |
+| `sparse_factor_free(factor)` | release a factor handle (NULL is ignored) |
+
+The exact signatures are declared by `JABR_DECLARE_SPARSE_FACTORIZATIONS` in
+`jabr.h`. Each constructor writes the new handle to `*out` (NULL on error)
+and a `size_t` to `*info`. Cholesky, LDLᵀ and LU need a square matrix and
+return `JABR_DIMENSION_MISMATCH` otherwise.
+
+**Lower triangle.** Cholesky and LDLᵀ read only the lower triangle (diagonal
+included) of `a` as a symmetric/Hermitian matrix, so either the lower
+triangle or the full matrix may be passed; strictly-upper entries are
+ignored. An input with strictly-upper but no strictly-lower entries
+(upper-triangle storage) returns `JABR_INVALID_ARGUMENT` instead of silently
+factoring its diagonal. LDLᵀ does no 2×2 or symmetric pivoting, so a zero
+pivot returns `JABR_SINGULAR` even for a nonsingular indefinite matrix.
+
+**Status and `info`.** `info` is 0 on success. With `check != 0`, a
+non-positive Cholesky pivot returns `JABR_NOT_POSITIVE_DEFINITE`. As for the
+dense Cholesky, `check == 0` replaces a non-positive pivot `d` by `sqrt(|d|)`
+and returns `JABR_OK` with `info` set to the 1-based column of `a` (original
+numbering, not the permuted one) holding the first such pivot; the handle is
+then not a Cholesky factor of `a` and its solves are meaningless, so test
+`info`. A zero pivot in LDLᵀ or LU (including structurally singular
+matrices) and an exactly zero `R` pivot in QR return `JABR_SINGULAR`. QR is
+not rank revealing: numerically rank-deficient inputs are not detected.
+
+**QR shapes.** For `rows >= cols` the QR solve returns the least-squares
+solution. The minimum-norm solution of a wide system (`rows < cols`) is only
+available for `f64` in native (non-WebAssembly) builds; other types and the
+WebAssembly build return `JABR_DIMENSION_MISMATCH` for wide input. The
+language bindings expose only tall or square sparse QR (`rows >= cols`).
+
+**Solves.** `b` has `rows` entries and `x` has `cols` entries of `T` (both
+`n` for the square factors). Square solves may pass `b == x` to solve in
+place; otherwise `b` and `x` must not overlap.
+
+**Threads.** The sparse functions take no workspace or thread count and run
+single-threaded. Different matrices may be factored concurrently from
+different threads, and solves on one handle may run concurrently; freeing a
+handle must not race with its solves. Native `f64` builds cache symbolic
+analyses by exact sparsity pattern (`colptr`, `rowval` and dimensions), so
+refactoring a matrix with the same pattern and new values skips the ordering
+work; value-dependent choices such as pivots are always recomputed.
+
+```c
+/* A = [4 1 0; 1 4 1; 0 1 4], lower triangle only */
+size_t colptr[] = {0, 2, 4, 5}, rowval[] = {0, 1, 1, 2, 2};
+double vals[] = {4, 1, 4, 1, 4}, b[] = {1, 2, 3}, x[3];
+jabr_sparse_csc A = {vals, colptr, rowval, 3, 3, 5};
+void *f;
+size_t info;
+if (jabr_f64_sparse_cholesky_factor(&A, 1, &f, &info) == JABR_OK) {
+    jabr_f64_sparse_factor_solve(f, b, x);
+    jabr_f64_sparse_factor_free(f);
+}
+```
+
 ## Example
 
 ```c

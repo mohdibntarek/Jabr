@@ -69,4 +69,4 @@ Pass `threads = n` to supported BLAS-3 calls or construct `Workspace(n)`.
 Dimension mismatches and invalid options throw `JabrException`; inspect
 `status`/`info` for the native status code.
 
-Next: [Dense factorizations](factorizations.md).
+Next: [Factorizations](factorizations.md).

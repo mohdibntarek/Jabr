@@ -1,4 +1,4 @@
-# Dense factorizations (F#)
+# Factorizations (F#)
 
 `Workspace` constructors return F# factor wrappers with Julia-style
 accessors, solves, reconstruction and determinants. All pivots and
@@ -75,6 +75,55 @@ input are adjacent with the positive imaginary part first. With
 `k = min(m, n)`, the thin SVD has `U` of size `m × k` and `Vt` of size
 `k × n`.
 
-Next: [NumPy-style API](numpy.md).
+## Sparse factorizations
 
-Next: [Numpy](numpy.md).
+`LinearAlgebra.sparseCholesky`, `sparseCholeskyCheck`, `sparseLdlt`,
+`sparseLu` and `sparseQr` (also `ws.SparseCholesky(a[, check])`,
+`ws.SparseLdlt(a)`, `ws.SparseLu(a)`, `ws.SparseQr(a)`) factor a
+double-precision `SparseMatrix` once into an opaque native handle and then
+solve any number of right-hand sides.
+
+**Input.** `SparseMatrix(rows, cols, colPtr, rowVal, nzVal)` copies and
+validates 0-based CSC arrays: `colPtr` has `cols + 1` entries starting at 0 and
+ending at `nzVal.Length`, and every row index is in `[0, rows)`. Row indices
+may be unsorted within a column; the copies are sorted (values permuted along),
+so the caller's arrays are never modified. A duplicate row index within a
+column throws `JabrException` (status 4): entries are never summed.
+`SparseMatrix.FromTriplets(rows, cols, rowIdx, colIdx, values)` accepts entries
+in any order and does sum duplicates; `SparseMatrix.FromDense(a)` keeps the
+nonzeros of a `Matrix`.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `sparseCholesky a` / `sparseCholeskyCheck a check` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws (status 4) |
+| `sparseLdlt a` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws with `IsSingular` even for a nonsingular indefinite matrix |
+| `sparseLu a` | `A = P L U` | square, partial pivoting |
+| `sparseQr a` | Householder QR | `Rows >= Cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Factors implement `IDisposable` (`use`, `Dispose()` or `Close()`; a finalizer
+frees unclosed handles) and solving a disposed factor throws.
+`Solve(double[])`, `Solve(Matrix)` and `Solve(double[,])` (column by column)
+support repeated solves; `Success`, `Info`, `Rows` and `Cols` describe the
+factor. Failures throw `Jabr.JabrException`. With `check = false`, Cholesky
+replaces non-positive pivots instead of failing: `Info` is the 1-based column
+of the first such pivot and `Success` is `false`; such a factor does not
+represent `A` and its solves are meaningless.
+
+```fsharp
+open Jabr.FSharp
+
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+let a = SparseMatrix(3, 3, [| 0; 2; 4; 5 |], [| 0; 1; 1; 2; 2 |], [| 4.0; 1.0; 4.0; 1.0; 4.0 |])
+use chol = LinearAlgebra.sparseCholesky a
+printfn "%A" (chol.Solve([| 1.0; 2.0; 3.0 |])) // [|0.1786; 0.2857; 0.6786|]
+
+let t = SparseMatrix(4, 2, [| 0; 4; 7 |], [| 0; 1; 2; 3; 1; 2; 3 |], [| 1.0; 1.0; 1.0; 1.0; 1.0; 2.0; 3.0 |])
+use qr = LinearAlgebra.sparseQr t
+printfn "%A" (qr.Solve([| 1.0; 2.0; 2.0; 4.0 |])) // least squares: [|0.9; 0.9|]
+
+let d = SparseMatrix(2, 2, [| 0; 1; 2 |], [| 0; 1 |], [| 1.0; -1.0 |])
+use u = LinearAlgebra.sparseCholeskyCheck d false
+printfn "%d %b" u.Info u.Success // 2 false
+```
+
+Next: [NumPy-style API](numpy.md).
