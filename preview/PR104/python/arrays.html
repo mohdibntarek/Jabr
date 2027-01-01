@@ -383,7 +383,7 @@ PT = jabr.<span class="hl-type">PackedTriangular</span>(np.<span class="hl-fn">t
 </li>
 <li><p>Environment variables: <code>JABR_TYPES</code> &#40;comma-separated tags or <code>all</code>, default <code>all</code>&#41;, <code>JABR_ZIG</code> &#40;Zig executable&#41;, <code>JABR_LIB</code> &#40;explicit shared library&#41;, <code>JABR_AUTO_BUILD&#61;0</code> &#40;disable source-checkout auto-building&#41;, <code>JABR_REBUILD&#61;1</code> &#40;force rebuild on import&#41;, <code>JABR_NATIVE_DIR</code> &#40;override the <code>native/</code> directory&#41;.</p>
 </li>
-<li><p>Source checkouts with no library at all build automatically on first import when Zig 0.17&#43; is on <code>PATH</code>; installed wheels carry their platform&#39;s shared library in <code>jabr/_lib/</code>.</p>
+<li><p>Source checkouts with no library at all build automatically on first import with the pinned Zig &#40;downloaded once; <code>zig</code> on <code>PATH</code> with <code>JABR_ZIG_DOWNLOAD&#61;0</code>&#41;; installed wheels carry their platform&#39;s shared library in <code>jabr/_lib/</code>.</p>
 </li>
 </ul>
 </div>
