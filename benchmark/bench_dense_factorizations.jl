@@ -297,7 +297,8 @@ function run_worker(candidate, threads_list, types, sizes, reps)
             ),
         )
     end
-    isempty(rows) && error("worker $candidate produced no rows")
+    # A group can legitimately be empty (e.g. RecursiveFactorization only has
+    # real LU); a candidate with no rows at all is reported after the sweep.
     return rows
 end
 
@@ -318,6 +319,10 @@ let gi = 0
             append!(allrows, run_worker(cand, (th,), (T,), sizes, reps))
         end
     end
+end
+
+for cand in candidates
+    any(r -> r.candidate == cand, allrows) || error("candidate $cand produced no rows")
 end
 
 oporder = ["cholesky", "ldlt", "lu", "qr", "qr_pivot", "lq"]
