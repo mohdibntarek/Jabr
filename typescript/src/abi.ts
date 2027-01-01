@@ -334,17 +334,18 @@ export class WasmRuntime implements Runtime {
             const dataLen = ref.nnz * elementBytes(tag);
             const colptrBytes = (ref.cols + 1) * 4;
             const rowvalBytes = ref.nnz * 4;
+            // Checked before allocating so a short buffer leaks no WASM memory.
+            if (ref.data.byteLength < dataLen) {
+              throw new JabrError(
+                `sparse matrix data buffer has ${ref.data.byteLength} bytes, need ${dataLen}`,
+              );
+            }
             const dataPtr = this.alloc(dataLen);
             const colptrPtr = this.alloc(colptrBytes);
             const rowvalPtr = this.alloc(rowvalBytes);
             const descPtr = this.alloc(24);
             callArgs.push(descPtr);
             if (dataLen > 0) {
-              if (ref.data.byteLength < dataLen) {
-                throw new JabrError(
-                  `sparse matrix data buffer has ${ref.data.byteLength} bytes, need ${dataLen}`,
-                );
-              }
               const dst = new Uint8Array(this.exports.memory.buffer, dataPtr, dataLen);
               dst.set(new Uint8Array(ref.data.buffer, ref.data.byteOffset, dataLen));
             }

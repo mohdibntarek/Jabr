@@ -692,6 +692,27 @@ for (const target of ["frontend", "backend"]) {
     }
     FQ.free();
 
+    // 0x0 factors solve empty right-hand sides; nnz == 0 with n > 0 is
+    // singular (not positive definite) rather than a crash.
+    for (const factor of ["sparseCholesky", "sparseLDLT", "sparseLU", "sparseQR"]) {
+      const F0 = jabr[factor](jabr.sparse(0, 0, [0], [], []));
+      assert.equal(F0.solve([]).length, 0);
+      assert.deepEqual(F0.solve(jabr.colMajor(0, 3)).shape, [0, 3]);
+      F0.free();
+      const expected = factor === "sparseCholesky" ? PosDefError : SingularError;
+      assert.throws(() => {
+        const Fz = jabr[factor](jabr.sparse(2, 2, [0, 0, 0], [], []));
+        try {
+          Fz.solve([1, 1]);
+        } finally {
+          Fz.free();
+        }
+      }, expected);
+      const F2 = jabr[factor](jabr.sparse(2, 2, [0, 1, 2], [0, 1], [2, 3]));
+      assert.deepEqual(F2.solve(jabr.colMajor(2, 0)).shape, [2, 0]);
+      F2.free();
+    }
+
     // f32 and complex scalar types share the same bindings when compiled in.
     if (jabr.hasType("f32")) {
       const Sf = jabr.sparse(2, 2, [0, 2, 3], [0, 1, 1], new Float32Array([4, 1, 3]));
