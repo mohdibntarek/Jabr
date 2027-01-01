@@ -298,7 +298,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="markdown"><h1 id="kernel-design">Kernel design</h1>
 <p>This page describes the algorithms shared by the Julia and Zig BLAS-3 implementations: Goto/BLIS-style blocking, real and complex SIMD paths, generic scalar paths, and threading. For the public low-level API of each implementation, see <a href="low-level.html">Julia low-level kernels</a> and <a href="../zig/low-level.html">Zig low-level kernels</a>.</p>
 <h2 id="algorithm-structure">Algorithm structure</h2>
-<h3 id="real-simd-path-40float32float6441">Real SIMD path &#40;<code>Float32</code>/<code>Float64</code>&#41;</h3>
+<h3 id="real-simd-path-float32float64">Real SIMD path &#40;<code>Float32</code>/<code>Float64</code>&#41;</h3>
 <p>Both implementations use Goto/BLIS-style five-loop blocking for general matrices:</p>
 <ol>
 <li><p>Cache blocks are derived at comptime in Zig from the target architecture and cache hierarchy &#40;<code>native/src/blas3_config.zig</code>; <code>KC/MC/NC</code> tuned per type, with AVX2/AVX-512 register tiles&#41; and mirrored in Julia&#39;s typed blocking helpers &#40;<code>KC &#61; 256</code>; e.g. f64 <code>MC &#61; 480, NC &#61; 4080</code>, f32 <code>MC &#61; 960, NC &#61; 4080</code>, complex <code>MC &#61; 240/639</code>&#41;. Both use a 64-wide TRSM block &#40;<code>NB_TRSM &#61; 64</code>&#41; for triangular updates.</p>

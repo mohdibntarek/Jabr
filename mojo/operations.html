@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Mojo · Chapter 04</div>
-<div class="markdown"><h1 id="operations-and-blas-40mojo41">Operations and BLAS &#40;Mojo&#41;</h1>
+<div class="markdown"><h1 id="operations-and-blas-mojo">Operations and BLAS &#40;Mojo&#41;</h1>
 <h2 id="workspace">Workspace</h2>
 <p><code>Workspace</code> owns a libjabr workspace and releases it in <code>__deinit__</code>: <code>Workspace&#40;max_threads&#61;1&#41;</code> creates one with a thread limit; <code>max_threads&#40;&#41;</code> reports it. A workspace is single-caller: use one per thread for concurrent work.</p>
 <pre><code class="language-mojo"><span class="hl-keyword">from</span> jabr <span class="hl-keyword">import</span> <span class="hl-type">Workspace</span>, array

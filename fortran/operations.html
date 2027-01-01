@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Fortran · Chapter 04</div>
-<div class="markdown"><h1 id="operations-and-blas-40fortran41">Operations and BLAS &#40;Fortran&#41;</h1>
+<div class="markdown"><h1 id="operations-and-blas-fortran">Operations and BLAS &#40;Fortran&#41;</h1>
 <h2 id="workspace-lifecycle">Workspace lifecycle</h2>
 <p>Module <code>jabr</code> provides <code>workspace</code> with <code>init&#40;&#91;max_threads&#93;&#41;</code>, <code>destroy&#40;&#41;</code>, <code>is_initialized&#40;&#41;</code> and <code>max_threads&#40;&#41;</code>. <code>max_threads</code> defaults to 1; pass the desired thread count to <code>init</code>. Always call <code>destroy&#40;&#41;</code> when finished.</p>
 <pre><code class="language-fortran"><span class="hl-keyword">use</span>, <span class="hl-keyword">intrinsic</span> :: iso_c_binding, <span class="hl-keyword">only</span>: c_double

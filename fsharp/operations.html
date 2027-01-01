@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">F# · Chapter 04</div>
-<div class="markdown"><h1 id="operations-and-blas-40f41">Operations and BLAS &#40;F#&#41;</h1>
+<div class="markdown"><h1 id="operations-and-blas-f">Operations and BLAS &#40;F#&#41;</h1>
 <h2 id="workspace-lifecycle">Workspace lifecycle</h2>
 <p><code>Workspace</code> owns a libjabr workspace and implements <code>IDisposable</code>. Use <code>use</code> to release native memory deterministically; <code>Workspace&#40;&#41;</code> defaults to one thread and <code>Workspace&#40;maxThreads&#41;</code> sets the limit. <code>MaxThreads</code> reports it, and <code>Raw</code> exposes the complete C# workspace surface.</p>
 <pre><code class="language-fsharp"><span class="hl-keyword">open</span> <span class="hl-type">Jabr</span>

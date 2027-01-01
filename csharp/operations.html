@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">C# · Chapter 04</div>
-<div class="markdown"><h1 id="operations-and-blas-40c--net41">Operations and BLAS &#40;C# / .NET&#41;</h1>
+<div class="markdown"><h1 id="operations-and-blas-c--net">Operations and BLAS &#40;C# / .NET&#41;</h1>
 <h2 id="workspace-lifecycle">Workspace lifecycle</h2>
 <p><code>Workspace</code> owns a libjabr workspace and implements <code>IDisposable</code>; use <code>using var ws &#61; new Workspace&#40;2&#41;;</code> to release it deterministically. <code>new Workspace&#40;&#41;</code>/<code>new Workspace&#40;0&#41;</code> uses available processors &#40;at least 1&#41;, <code>MaxThreads</code> reports the limit and <code>Close&#40;&#41;</code>/<code>Dispose&#40;&#41;</code> frees it. A workspace serves one call at a time: use one per thread for concurrent work.</p>
 <h2 id="products-and-linear-algebra-helpers">Products and linear algebra helpers</h2>

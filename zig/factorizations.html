@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices, vectors and views</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#high-level-factor-objects">High-level factor objects</a><a href="#raw-descriptor-layer">Raw descriptor layer</a><a href="#index-bases">Index bases</a><a href="#generic-scalars">Generic scalars</a><a href="#algorithms">Algorithms</a><a href="#sparse-factorizations-40jabrsparse41">Sparse factorizations &#40;<code>jabr.sparse</code>&#41;</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#high-level-factor-objects">High-level factor objects</a><a href="#raw-descriptor-layer">Raw descriptor layer</a><a href="#index-bases">Index bases</a><a href="#generic-scalars">Generic scalars</a><a href="#algorithms">Algorithms</a><a href="#sparse-factorizations-jabrsparse">Sparse factorizations &#40;<code>jabr.sparse</code>&#41;</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="sugar.html"><span class="n">06</span><span>Explicit BLAS calls</span></a></li>
 <li><a href="low-level.html"><span class="n">07</span><span>Low-level kernels</span></a></li>
@@ -402,7 +402,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 </ul>
 <p>Factorization panel/level-1 helpers use the target architecture&#39;s SIMD lane width &#40;<code>blas3_config.arch</code>&#41; for real and complex axpy, fused pair updates, scale, dot-product, reflector and norm-reduction kernels, with a generic scalar path for custom types. Recursive Cholesky runs its small off-diagonal TRSM and rank-k updates serially, where waking the worker pool would cost more than the update itself. Factorization outputs are dense column-major matrices, matching the C ABI contract. No host BLAS or LAPACK kernels are called.</p>
-<h2 id="sparse-factorizations-40jabrsparse41">Sparse factorizations &#40;<code>jabr.sparse</code>&#41;</h2>
+<h2 id="sparse-factorizations-jabrsparse">Sparse factorizations &#40;<code>jabr.sparse</code>&#41;</h2>
 <p><code>native/src/sparse.zig</code> adds comptime-generic sparse direct factorizations over compressed sparse columns. It is independent of the dense matrix entry points and is available as <code>jabr.sparse</code>:</p>
 <ul>
 <li><p><code>SparseMatrixView&#40;T&#41;</code> describes a CSC matrix &#40;column pointer, row indices, values&#41;; <code>SparseMatrix&#40;T&#41;</code> is the owned helper.</p>

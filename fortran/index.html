@@ -330,6 +330,7 @@ ctest <span class="hl-flag">--test-dir</span> fortran-build-lf <span class="hl-f
 </li>
 </ol>
 <p>Environment controls: <code>JABR_LIB</code>, <code>JABR_TYPES</code>, <code>JABR_ZIG</code>, <code>JABR_NATIVE_DIR</code>, <code>JABR_AUTO_BUILD</code> &#40;<code>0</code>/<code>false</code> disables automatic compilation&#41;, and <code>JABR_REBUILD</code> &#40;<code>1</code>/<code>true</code> forces a rebuild&#41;. If a needed rebuild fails &#40;including when Zig is missing&#41;, loading stops with an error rather than using the existing, older library; with automatic builds disabled an existing library is used as is, unless it lacks a scalar type that an explicit <code>JABR_TYPES</code> requests. Platform filenames and Zig&#39;s host/os selection handle x86-64, aarch64, RISC-V and other architectures.</p>
+<p>The default sibling <code>../native</code> tree is used &#40;built or linked&#41; only when no other user could have planted or replaced it: the resolved tree, its parent and every directory above them must be owned by you or root and not writable by other users &#40;a sticky directory such as <code>/tmp</code> above the parent is fine&#41;, as in the other bindings; otherwise configuration stops. On Windows it is never used automatically. Set <code>JABR_NATIVE_DIR</code> or <code>JABR_LIB</code> to choose a tree or library explicitly.</p>
 <h2 id="learn-the-api">Learn the API</h2>
 <ul>
 <li><p><a href="matrices.html">Matrices and vectors</a>: construction, indexing, conversions and basic matrix operations.</p>
@@ -344,7 +345,7 @@ ctest <span class="hl-flag">--test-dir</span> fortran-build-lf <span class="hl-f
 </li>
 </ul>
 <h2 id="license">License</h2>
-<p>This wrapper and Jabr are MIT-licensed &#40;see <a href="../../fortran/LICENSE">LICENSE</a>&#41;.</p>
+<p>This wrapper and Jabr are MIT-licensed &#40;see <a href="https://github.com/mohdibntarek/Jabr/blob/main/fortran/LICENSE">LICENSE</a>&#41;.</p>
 </div>
 
 </article>
