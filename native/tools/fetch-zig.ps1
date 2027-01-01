@@ -12,9 +12,19 @@
 #   JABR_CACHE_DIR        cache directory (default: %LOCALAPPDATA%\jabr)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Messages in UTF-8 too. Setting this throws without a console (e.g. a
+# detached process); the messages then just use the console's code page.
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+
 # Callers decode the printed path as UTF-8 (a user profile path may not be
-# ASCII); no byte-order mark, which would become part of the path.
-[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+# ASCII), so it is written as UTF-8 bytes, without a byte-order mark (which
+# would become part of the path) and whatever the console's encoding.
+function Write-Path([string]$path) {
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes("$path`n")
+    $stdout = [Console]::OpenStandardOutput()
+    $stdout.Write($bytes, 0, $bytes.Length)
+    $stdout.Flush()
+}
 
 function Fail([string]$message, [int]$code = 1) {
     [Console]::Error.WriteLine("fetch-zig: $message")
@@ -93,7 +103,7 @@ if (Test-Path -LiteralPath $zig -PathType Leaf) {
     Assert-Trusted $cache
     Assert-Trusted $dest
     Assert-Trusted $zig
-    Write-Output $zig
+    Write-Path $zig
     exit 0
 }
 
@@ -132,16 +142,23 @@ try {
     [Console]::Error.WriteLine("fetch-zig: downloading Zig $version for $platform (about 100 MB) into $cache")
     $file = Join-Path $work $archive
     $ok = $false
+    $lastError = 'no source was tried'
     foreach ($url in $sources) {
         try {
             # A source that stalls is abandoned after 30 minutes.
             Invoke-WebRequest -UseBasicParsing -TimeoutSec 1800 -Uri $url -OutFile $file
-        } catch { continue }
+        } catch {
+            # Shown if every source fails, so a network problem (proxy,
+            # certificates) is visible.
+            $lastError = "${url}: $_"
+            continue
+        }
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
         if ($got -eq $sha) { $ok = $true; break }
         [Console]::Error.WriteLine("fetch-zig: $url has the wrong SHA-256 ($got); trying the next source")
+        $lastError = "$url had the wrong SHA-256"
     }
-    if (-not $ok) { Fail "could not download a verified $archive; check the network, or install Zig $version and set JABR_ZIG" }
+    if (-not $ok) { Fail "could not download a verified $archive (last error: $lastError); check the network, or install Zig $version and set JABR_ZIG" }
 
     $x = Join-Path $work 'x'
     Expand-Archive -LiteralPath $file -DestinationPath $x
@@ -157,7 +174,11 @@ try {
     $waited = 0
     while ($true) {
         try { [void][IO.Directory]::CreateDirectory($cache); New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null; break } catch {
-            if ($waited -ge 120) { Fail "$lock has been held for two minutes; if no other Jabr build is fetching Zig, delete it and retry" }
+            if ($waited -ge 120) {
+                # Not held, but it cannot be created: report why.
+                if (-not (Test-Path -LiteralPath $lock)) { Fail "could not create the lock ${lock}: $_" }
+                Fail "$lock has been held for two minutes; if no other Jabr build is fetching Zig, delete it and retry"
+            }
             Start-Sleep -Seconds 1
             $waited++
         }
@@ -175,4 +196,4 @@ try {
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output $zig
+Write-Path $zig

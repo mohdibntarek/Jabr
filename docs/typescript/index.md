@@ -150,9 +150,10 @@ npm run build:zig -- --types=f32,f64   # rebuild WASM and native lib for selecte
 JABR_TYPES=f32,f64 npm run build       # same, via environment
 ```
 
-If Zig is not installed, `npm run build` keeps the checked-in WASI module and
-only rebuilds the JavaScript/TypeScript output. `JABR_ZIG` selects a Zig
-executable by path. TypeScript/JavaScript sources are formatted with Prettier
+`npm run build` uses the pinned Zig (downloaded once, like the install step);
+a failed download fails the build. Only with `JABR_ZIG_DOWNLOAD=0` and no Zig
+0.17+ on `PATH` does it keep the checked-in WASI module and rebuild just the
+JavaScript/TypeScript output. `JABR_ZIG` selects a Zig executable by path. TypeScript/JavaScript sources are formatted with Prettier
 (`npm run format`, checked in CI by `npm run format:check`). The WASI build uses Zig's `wasm32-wasi` target with
 `single_threaded = true`; the native build uses `zig build lib` and produces
 `libjabr.so`/`libjabr.dylib`/`libjabr.dll` for the host.

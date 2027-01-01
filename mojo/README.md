@@ -13,6 +13,7 @@ remain available through the C ABI in `native/include/jabr.h`.
 - **Mojo 1.3+** (`mojo` in `PATH`, or set `JABR_MOJO`)
 - No Zig install needed: the first build downloads the pinned Zig release
   (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
+  Zig 0.17+, and `JABR_ZIG_DOWNLOAD=0` the `zig` on `PATH`
 - **Git 2.29+** to clone the repository (SHA-256 object format)
 
 From the repository root:

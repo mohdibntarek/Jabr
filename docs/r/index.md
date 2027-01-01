@@ -75,14 +75,17 @@ Build controls:
 
 | Environment variable | Meaning |
 |---|---|
-| `JABR_ZIG` | Path to the `zig` binary (default: `zig` on `PATH`) |
+| `JABR_ZIG` | Path to the `zig` binary (default: the Zig release Jabr pins, downloaded once) |
+| `JABR_ZIG_DOWNLOAD` | Set to `0` to use the `zig` on `PATH` instead of downloading the pinned release |
+| `JABR_CACHE_DIR` | Where the pinned Zig is kept (default: the user cache directory); it must be a directory only you can write to |
 | `JABR_LIB` | Use a prebuilt static `libjabr.a` instead of compiling |
 | `JABR_R_TYPES` / `JABR_TYPES` | Scalar types to compile (default `all`; `f64` and `c64` are always included in custom lists) |
 | `JABR_NATIVE_DIR` | Use a different Jabr `native/` source directory |
 | `JABR_REBUILD` | Set to `1` to force `zig build lib` even if a fresh `libjabr.a` exists |
 
-If Zig is missing or older than 0.17, `configure` stops with a message
-explaining how to set `JABR_ZIG` or `JABR_LIB`. `jabr_version()`,
+If the pinned Zig cannot be downloaded, or the Zig in use is missing or older
+than 0.17, `configure` stops with a message explaining how to set `JABR_ZIG` or
+`JABR_LIB`. `jabr_version()`,
 `jabr_available_types()` and `jabr_has_type("f64")` report the loaded library.
 
 ## 2. Try your first matrix product

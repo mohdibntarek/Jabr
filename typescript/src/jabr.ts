@@ -4587,7 +4587,37 @@ async function pinnedZig(nativeDir: string): Promise<string | undefined> {
         "installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH",
     );
   }
+  // fetch-zig always prints an absolute path; anything else is not run.
+  if (!pm.isAbsolute(found)) {
+    throw new JabrError(`${script} printed ${JSON.stringify(found)}, not an absolute Zig path`);
+  }
   return found;
+}
+
+/**
+ * On Windows, a bare command name looked up on PATH only (absolute entries),
+ * or undefined when none has it. Otherwise the runtime may look in the current
+ * directory first (Node's libuv does), which may hold a planted zig.exe.
+ */
+async function windowsPathLookup(name: string): Promise<string | undefined> {
+  const fs = await importNodeFs();
+  const pm = await importNodePath();
+  if (!fs || !pm?.win32) return undefined;
+  const env = (globalThis as any).process?.env ?? {};
+  const exts = /\.[^.]+$/.test(name) ? [""] : [".exe", ".com"];
+  for (const raw of String(env.PATH ?? env.Path ?? "").split(";")) {
+    const dir = raw.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir || !pm.win32.isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const p = pm.win32.join(dir, name + ext);
+      try {
+        if (fs.statSync(p).isFile()) return p;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return undefined;
 }
 
 async function runZigBuild(
@@ -4653,6 +4683,13 @@ async function runZigBuild(
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
   };
+  if (detectOs() === "win32" && !/[\\/]/.test(zig)) {
+    const onPath = await windowsPathLookup(zig);
+    if (!onPath) {
+      notInstalled(Object.assign(new Error(`${zig} was not found on PATH`), { code: "ENOENT" }));
+    }
+    zig = onPath as string;
+  }
   if (g.Bun?.spawn) {
     let proc: any;
     try {
@@ -4702,13 +4739,10 @@ async function runZigBuild(
         child.stderr.on("data", (c: string) => {
           tail = (tail + c).slice(-8000);
         });
-        let failed: any;
-        child.on("error", (error: any) => {
-          failed = error;
-        });
-        child.on("close", (status: number | null) =>
-          resolve({ error: failed, status, stderr: tail }),
-        );
+        // Settled by the first of the two: Node emits 'close' after a spawn
+        // 'error', but not every runtime's node:child_process may.
+        child.on("error", (error: any) => resolve({ error, status: null, stderr: tail }));
+        child.on("close", (status: number | null) => resolve({ status, stderr: tail }));
       },
     );
     if (res.error) notInstalled(res.error);

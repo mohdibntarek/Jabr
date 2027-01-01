@@ -229,6 +229,38 @@ function _zig_download_settings()
     return join((get(ENV, k, "") for k in ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR")), " ")
 end
 
+# Whether `ENV["JABR_ZIG_DOWNLOAD"]` allows downloading the pinned Zig. Read
+# here rather than taken from the script's exit status 3, which another
+# failure could also produce; an invalid value is an error.
+function _zig_download_enabled()
+    raw = get(ENV, "JABR_ZIG_DOWNLOAD", "")
+    v = lowercase(strip(raw))
+    v in ("", "1", "true", "yes", "on") && return true
+    v in ("0", "false", "no", "off") && return false
+    return error(
+        "Jabr.Zig: JABR_ZIG_DOWNLOAD=\"$raw\" is not a boolean (use 1/true/yes/on or " *
+        "0/false/no/off)",
+    )
+end
+
+# `zig` on PATH, as an absolute path. Running a bare `zig` (or `Sys.which`)
+# would also look in the current directory on Windows, which may hold a
+# planted zig.exe; relative PATH entries (an empty one means the current
+# directory) are skipped for the same reason.
+function _zig_on_path()
+    name = Sys.iswindows() ? "zig.exe" : "zig"
+    for dir in split(get(ENV, "PATH", ""), Sys.iswindows() ? ';' : ':')
+        d = Sys.iswindows() ? strip(strip(dir), '"') : dir
+        (isempty(d) || !isabspath(d)) && continue
+        p = joinpath(d, name)
+        isfile(p) && (Sys.iswindows() || Sys.isexecutable(p)) && return String(p)
+    end
+    return error(
+        "Jabr.Zig: ENV[\"JABR_ZIG_DOWNLOAD\"] turns off downloading the pinned Zig, and no " *
+        "`zig` is on PATH; install Zig 0.17+ or set ENV[\"JABR_ZIG\"]",
+    )
+end
+
 # fetch-zig.sh / fetch-zig.ps1 could not provide the pinned Zig.
 struct _ZigFetchError <: Exception
     msg::String
@@ -240,10 +272,11 @@ Base.showerror(io::IO, e::_ZigFetchError) = print(io, e.msg)
 # reuses from the per-user cache or downloads, verified against the pinned
 # SHA-256, so every build uses the Zig version Jabr is tested with and
 # installing Jabr needs nothing beyond Julia. `ENV["JABR_ZIG_DOWNLOAD"] = "0"`
-# (exit status 3) uses `zig` on PATH instead. The script's messages go to stderr.
+# uses `zig` on PATH instead. The script's messages go to stderr.
 function _zig_executable()
     requested = strip(get(ENV, "JABR_ZIG", ""))
     isempty(requested) || return String(requested)
+    _zig_download_enabled() || return _zig_on_path()
     settings = _zig_download_settings()
     cached = _PINNED_ZIG[]
     # Fetched again after the settings change, or when the cached path has
@@ -268,13 +301,22 @@ function _zig_executable()
             "cannot be found; set ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary",
         )
         ps = joinpath(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        # A relative path would be looked up from the current directory.
+        (isabspath(ps) && isfile(ps)) || error(
+            "Jabr.Zig: $ps (which runs fetch-zig.ps1) was not found; set " *
+            "ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary",
+        )
         `$ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`
     else
-        `sh $script`
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an empty
+        # entry.
+        `/bin/sh $script`
     end
     out = IOBuffer()
-    proc = run(pipeline(ignorestatus(cmd); stdout=out, stderr=stderr))
-    proc.exitcode == 3 && return "zig"
+    # No stdin: Windows PowerShell can wait forever on one that stays open.
+    # Downloads are on (checked above), so any nonzero status, 3 included,
+    # is a failure.
+    proc = run(pipeline(ignorestatus(cmd); stdin=devnull, stdout=out, stderr=stderr))
     lines = split(strip(String(take!(out))), r"\r?\n"; keepempty=false)
     path = isempty(lines) ? "" : String(strip(last(lines)))
     if proc.exitcode != 0 || isempty(path)
@@ -286,6 +328,12 @@ function _zig_executable()
             ),
         )
     end
+    # Run from native/, so a relative path would name another file.
+    (isabspath(path) && isfile(path)) || throw(
+        _ZigFetchError(
+            "Jabr.Zig: fetch-zig printed $path, which is not an absolute path to a file"
+        ),
+    )
     _PINNED_ZIG[] = (settings, path)
     return path
 end

@@ -179,10 +179,14 @@ def _fetch_zig(native: Path):
         cmd = ["sh", str(script)]
     if not script.is_file():
         raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE)
     if proc.returncode == 3:
         return None
-    lines = proc.stdout.strip().splitlines()
+    # fetch-zig.ps1 writes UTF-8; fetch-zig.sh prints the path's raw bytes,
+    # which os.fsdecode maps back to the same path even if not valid UTF-8.
+    out = proc.stdout
+    out = out.decode("utf-8") if sys.platform.startswith("win") else os.fsdecode(out)
+    lines = out.strip().splitlines()
     if proc.returncode != 0 or not lines:
         raise RuntimeError(
             "getting the pinned Zig failed (see the fetch-zig messages above); "

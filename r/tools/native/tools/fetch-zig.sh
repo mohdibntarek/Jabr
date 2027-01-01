@@ -12,6 +12,8 @@
 #                         `zig` on PATH instead
 #   JABR_CACHE_DIR        cache directory (default: the user cache dir/jabr)
 set -u
+# No pathname expansion: mirror URLs from the network are word-split below.
+set -f
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 pins="$here/zig-pins.txt"
@@ -31,7 +33,8 @@ case "$(printf '%s' "${JABR_ZIG_DOWNLOAD:-}" | tr '[:upper:]' '[:lower:]' | tr -
 esac
 
 [ -f "$pins" ] || fail "missing $pins"
-version=$(awk '$1 == "version" { print $2 }' "$pins")
+# Tolerate CRLF line ends (a checkout with Git's autocrlf).
+version=$(awk '{ sub(/\r$/, "") } $1 == "version" { print $2 }' "$pins")
 [ -n "$version" ] || fail "no version in $pins"
 
 case "$(uname -s)" in
@@ -42,16 +45,24 @@ case "$(uname -s)" in
   OpenBSD) os=openbsd ;;
   *) fail "no Zig $version download is pinned for $(uname -s); install Zig $version and set JABR_ZIG" ;;
 esac
-case "$(uname -m)" in
+# FreeBSD's and NetBSD's `uname -m` names the board family (NetBSD reports
+# "evbarm" for both 32- and 64-bit ARM, FreeBSD "powerpc" for powerpc64le);
+# `uname -p` names the processor architecture there.
+case "$os" in
+  freebsd | netbsd) machine=$(uname -p) ;;
+  *) machine=$(uname -m) ;;
+esac
+case "$machine" in
   x86_64 | amd64) arch=x86_64 ;;
   aarch64 | arm64) arch=aarch64 ;;
-  armv6* | armv7* | arm) arch=arm ;;
+  # armv8l: a 32-bit ARM userland on a 64-bit kernel; earmv*: NetBSD.
+  armv6* | armv7* | armv8l | arm | earmv6* | earmv7*) arch=arm ;;
   riscv64) arch=riscv64 ;;
   ppc64le | powerpc64le) arch=powerpc64le ;;
   i386 | i486 | i586 | i686 | i86pc | x86) arch=x86 ;;
   loongarch64) arch=loongarch64 ;;
   s390x) arch=s390x ;;
-  *) arch=$(uname -m) ;;
+  *) arch=$machine ;;
 esac
 # A 64-bit kernel can run a 32-bit userland (e.g. 32-bit Raspberry Pi OS on
 # a 64-bit Pi kernel): uname reports the kernel, but the library must match
@@ -63,7 +74,7 @@ if [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
   esac
 fi
 platform="$arch-$os"
-line=$(awk -v p="$platform" '$1 == p { print $2, $3 }' "$pins")
+line=$(awk -v p="$platform" '{ sub(/\r$/, "") } $1 == p { print $2, $3 }' "$pins")
 [ -n "$line" ] || fail "no Zig $version download is pinned for $platform; install Zig $version and set JABR_ZIG"
 archive=${line%% *}
 sha=${line#* }
@@ -90,13 +101,18 @@ zig="$dest/zig"
 # (or root) owns and other users cannot write to is used: in a shared directory (e.g.
 # JABR_CACHE_DIR=/tmp/jabr) another user could plant a different `zig`.
 me=$(id -u)
+# find -H: a symlink given as the path (e.g. a ~/.cache linked to another
+# disk) is judged by the directory it points to, not by the link itself
+# (whose mode is 777 on Linux).
 unsafe() { # path: prints why it cannot be trusted, if it cannot
+  if [ ! -e "$1" ]; then
+    echo "it does not exist"
   # Owned by this user or root (a system-wide cache root installed).
-  if [ -n "$(find "$1" -maxdepth 0 ! -user "$me" ! -user 0 2>/dev/null)" ]; then
+  elif [ -n "$(find -H "$1" -maxdepth 0 ! -user "$me" ! -user 0 2>/dev/null)" ]; then
     echo "it is owned by another user"
-  elif [ -n "$(find "$1" -maxdepth 0 -perm -002 2>/dev/null)" ]; then
+  elif [ -n "$(find -H "$1" -maxdepth 0 -perm -002 2>/dev/null)" ]; then
     echo "other users can write to it"
-  elif [ -n "$(find "$1" -maxdepth 0 -perm -020 ! -group "$(id -g)" 2>/dev/null)" ]; then
+  elif [ -n "$(find -H "$1" -maxdepth 0 -perm -020 ! -group "$(id -g)" 2>/dev/null)" ]; then
     # Group-writable is fine only for this user's own (usually private)
     # primary group.
     echo "a group other users belong to can write to it"
@@ -109,7 +125,7 @@ check_trusted() { # path
 # The cache's parent too, unless it is a sticky directory such as /tmp
 # (where other users cannot rename or replace the cache).
 parent=$(dirname -- "$cache")
-if [ -e "$parent" ] && [ -z "$(find "$parent" -maxdepth 0 -perm -1000 2>/dev/null)" ]; then
+if [ -e "$parent" ] && [ -z "$(find -H "$parent" -maxdepth 0 -perm -1000 2>/dev/null)" ]; then
   check_trusted "$parent"
 fi
 
@@ -148,10 +164,11 @@ trap 'rm -rf "$work"; [ "$locked" = 0 ] || rmdir "$lock" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
 
 download() { # url file
-  # A source that stalls (under 1 KB/s for a minute) is abandoned.
+  # A source that stalls (under 1 KB/s for a minute) is abandoned (wget
+  # would otherwise retry a stalled source 20 times).
   case "$fetcher" in
     curl) curl -fsSL --retry 2 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o "$2" "$1" ;;
-    wget) wget -q -T 60 -O "$2" "$1" ;;
+    wget) wget -q -t 3 -T 60 -O "$2" "$1" ;;
   esac
 }
 
@@ -179,7 +196,14 @@ for base in $mirrors "https://ziglang.org/download/$version"; do
     *) url="$base/$archive?source=jabr" ;;
   esac
   rm -f "$work/$archive"
-  if download "$url" "$work/$archive" 2>/dev/null; then
+  # A failing mirror is skipped quietly, but the last source's error is
+  # shown, so a network problem (proxy, certificates) is visible.
+  if [ "$base" = "https://ziglang.org/download/$version" ]; then
+    download "$url" "$work/$archive"
+  else
+    download "$url" "$work/$archive" 2>/dev/null
+  fi
+  if [ $? -eq 0 ]; then
     got=$(sha256 "$work/$archive")
     if [ "$got" = "$sha" ]; then
       ok=1
@@ -203,7 +227,12 @@ top="$work/x/${archive%.tar.xz}"
 # Another process may have finished first; either copy is the same release.
 waited=0
 until mkdir "$lock" 2>/dev/null; do
-  [ "$waited" -lt 120 ] || fail "$lock has been held for two minutes; if no other Jabr build is fetching Zig, delete it and retry"
+  if [ "$waited" -ge 120 ]; then
+    [ ! -e "$lock" ] || fail "$lock has been held for two minutes; if no other Jabr build is fetching Zig, delete it and retry"
+    # Not held, yet it cannot be created: this shows why.
+    mkdir "$lock" && break
+    fail "could not create the lock $lock"
+  fi
   sleep 1
   waited=$((waited + 1))
 done

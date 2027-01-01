@@ -509,6 +509,11 @@ class RequestedZigError : public Error {
 // JABR_ZIG_DOWNLOAD=0 turns downloading off (`zig` on PATH is used instead).
 // The script's messages go straight to stderr.
 inline std::string pinned_zig(const std::filesystem::path& native) {
+    // Read here rather than taken from the script's exit status 3, which
+    // other failures can also produce (cmd.exe exits with 3 when a program's
+    // directory is missing); an invalid value is an error.
+    if (!env_flag("JABR_ZIG_DOWNLOAD", true))
+        return "";
     const auto tools = native / "tools";
 #ifdef _WIN32
     const auto script = tools / "fetch-zig.ps1";
@@ -519,15 +524,27 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
         throw Error("load", Status::InvalidArgument, 0,
                     "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be "
                     "found; set JABR_ZIG to a Zig 0.17+ binary");
+    const std::string powershell = root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::error_code pec;
+    // Absolute (a relative one would be looked up from the current
+    // directory) and present.
+    if (!std::filesystem::path(powershell).is_absolute() ||
+        !std::filesystem::is_regular_file(powershell, pec))
+        throw Error("load", Status::InvalidArgument, 0,
+                    powershell +
+                        " (which runs fetch-zig.ps1) was not found; set JABR_ZIG to a Zig 0.17+ "
+                        "binary");
     // The outer quotes are for cmd.exe, which strips the first and last quote
-    // of a command that starts with one.
-    const std::string cmd =
-        "\"" + shell_quote(root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") +
-        " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
-        shell_quote(script.string()) + "\"";
+    // of a command that starts with one. No stdin: Windows PowerShell can wait
+    // forever on an inherited one that stays open.
+    const std::string cmd = "\"" + shell_quote(powershell) +
+                            " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+                            shell_quote(script.string()) + " < NUL\"";
 #else
     const auto script = tools / "fetch-zig.sh";
-    const std::string cmd = "sh " + shell_quote(script.string());
+    // /bin/sh (the shell popen itself runs), not `sh` looked up on a PATH
+    // that may hold "." or an empty entry.
+    const std::string cmd = "/bin/sh " + shell_quote(script.string()) + " < /dev/null";
 #endif
     std::error_code ec;
     if (!std::filesystem::is_regular_file(script, ec))
@@ -536,8 +553,8 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
                         ", which provides the pinned Zig, is missing; set JABR_ZIG to a "
                         "Zig 0.17+ binary");
     const auto result = run_shell(cmd);
-    if (result.exit_code == 3)
-        return "";
+    // Downloads are on (checked above), so the script's "downloads off"
+    // status 3 cannot be meant; it is an error like any other failure.
     const std::string out = trim(result.output);
     const auto nl = out.find_last_of('\n');
     const std::string path = trim(nl == std::string::npos ? out : out.substr(nl + 1));
@@ -570,10 +587,16 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     std::string ansi(static_cast<std::size_t>(ansi_len), '\0');
     WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, ansi.data(), ansi_len,
                         nullptr, nullptr);
-    return ansi;
+    const std::string zig = ansi;
 #else
-    return path;
+    const std::string zig = path;
 #endif
+    // Run after a cd into native/, so a relative path would name another file.
+    std::error_code zec;
+    if (!std::filesystem::path(zig).is_absolute() || !std::filesystem::is_regular_file(zig, zec))
+        throw Error("load", Status::InvalidArgument, 0,
+                    "fetch-zig printed " + path + ", which is not an absolute path to a file");
+    return zig;
 }
 
 inline std::filesystem::path build_native(const std::filesystem::path& native,

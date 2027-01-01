@@ -393,14 +393,29 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let path = stdout.lines().last().unwrap_or("").trim().to_string();
+    let path = stdout
+        .trim()
+        .lines()
+        .last()
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if !out.status.success() || path.is_empty() {
         return Err(
             "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
                 .to_string(),
         );
     }
-    Ok(Some(PathBuf::from(path)))
+    let path = PathBuf::from(path);
+    // fetch-zig always prints an absolute path; anything else is not run.
+    if !path.is_absolute() {
+        return Err(format!(
+            "{} printed {:?}, not an absolute Zig path",
+            script.display(),
+            path
+        ));
+    }
+    Ok(Some(path))
 }
 
 fn build_lib(

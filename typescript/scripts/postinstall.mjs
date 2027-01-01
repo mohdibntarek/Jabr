@@ -10,14 +10,23 @@
 // optional native FFI dependency) is not installed; the WASM module needs no
 // build. A build that fails fails the install.
 
+import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // npm also runs a package's own postinstall for `npm install` in its
 // checkout; developers build there with `npm run build`, so only installs as
-// a dependency build the library.
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-if (process.env.INIT_CWD && resolve(process.env.INIT_CWD) === root) {
+// a dependency build the library. Compared as real paths: INIT_CWD may reach
+// the checkout through a symlink (e.g. a symlinked home directory).
+const real = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+const root = real(resolve(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+if (process.env.INIT_CWD && real(process.env.INIT_CWD) === root) {
   process.exit(0);
 }
 

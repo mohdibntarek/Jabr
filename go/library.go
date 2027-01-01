@@ -308,6 +308,10 @@ func pinnedZig(nativeDir string) (string, error) {
 	if err != nil || path == "" {
 		return "", fmt.Errorf("getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
 	}
+	// fetch-zig always prints an absolute path; anything else is not run.
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s printed %q, not an absolute Zig path", script, path)
+	}
 	return path, nil
 }
 

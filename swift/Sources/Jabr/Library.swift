@@ -320,12 +320,26 @@ internal enum Loader {
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        if process.terminationStatus == 3 { return nil }
+        // terminationStatus is the signal number for a killed script, so only
+        // a normal exit can mean "downloading is off" (3) or success (0).
+        let exited = process.terminationReason == .exit
+        if exited && process.terminationStatus == 3 { return nil }
         let out = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let path = (out.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).last.map(String.init) ?? "")
             .trimmingCharacters(in: .whitespaces)
-        if process.terminationStatus != 0 || path.isEmpty {
+        if !exited || process.terminationStatus != 0 || path.isEmpty {
             throw JabrError(message: "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
+        }
+        // fetch-zig always prints an absolute path; anything else is not run.
+        #if os(Windows)
+        // C:\... or a UNC path (\\server\share\...).
+        let rest = path.dropFirst()
+        let absolute = path.hasPrefix("\\\\") || rest.hasPrefix(":\\") || rest.hasPrefix(":/")
+        #else
+        let absolute = path.hasPrefix("/")
+        #endif
+        guard absolute else {
+            throw JabrError(message: "\(script.path) printed \"\(path)\", not an absolute Zig path")
         }
         return path
     }

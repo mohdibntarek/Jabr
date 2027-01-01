@@ -9548,7 +9548,29 @@ async function pinnedZig(nativeDir) {
       "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
     );
   }
+  if (!pm.isAbsolute(found)) {
+    throw new JabrError(`${script} printed ${JSON.stringify(found)}, not an absolute Zig path`);
+  }
   return found;
+}
+async function windowsPathLookup(name) {
+  const fs = await importNodeFs();
+  const pm = await importNodePath();
+  if (!fs || !pm?.win32) return void 0;
+  const env = globalThis.process?.env ?? {};
+  const exts = /\.[^.]+$/.test(name) ? [""] : [".exe", ".com"];
+  for (const raw of String(env.PATH ?? env.Path ?? "").split(";")) {
+    const dir = raw.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir || !pm.win32.isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const p = pm.win32.join(dir, name + ext);
+      try {
+        if (fs.statSync(p).isFile()) return p;
+      } catch {
+      }
+    }
+  }
+  return void 0;
 }
 async function runZigBuild(requestedZig, nativeDir, types) {
   const g = globalThis;
@@ -9586,6 +9608,13 @@ async function runZigBuild(requestedZig, nativeDir, types) {
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
   };
+  if (detectOs() === "win32" && !/[\\/]/.test(zig)) {
+    const onPath = await windowsPathLookup(zig);
+    if (!onPath) {
+      notInstalled(Object.assign(new Error(`${zig} was not found on PATH`), { code: "ENOENT" }));
+    }
+    zig = onPath;
+  }
   if (g.Bun?.spawn) {
     let proc;
     try {
@@ -9630,14 +9659,8 @@ async function runZigBuild(requestedZig, nativeDir, types) {
         child.stderr.on("data", (c) => {
           tail = (tail + c).slice(-8e3);
         });
-        let failed;
-        child.on("error", (error) => {
-          failed = error;
-        });
-        child.on(
-          "close",
-          (status2) => resolve({ error: failed, status: status2, stderr: tail })
-        );
+        child.on("error", (error) => resolve({ error, status: null, stderr: tail }));
+        child.on("close", (status2) => resolve({ status: status2, stderr: tail }));
       }
     );
     if (res.error) notInstalled(res.error);

@@ -243,6 +243,15 @@ def _powershell():
     return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 
 
+def _decode_path_output(data):
+    """The fetch script's stdout as text: fetch-zig.ps1 writes UTF-8, while
+    fetch-zig.sh prints the path's raw bytes, which os.fsdecode maps back to
+    the same path even when they are not valid UTF-8."""
+    if sys.platform.startswith("win"):
+        return data.decode("utf-8")
+    return os.fsdecode(data)
+
+
 def fetch_zig(native, verbose=True):
     """The Zig release pinned in ``native/tools/zig-pins.txt``.
 
@@ -272,8 +281,6 @@ def fetch_zig(native, verbose=True):
             cmd,
             stdout=subprocess.PIPE,
             stderr=None if verbose else subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
         )
     except OSError as exc:
         raise RuntimeError(
@@ -281,12 +288,12 @@ def fetch_zig(native, verbose=True):
         ) from exc
     if proc.returncode == 3:
         return None
-    lines = proc.stdout.strip().splitlines()
+    lines = _decode_path_output(proc.stdout).strip().splitlines()
     if proc.returncode != 0 or not lines:
         if verbose:
             detail = " (see the fetch-zig messages above)"
         else:
-            detail = ": " + (proc.stderr or "").strip()
+            detail = ": " + (proc.stderr or b"").decode("utf-8", "replace").strip()
         raise RuntimeError(
             f"cannot build libjabr: getting the pinned Zig failed{detail}; set "
             "JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use "

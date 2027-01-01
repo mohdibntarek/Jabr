@@ -180,7 +180,11 @@ internal static class Loader
         var root = Environment.GetEnvironmentVariable("SystemRoot");
         if (string.IsNullOrWhiteSpace(root))
             throw new JabrException("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary");
-        return System.IO.Path.Combine(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        var ps = System.IO.Path.Combine(root.Trim(), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        // A relative path would be looked up from the current directory.
+        if (!System.IO.Path.IsPathFullyQualified(ps) || !File.Exists(ps))
+            throw new JabrException($"{ps} (which runs fetch-zig.ps1) was not found; set JABR_ZIG to a Zig 0.17+ binary");
+        return ps;
     }
 
     // The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
@@ -190,6 +194,10 @@ internal static class Loader
     // The script's messages go straight to stderr.
     private static string? PinnedZig(string nativeDir)
     {
+        // Read here rather than taken from the script's exit status 3, which
+        // another failure could also produce; an invalid value is an error.
+        if (!EnvFlag("JABR_ZIG_DOWNLOAD", true))
+            return null;
         var windows = OperatingSystem.IsWindows();
         var script = System.IO.Path.Combine(nativeDir, "tools", windows ? "fetch-zig.ps1" : "fetch-zig.sh");
         if (!File.Exists(script))
@@ -200,6 +208,9 @@ internal static class Loader
             // directory too, which may hold a planted one.
             FileName = windows ? PowerShell() : "/bin/sh",
             RedirectStandardOutput = true,
+            // Closed right away: Windows PowerShell can wait forever on an
+            // inherited stdin pipe that stays open.
+            RedirectStandardInput = true,
             // fetch-zig prints the path as UTF-8.
             StandardOutputEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false,
@@ -219,16 +230,47 @@ internal static class Loader
         }
         if (proc == null)
             throw new JabrException($"could not run {script}");
+        proc.StandardInput.Close();
         var output = proc.StandardOutput.ReadToEnd().Trim();
         proc.WaitForExit();
-        if (proc.ExitCode == 3)
-            return null;
         var lines = output.Split('\n');
         var path = lines[^1].Trim();
+        // Downloads are on (checked above), so any nonzero status, 3
+        // included, is a failure.
         if (proc.ExitCode != 0 || path.Length == 0)
             throw new JabrException(
                 "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH");
+        // Run from native/, so a relative path would name another file.
+        if (!System.IO.Path.IsPathFullyQualified(path) || !File.Exists(path))
+            throw new JabrException($"fetch-zig printed {path}, which is not an absolute path to a file");
         return path;
+    }
+
+    // `zig` on PATH, as an absolute path. Process.Start would also look a
+    // bare name up in the application's and the current directory (and, on
+    // Windows, the system directories), which may hold a planted zig; relative
+    // PATH entries are skipped for the same reason.
+    private static string ZigOnPath()
+    {
+        var name = OperatingSystem.IsWindows() ? "zig.exe" : "zig";
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in path.Split(System.IO.Path.PathSeparator))
+        {
+            var d = OperatingSystem.IsWindows() ? dir.Trim().Trim('"') : dir;
+            if (d.Length == 0 || !System.IO.Path.IsPathFullyQualified(d))
+                continue;
+            var candidate = System.IO.Path.Combine(d, name);
+            if (!File.Exists(candidate))
+                continue;
+            // As the shell does, a file no one may execute is skipped.
+            if (!OperatingSystem.IsWindows()
+                && (File.GetUnixFileMode(candidate)
+                    & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
+                continue;
+            return candidate;
+        }
+        throw new JabrException(
+            "JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig is on PATH; install Zig 0.17+ or set JABR_ZIG");
     }
 
     private static string BuildNative(string nativeDir, string spec)
@@ -237,7 +279,7 @@ internal static class Loader
         var requested = !string.IsNullOrWhiteSpace(zig);
         // By default the pinned Zig release, so the build uses the Zig version
         // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
-        zig = requested ? zig!.Trim() : PinnedZig(nativeDir) ?? "zig";
+        zig = requested ? zig!.Trim() : PinnedZig(nativeDir) ?? ZigOnPath();
         // Zig runs inside native/, so a relative path (one with a separator; a
         // bare name is looked up on PATH) is made absolute here first.
         if (requested && zig.IndexOfAny(new[] { '/', '\\' }) >= 0)
