@@ -316,7 +316,7 @@ export class PackedMatrix extends MatrixLike {
     return this.isUpper ? i <= j : i >= j;
   }
 
-  get(i: number, j: number): number | Complex {
+  _checkIndex(i: number, j: number): void {
     if (
       !Number.isInteger(i) ||
       !Number.isInteger(j) ||
@@ -329,6 +329,10 @@ export class PackedMatrix extends MatrixLike {
         `packed matrix index (${i}, ${j}) out of bounds for ${this.n}\u00d7${this.n}`,
       );
     }
+  }
+
+  get(i: number, j: number): number | Complex {
+    this._checkIndex(i, j);
     if (this.unit && i === j && this._tri) return isComplex(this.dtype) ? { re: 1, im: 0 } : 1;
     let ii = i;
     let jj = j;
@@ -347,6 +351,9 @@ export class PackedMatrix extends MatrixLike {
   }
 
   set(i: number, j: number, value: ScalarValue): this {
+    // Validated before the packed index is formed: an out-of-range index
+    // would otherwise write past the packed region of the caller's buffer.
+    this._checkIndex(i, j);
     if (!this._inStoredTriangle(i, j)) {
       throw new InvalidArgument("cannot write outside the stored triangle of a packed matrix");
     }
@@ -452,7 +459,8 @@ export function rankUpdate(owner: any, P: any, x: any, yOrOptions?: any, maybeOp
     opts = yOrOptions;
   } else {
     y = yOrOptions;
-    opts = maybeOptions ?? {};
+    // rankUpdate(P, x, y, alpha): a positional alpha after the second vector.
+    opts = isScalarArg(maybeOptions) ? { alpha: maybeOptions } : (maybeOptions ?? {});
   }
   const dtype = P.dtype;
   const tag = dtype;

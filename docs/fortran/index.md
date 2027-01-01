@@ -64,6 +64,14 @@ compilation), and `JABR_REBUILD` (`1`/`true` forces a rebuild). If a needed rebu
 filenames and Zig's host/os selection handle x86-64, aarch64, RISC-V and other
 architectures.
 
+The default sibling `../native` tree is used (built or linked) only when no
+other user could have planted or replaced it: the resolved tree, its parent
+and every directory above them must be owned by you or root and not writable
+by other users (a sticky directory such as `/tmp` above the parent is fine),
+as in the other bindings; otherwise configuration stops. On Windows it is never
+used automatically. Set `JABR_NATIVE_DIR` or `JABR_LIB` to choose a tree or
+library explicitly.
+
 ## Learn the API
 
 - [Matrices and vectors](matrices.md): construction, indexing, conversions and

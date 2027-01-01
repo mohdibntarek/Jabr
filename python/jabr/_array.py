@@ -55,7 +55,9 @@ class ndarray(np.ndarray):
     @property
     def H(self):
         """Conjugate transpose (Hermitian adjoint), as a row-major Jabr array."""
-        result = np.ascontiguousarray(np.conjugate(self.T))
+        # np.asarray(order="C") keeps 0-D arrays 0-D (ascontiguousarray
+        # would promote them to shape (1,)).
+        result = np.asarray(np.conjugate(self.T), order="C")
         return result.view(ndarray)
 
     def to_numpy(self, copy=False):
@@ -166,6 +168,9 @@ def _as_working(x, dtype=None):
     return arr
 
 
+_ORDERS = ("C", "F", "A", "K", "c", "f", "a", "k")
+
+
 def asarray(obj, dtype=None, order=None, copy=None):
     """Convert to a :class:`jabr.ndarray` (a ``numpy.ndarray`` subclass).
 
@@ -174,6 +179,8 @@ def asarray(obj, dtype=None, order=None, copy=None):
     needed, and ``copy=None`` copies only when required.  Torch CPU tensors,
     SciPy sparse matrices and other array-like inputs are accepted.
     """
+    if order is not None and order not in _ORDERS:
+        raise ValueError(f"unsupported order {order!r}; use 'C', 'F', 'A' or 'K'")
     if copy is False and isinstance(obj, (list, tuple)):
         raise ValueError("asarray(copy=False): a copy is required for list/tuple input")
     arr = to_numpy(obj)
@@ -197,17 +204,9 @@ def asarray(obj, dtype=None, order=None, copy=None):
             if order in ("F", "f") and not arr.flags.f_contiguous:
                 raise ValueError("asarray(copy=False): a copy is required")
     else:
-        arr = np.asarray(arr, dtype=dt)
-        if order in ("C", "c"):
-            arr = np.ascontiguousarray(arr)
-        elif order in ("F", "f"):
-            arr = np.asfortranarray(arr)
-        elif order == "A":
-            arr = np.asarray(arr, order="A")
-        elif order == "K":
-            arr = np.asarray(arr, order="K")
-        elif order is not None:
-            raise ValueError(f"unsupported order {order!r}")
+        # np.asarray(order=...) keeps 0-D arrays 0-D, unlike
+        # np.ascontiguousarray/np.asfortranarray.
+        arr = np.asarray(arr, dtype=dt, order=order.upper() if order else None)
     if not arr.dtype.isnative:
         if copy is False:
             raise ValueError(
@@ -220,8 +219,8 @@ def asarray(obj, dtype=None, order=None, copy=None):
 
 def array(obj, dtype=None, copy=True, order="K"):
     """Create a :class:`jabr.ndarray` (NumPy ``array`` syntax)."""
-    if order not in ("C", "F", "A", "K", "c", "f"):
-        raise ValueError(f"unsupported order {order!r}")
+    if order not in _ORDERS:
+        raise ValueError(f"unsupported order {order!r}; use 'C', 'F', 'A' or 'K'")
     arr = to_numpy(obj)
     if arr is None:
         raise TypeError("array() does not accept None")

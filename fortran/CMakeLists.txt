@@ -268,6 +268,31 @@ jabr_read_env(JABR_REBUILD "${JABR_REBUILD}" rebuild_raw)
 set(jabr_native_explicit OFF)
 if(native_dir STREQUAL "")
   get_filename_component(native_dir "${CMAKE_CURRENT_SOURCE_DIR}/../native" ABSOLUTE)
+  # The sibling native/ is used (its build.zig run, or its zig-out library
+  # linked) only when no other user could have planted or replaced it: a
+  # copy of fortran/ in a shared directory such as /tmp/x must not pick up a
+  # /tmp/x/native someone else put there. JABR_NATIVE_DIR and JABR_LIB are
+  # explicit choices and used as given, as in the other bindings.
+  if(EXISTS "${native_dir}" AND explicit_lib STREQUAL "")
+    if(WIN32)
+      # POSIX owner/mode checks do not reflect NTFS ACLs (as in r/configure).
+      message(FATAL_ERROR "not using ${native_dir} automatically on Windows (its owner and ACL cannot be checked from CMake); set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB")
+    endif()
+    # The resolved tree is used from here on, so a symlink on the way cannot
+    # be repointed after the check.
+    get_filename_component(native_dir "${native_dir}" REALPATH)
+    execute_process(
+      COMMAND /bin/sh "${CMAKE_CURRENT_SOURCE_DIR}/cmake/jabr_trust.sh" "${native_dir}"
+      OUTPUT_VARIABLE _jabr_trust_out
+      RESULT_VARIABLE _jabr_trust_rc
+      OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _jabr_trust_rc STREQUAL "0" OR NOT _jabr_trust_out STREQUAL "trusted")
+      if(_jabr_trust_out STREQUAL "")
+        set(_jabr_trust_out "the trust check could not run (${_jabr_trust_rc})")
+      endif()
+      message(FATAL_ERROR "not using the native/ directory ${native_dir}: ${_jabr_trust_out}, so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB")
+    endif()
+  endif()
 else()
   set(jabr_native_explicit ON)
   get_filename_component(native_dir "${native_dir}" ABSOLUTE)
@@ -566,6 +591,17 @@ if(JABR_BUILD_TESTS)
   add_test(NAME jabr_fortran_layout_error_test COMMAND jabr_fortran_layout_error_test)
   set_tests_properties(jabr_fortran_layout_error_test PROPERTIES
     PASS_REGULAR_EXPRESSION "argument a is an array section.*cannot describe")
+  # A factor with a nonzero info (unchecked, past a bad pivot) is not solved.
+  add_executable(jabr_fortran_failed_factor_solve_test tests/test_failed_factor_solve.f90)
+  target_link_libraries(jabr_fortran_failed_factor_solve_test PRIVATE jabr_fortran)
+  add_test(NAME jabr_fortran_failed_factor_solve_test COMMAND jabr_fortran_failed_factor_solve_test)
+  set_tests_properties(jabr_fortran_failed_factor_solve_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "lu.solve failed with status +5")
+  add_executable(jabr_fortran_failed_sparse_solve_test tests/test_failed_sparse_solve.f90)
+  target_link_libraries(jabr_fortran_failed_sparse_solve_test PRIVATE jabr_fortran)
+  add_test(NAME jabr_fortran_failed_sparse_solve_test COMMAND jabr_fortran_failed_sparse_solve_test)
+  set_tests_properties(jabr_fortran_failed_sparse_solve_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "sparse.solve failed with status +6")
 endif()
 
 include(GNUInstallDirs)

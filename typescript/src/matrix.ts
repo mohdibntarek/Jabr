@@ -538,8 +538,14 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
       throw new RangeError("offset must be a non-negative integer");
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
+    // A short flat array is an error, as for a typed array: never zero-pad.
+    if (first.length < required) {
+      throw new DimensionMismatch(
+        `${target.constructor.name}: array has ${first.length / components(dtype)} scalar elements, need at least ${required / components(dtype)}`,
+      );
+    }
     data = new (typedArrayFor(dtype))(required);
-    for (let i = 0; i < Math.min(first.length, data.length); i++) data[i] = Number(first[i]);
+    for (let i = 0; i < required; i++) data[i] = Number(first[i]);
   } else if (Array.isArray(first) || ArrayBuffer.isView(first)) {
     // Nested rows: [[...], [...]] (or an array of typed-array rows).
     const source = first as any;
@@ -1121,7 +1127,9 @@ export class JabrVector {
       dtype = opts.dtype ?? (typeof args[1] === "string" ? args[1] : (args[2]?.dtype ?? "f64"));
       if (!Number.isInteger(len) || len < 0)
         throw new RangeError("vector length must be a non-negative integer");
-      data = new (typedArrayFor(dtype))(len * components(dtype));
+      // A fresh buffer covers the whole strided view.
+      const span = len === 0 ? 0 : (len - 1) * Math.abs(inc) + 1;
+      data = new (typedArrayFor(dtype))((offset + span) * components(dtype));
     } else if (isFlatTypedArray(first)) {
       dtype = opts.dtype ?? (first instanceof Float32Array ? "f32" : "f64");
       checkDtype(dtype);
@@ -1160,11 +1168,12 @@ export class JabrVector {
     const span = len === 0 ? 0 : (len - 1) * Math.abs(inc) + 1;
     if (!Number.isInteger(offset) || offset < 0)
       throw new RangeError("offset must be non-negative");
+    // A buffer too short for the view is an error: growing it would silently
+    // copy (breaking zero-copy aliasing) and zero-pad the missing elements.
     if (span > 0 && data.length < (offset + span) * comps) {
-      const Ctor = typedArrayFor(dtype);
-      const grown = new Ctor((offset + span) * comps);
-      grown.set(data);
-      data = grown;
+      throw new DimensionMismatch(
+        `vector buffer has ${data.length} components, need ${(offset + span) * comps} for length ${len}, offset ${offset} and inc ${inc}`,
+      );
     }
     this.length = len;
     this.dtype = dtype;
@@ -1307,7 +1316,9 @@ export function copyAsDtypeMatrix(src: MatrixLike, dtype: Dtype, owner?: JabrOwn
     for (let j = 0; j < src.cols; j++) {
       let v = src.get(i, j);
       if (isComplex(dtype) && !isComplex(src.dtype)) v = { re: v as number, im: 0 };
-      else if (!isComplex(dtype) && isComplex(src.dtype)) v = (v as Complex).re;
+      // A complex value converts to a real dtype only when its imaginary
+      // part is zero; anything else is an error, never a silent truncation.
+      else if (!isComplex(dtype) && isComplex(src.dtype)) v = realScalarValue(dtype, v);
       out.set(i, j, v);
     }
   }

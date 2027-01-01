@@ -229,7 +229,9 @@ contains
     ! inspected and a NaN pivot wins over a zero one (as in Julia).
     f = ws%lu(a, check=.false.)
     call ws%destroy()
-    if (.not. f%success()) then
+    ! A singular matrix leaves a complete factor with status JABR_OK and a
+    ! nonzero info (success() is then false); only another status is an error.
+    if (f%status() /= JABR_OK) then
       print *, "jabr_numpy.slogdet: ", trim(jabr_status_string(f%status()))
       error stop 1
     end if

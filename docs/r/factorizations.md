@@ -16,7 +16,7 @@ use the Zig TRSM kernels.
 | `jabr_ldlt(A, uplo = "U", pivot = TRUE, hermitian = NULL, check = TRUE, threads = NULL, workspace = NULL)` | `A[p, p] = L D Lᴴ` | `pivot = TRUE` uses Bunch–Kaufman 1×1/2×2 pivots; `hermitian` defaults to `TRUE` for complex input. |
 | `jabr_bunchkaufman(A, uplo = "U", hermitian = NULL, check = TRUE, threads = NULL, workspace = NULL)` | alias for `jabr_ldlt(..., pivot = TRUE)` | Same as `jabr_ldlt`. |
 | `jabr_lu(A, check = TRUE, threads = NULL, workspace = NULL)` | `A[p, ] = L U` | Partial pivoting; `jabr_factorize` and `jabr_lu_factor` are aliases. |
-| `jabr_qr(A, pivot = FALSE, full = FALSE, threads = NULL, workspace = NULL)` | `A[, p] = Q R` | Optional Buser–Golub column pivoting and full `Q`; `jabr_qr_factor` alias. |
+| `jabr_qr(A, pivot = FALSE, full = FALSE, threads = NULL, workspace = NULL)` | `A[, p] = Q R` | Optional Buser–Golub column pivoting; `full = TRUE` gives an `m × m` `Q` and an `m × n` `R` (zero rows below `min(m, n)`); `jabr_qr_factor` alias. |
 | `jabr_lq(A, threads = NULL, workspace = NULL)` | `A = L Q` | Computed from the QR of `Aᴴ`. |
 | `jabr_eigen(A, uplo = "U", hermitian = FALSE, threads = NULL, workspace = NULL)` | `A V = V diag(values)` | `hermitian = TRUE` reads the `uplo` triangle as symmetric/Hermitian (real ascending values, orthonormal vectors); otherwise the general solver gives complex eigenpairs. |
 | `jabr_eigvals(A, uplo = "U", hermitian = FALSE, threads = NULL, workspace = NULL)` | eigenvalues | Same solver choice; skips the eigenvectors. |

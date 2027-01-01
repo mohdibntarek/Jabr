@@ -17,7 +17,7 @@ jabr.mulInto(C, A, B, 2, 1); // C = 2 A B + C (in place)
 
 const v = jabr.vector([1, 1, 1]);
 A.mul(v);                    // GEMV -> vector [6, 15]
-A.ldiv(jabr.rowMajor([[1], [2], [3]])); // solve A \ B (LU for dense, TRSM for triangular)
+C.ldiv(jabr.rowMajor([[1], [2]]));     // solve C \ B (LU for dense square, TRSM for triangular)
 ```
 
 | Call | Meaning |

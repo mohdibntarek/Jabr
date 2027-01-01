@@ -6,6 +6,10 @@ Run from the repository root with ``pytest python/tests`` (or
 
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -1295,10 +1299,94 @@ def test_native_dir_is_not_searched_in_ancestors(tmp_path, monkeypatch):
     plant(tmp_path / "repo" / "native")
     assert find_from(tmp_path / "repo2" / "python" / "jabr") is None
     shutil.rmtree(tmp_path / "repo" / "python")
+    if sys.platform.startswith("win"):
+        # No owner/ACL check on Windows: discovery needs JABR_NATIVE_DIR.
+        with pytest.raises(RuntimeError, match="JABR_NATIVE_DIR"):
+            find_from(tmp_path / "repo" / "python" / "jabr")
+        return
     assert (
         find_from(tmp_path / "repo" / "python" / "jabr")
         == (tmp_path / "repo" / "native").resolve()
     )
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX permissions")
+def test_native_dir_trust_check(tmp_path, monkeypatch):
+    import importlib.util
+    import shutil
+
+    from jabr import _build
+
+    try:
+        _build.require_trusted(tmp_path)
+    except RuntimeError as exc:
+        pytest.skip(f"the temporary directory is not trusted itself: {exc}")
+
+    def plant(native):
+        for rel in ("build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"):
+            (native / rel).parent.mkdir(parents=True, exist_ok=True)
+            (native / rel).write_text("// planted\n")
+
+    def load(repo):
+        pkg = repo / "python" / "jabr"
+        pkg.mkdir(parents=True)
+        shutil.copy(_build.__file__, pkg / "_build.py")
+        spec = importlib.util.spec_from_file_location("_jabr_copy", pkg / "_build.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def find_from(repo):
+        return load(repo).find_native_dir()
+
+    monkeypatch.delenv("JABR_NATIVE_DIR", raising=False)
+    # A sibling native/ tree other users can write to is an error, never
+    # skipped for another tree.
+    bad = tmp_path / "world"
+    plant(bad / "native")
+    os.chmod(bad / "native", 0o777)
+    mod = load(bad)
+    with pytest.raises(RuntimeError, match="other users can write to") as err:
+        mod.find_native_dir()
+    assert "JABR_NATIVE_DIR" in str(err.value) and "JABR_LIB" in str(err.value)
+    # An explicit JABR_NATIVE_DIR is used as given.
+    monkeypatch.setenv("JABR_NATIVE_DIR", str(bad / "native"))
+    assert mod.find_native_dir() == bad / "native"
+    monkeypatch.delenv("JABR_NATIVE_DIR")
+
+    # A sticky, world-writable direct parent (such as /tmp/native) is not
+    # enough: only directories further up may be sticky.
+    sticky = tmp_path / "sticky"
+    plant(sticky / "native")
+    os.chmod(sticky, 0o1777)
+    with pytest.raises(RuntimeError, match="other users can write to"):
+        find_from(sticky)
+    # ... but a sticky ancestor above the parent is fine.
+    plant(sticky / "repo" / "native")
+    assert find_from(sticky / "repo") == (sticky / "repo" / "native").resolve()
+
+    # A trusted tree is accepted and resolved, also through a symlink.
+    real = tmp_path / "real-native"
+    plant(real)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "native").symlink_to(real, target_is_directory=True)
+    found = find_from(linked)
+    assert found == real.resolve()
+    assert not found.is_symlink()
+
+    # The wheel build hook applies the same check to the native/ tree next to
+    # python/, but not to the one inside the project it builds.
+    pytest.importorskip("setuptools")
+    hook = Path(__file__).resolve().parents[1] / "_jabr_build.py"
+    spec = importlib.util.spec_from_file_location("_jabr_hook_copy", hook)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    (bad / "python").mkdir(exist_ok=True)
+    with pytest.raises(RuntimeError, match="other users can write to"):
+        mod._native_dir(bad / "python")
+    assert mod._native_dir(linked / "python") == real.resolve()
+    assert mod._native_dir(bad) == bad / "native"
 
 
 def test_optional_wide_dtypes():
@@ -2328,3 +2416,190 @@ def test_torch_tensors_are_zero_copy_or_rejected():
         ),
         2.0,
     )
+
+
+def test_qr_full_r_shape_and_pivoted_r_mode():
+    # #159: full=True gives an m x n R (zero rows below k), conformable with Q.
+    a = np.arange(8.0).reshape(4, 2)
+    F = jabr.QRFactor(a, full=True)
+    assert F.Q.shape == (4, 4) and F.R.shape == (4, 2)
+    assert np.allclose(F.Q @ F.R, a)
+    assert np.all(F.R[2:] == 0)
+    assert jabr.QRFactor(a).R.shape == (2, 2)
+    wide = np.arange(6.0).reshape(2, 3)
+    assert jabr.QRFactor(wide, full=True).R.shape == (2, 3)
+    Q, R = jabr.qr(a, mode="complete")
+    assert Q.shape == (4, 4) and R.shape == (4, 2) and np.allclose(Q @ R, a)
+    # #183: mode='r' with pivot=True also returns the permutation.
+    b = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]])
+    R, p = jabr.qr(b, mode="r", pivot=True)
+    Fp = jabr.QRFactor(b, pivot=True)
+    assert np.array_equal(p, Fp.p)
+    assert np.allclose(Fp.Q @ R, b[:, p])
+    assert jabr.qr(b, mode="r").shape == (3, 3)
+
+
+def test_complex_alpha_promotes_ldiv_rdiv():
+    # #161: a complex alpha promotes a real solve instead of being truncated.
+    n, b = np.eye(2), np.array([1.0, 2.0])
+    want = np.array([2 + 1j, 4 + 2j])
+    for alpha in (2 + 1j, np.complex64(2 + 1j), np.complex128(2 + 1j)):
+        out = np.zeros(2, dtype=complex)
+        assert jabr.ldiv(n, b.copy(), out=out, alpha=alpha) is out
+        assert np.allclose(out, want)
+        assert np.allclose(jabr.ldiv(n, [1.0, 2.0], alpha=alpha), want)
+        assert np.allclose(jabr.ldiv(n, b.astype(complex), alpha=alpha), want)
+        # A real in-place operand cannot hold the promoted result: raise.
+        with pytest.raises(jabr.InvalidArgument, match="in place"):
+            jabr.ldiv(n, b.copy(), alpha=alpha)
+        with pytest.raises(jabr.InvalidArgument, match="in place"):
+            jabr.rdiv(n.copy(), n, alpha=alpha)
+        out = np.zeros((2, 2), dtype=complex)
+        jabr.rdiv(n.copy(), n, out=out, alpha=alpha)
+        assert np.allclose(out, (2 + 1j) * n)
+        for tri in (jabr.UpperTriangular(n), jabr.Symmetric(n)):
+            out = np.zeros((2, 2), dtype=complex)
+            jabr.rdiv(n.copy(), tri, out=out, alpha=alpha)
+            assert np.allclose(out, (2 + 1j) * n)
+            out = np.zeros(2, dtype=complex)
+            jabr.ldiv(tri, b.copy(), out=out, alpha=alpha)
+            assert np.allclose(out, want)
+
+
+def test_assume_a_validated_for_structured_inputs():
+    # #162: complex symmetric 'sym' uses LDL^T; bogus values always raise.
+    ac = np.array([[2.0, 1.0j], [1.0j, 3.0]])
+    b = np.array([1.0, 2.0])
+    assert np.allclose(ac @ jabr.solve(ac, b, assume_a="sym"), b)
+    assert np.allclose(ac @ jabr.factorize(ac, assume_a="sym").solve(b), b)
+    for a in (jabr.Symmetric(np.eye(2)), jabr.UpperTriangular(np.eye(2)), np.eye(2)):
+        with pytest.raises(ValueError, match="assume_a"):
+            jabr.solve(a, b, assume_a="bogus")
+        with pytest.raises(ValueError, match="assume_a"):
+            jabr.factorize(a, assume_a="bogus")
+
+
+def test_linearalgebra_matrix_from_list_and_scaling():
+    from jabr import LinearAlgebra as LA
+
+    # #163: the documented list-of-lists constructor works.
+    A = LA.Matrix([[4.0, 1.0], [1.0, 3.0]])
+    assert isinstance(A, LA.Matrix) and np.array_equal(A, [[4.0, 1.0], [1.0, 3.0]])
+    # Arrays stay zero-copy.
+    base = np.eye(2)
+    assert np.shares_memory(LA.Matrix(base), base)
+    with pytest.raises(ValueError, match="copy"):
+        LA.Matrix(base, dtype=np.float32)
+    # #169: scaling never narrows an in-place operand.
+    with pytest.raises(jabr.InvalidArgument, match="never narrows"):
+        LA.lmul(1j, np.array([1.0, 2.0]))
+    with pytest.raises(jabr.InvalidArgument, match="never narrows"):
+        LA.rmul(np.array([1.0, 2.0]), 1j)
+    with pytest.raises(jabr.InvalidArgument, match="never narrows"):
+        LA.lmul(2.5, np.array([1, 2]))
+
+
+def test_asarray_order_and_zero_d_contracts():
+    # #170
+    big = np.arange(6.0, dtype=">f8").reshape(2, 3)
+    with pytest.raises(ValueError, match="byte order"):
+        jabr.asarray(big, copy=False)
+    for order in ("C", "F", "A", "K"):
+        assert jabr.asarray(2.0, order=order).shape == ()
+        assert jabr.asarray(np.float64(2.0), order=order, copy=True).shape == ()
+    assert jabr.asarray(2.0).H.shape == ()
+    assert jabr.asarray(1 + 2j).H[()] == 1 - 2j
+    for copy in (None, True, False):
+        with pytest.raises(ValueError, match="order"):
+            jabr.asarray(np.eye(2), order="X", copy=copy)
+    f = np.asfortranarray(np.arange(6.0).reshape(2, 3))
+    c = jabr.asarray(f, order="C")
+    assert c.flags.c_contiguous and np.array_equal(c, f)
+
+
+def test_canonicalize_csc_empty_lists():
+    # #171: empty lists are empty index arrays.
+    S = jabr.canonicalize_csc([], [], [0], (3, 0))
+    assert S.shape == (3, 0) and S.indices.dtype == np.intp
+    S = jabr.canonicalize_csc([], [], [0, 0], (2, 1))
+    assert S.shape == (2, 1) and S.nnz == 0
+    with pytest.raises(TypeError, match="integer dtype"):
+        jabr.canonicalize_csc([1.0], [0.0], [0, 1], (2, 1))
+
+
+def test_norm_empty_reductions_match_numpy():
+    # #187
+    e = np.array([])
+    for ord in (None, 1, 2, 0, 3):
+        assert jabr.norm(e, ord) == np.linalg.norm(e, ord)
+    with np.errstate(divide="ignore"):
+        for ord in (-1, -2, -0.5):
+            assert jabr.norm(e, ord) == np.linalg.norm(e, ord) == np.inf
+    # NumPy 2: max-type orders start at 0; min-type orders over an empty axis
+    # raise (no identity).
+    for x, ord in (
+        (e, np.inf),
+        (np.zeros((0, 3)), np.inf),
+        (np.zeros((3, 0)), 1),
+        (np.zeros((0, 3)), 1),
+        (np.zeros((3, 0)), -np.inf),
+        (np.zeros((0, 3)), -1),
+        (np.zeros((0, 3)), "nuc"),
+    ):
+        assert jabr.norm(x, ord) == np.linalg.norm(x, ord) == 0
+    for x, ord in (
+        (e, -np.inf),
+        (np.zeros((0, 3)), -np.inf),
+        (np.zeros((3, 0)), -1),
+    ):
+        with pytest.raises(ValueError):
+            np.linalg.norm(x, ord)
+        with pytest.raises(ValueError, match="zero-size"):
+            jabr.norm(x, ord)
+    x = np.zeros((2, 0, 3))
+    assert np.array_equal(jabr.norm(x, 1, axis=(1, 2)), [0.0, 0.0])
+    with pytest.raises(ValueError, match="zero-size"):
+        jabr.norm(x, -np.inf, axis=(1, 2))
+    with pytest.raises(ValueError, match="invalid norm order"):
+        jabr.norm(e, "fro")
+
+
+def test_reported_binding_regressions_stay_fixed():
+    # #160: NumPy complex scalars / 0-D arrays promote matmul.
+    a = np.array([[1.0, 2.0], [3.0, 4.0]])
+    for alpha in (np.complex64(2 + 1j), np.array(2 + 1j)):
+        assert np.allclose(jabr.matmul(a, a, alpha=alpha), (2 + 1j) * (a @ a))
+        assert np.allclose(
+            jabr.matmul(jabr.Symmetric(a), a, alpha=alpha),
+            (2 + 1j) * (np.triu(a) + np.triu(a, 1).T) @ a,
+        )
+    # #164: rotm rejects complex operands instead of dropping imaginary parts.
+    x, y = np.array([1 + 1j, 2 + 0j]), np.array([1 + 0j, 2 + 1j])
+    with pytest.raises(TypeError, match="real"):
+        jabr.rotm(x, y, np.array([0.0, 1.0, 0.0, 0.0, 0.0]))
+    assert np.array_equal(x, [1 + 1j, 2 + 0j])
+    # #165: lists return new arrays at the promoted dtype.
+    r = jabr.blas.axpy(2.0, [1, 2], [3, 4])
+    assert r.dtype == np.float64 and np.array_equal(r, [5.0, 8.0])
+    r = jabr.blas.scal(1j, [1.0, 2.0])
+    assert r.dtype == np.complex128 and np.array_equal(r, [1j, 2j])
+    assert np.array_equal(jabr.blas.gemv(np.eye(2), [1.0, 2.0], y=[0, 0]), [1.0, 2.0])
+    # #166: beta applies to out for every vector shape.
+    v = np.array([1.0, 2.0])
+    out = np.array([10.0, 20.0])
+    jabr.matmul(a, v, out=out, beta=2.0)
+    assert np.array_equal(out, a @ v + 2 * np.array([10.0, 20.0]))
+    s = np.array(99.0)
+    jabr.matmul(v, v, out=s, beta=2.0)
+    assert s == 203.0
+    out = np.ones(2)
+    jabr.matmul(v, a, out=out, beta=2.0)
+    assert np.array_equal(out, v @ a + 2)
+    # #167: a scalar result needs a 0-D out.
+    for fn in (jabr.dot, jabr.vdot):
+        with pytest.raises(ValueError, match="shape"):
+            fn(v, v, out=np.zeros(3))
+    # #168: factor ldiv cannot update a list in place.
+    for F in (jabr.CholeskyFactor, jabr.LUFactor, jabr.LDLTFactor, jabr.QRFactor):
+        with pytest.raises(TypeError, match="list"):
+            F(2 * np.eye(2)).ldiv([2.0, 4.0])

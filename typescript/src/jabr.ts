@@ -271,6 +271,19 @@ function opCode(transpose: boolean, conj: boolean): number {
   return (transpose ? 1 : 0) | (conj ? 2 : 0);
 }
 
+/** The layout of a dense descriptor: 0/"row" (row-major) or 1/"col" (column-major). */
+function descriptorLayout(v: unknown): LayoutCode {
+  if (v === 0 || v === 1) return v;
+  if (typeof v === "string") {
+    const s = v.toLowerCase();
+    if (s === "row" || s === "rowmajor" || s === "r") return 0;
+    if (s === "col" || s === "column" || s === "colmajor" || s === "c") return 1;
+  }
+  throw new InvalidArgument(
+    `matrix: descriptor layout must be 0/"row" or 1/"col", got ${String(v)}`,
+  );
+}
+
 function denseOpCode(info: DenseInfo): number {
   return opCode(info.transpose, info.conj);
 }
@@ -983,7 +996,9 @@ export class LUFactor extends DenseFactorization {
       L.set(j, j, scalarOne(this.dtype));
       for (let i = j + 1; i < m; i++) L.set(i, j, this._data.get(i, j));
     }
-    return new TriangularView(L, false, false);
+    // A rectangular factor is trapezoidal: a TriangularView needs a square
+    // matrix, so return the dense m x k factor.
+    return L;
   }
   get U(): MatrixLike {
     const m = this._m;
@@ -994,7 +1009,8 @@ export class LUFactor extends DenseFactorization {
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < Math.min(j + 1, k); i++) U.set(i, j, this._data.get(i, j));
     }
-    return new TriangularView(U, true, false);
+    // The k x n upper trapezoidal factor, dense (see L).
+    return U;
   }
 
   reconstruct(): JabrMatrix {
@@ -2103,13 +2119,28 @@ export class Jabr implements JabrOwner {
       "rows" in source &&
       "cols" in source
     ) {
-      const rows = (source as any).rows;
-      const cols = (source as any).cols;
+      const d = source as any;
       const o: any = { ...options };
-      if (o.ld === undefined && (source as any).ld !== undefined) o.ld = (source as any).ld;
-      if (o.dtype === undefined && (source as any).dtype !== undefined)
-        o.dtype = (source as any).dtype;
-      return this._createDense(layout, [(source as any).data, rows, cols, o]);
+      // Every descriptor field is kept; an option that contradicts the
+      // descriptor is an error rather than a silent override.
+      for (const key of ["ld", "dtype", "offset"] as const) {
+        if (d[key] === undefined) continue;
+        if (o[key] !== undefined && o[key] !== d[key])
+          throw new InvalidArgument(
+            `matrix: option ${key}=${String(o[key])} contradicts the descriptor's ${key}=${String(d[key])}`,
+          );
+        o[key] = d[key];
+      }
+      let descLayout: LayoutCode = layout;
+      if (d.layout !== undefined) {
+        descLayout = descriptorLayout(d.layout);
+        if (options.layout !== undefined && layout !== descLayout)
+          throw new InvalidArgument(
+            `matrix: option layout=${String(options.layout)} contradicts the descriptor's layout=${String(d.layout)}`,
+          );
+      }
+      delete o.layout;
+      return this._createDense(descLayout, [d.data, d.rows, d.cols, o]);
     }
     return this._createDense(layout, [source, options]);
   }
@@ -3305,12 +3336,21 @@ export class Jabr implements JabrOwner {
   }
 
   symm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, B.cols, {
+    const C = this._symmOutput(A, B, opts);
+    this.symmInto(C, A, B, opts);
+    return C;
+  }
+
+  /** The zeroed destination of `symm`/`hemm`: A*op(B) (side L) or op(B)*A (side R). */
+  private _symmOutput(A: MatrixLike, B: MatrixLike, opts: any): JabrMatrix {
+    const sideLeft = normalizeSide(opts.side, "L") === "L";
+    const opB = this._parseTrans(opts.transb ?? opts.transa ?? "N");
+    const bRows = opB === "N" ? B.rows : B.cols;
+    const bCols = opB === "N" ? B.cols : B.rows;
+    return this.zeros(sideLeft ? A.rows : bRows, sideLeft ? bCols : A.cols, {
       dtype: promoteDtype(A.dtype, B.dtype),
       layout: A.layout === 0 ? "row" : "col",
     });
-    this.symmInto(C, A, B, opts);
-    return C;
   }
 
   symmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
@@ -3318,10 +3358,7 @@ export class Jabr implements JabrOwner {
   }
 
   hemm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, B.cols, {
-      dtype: promoteDtype(A.dtype, B.dtype),
-      layout: A.layout === 0 ? "row" : "col",
-    });
+    const C = this._symmOutput(A, B, opts);
     this.hemmInto(C, A, B, opts);
     return C;
   }
@@ -3340,7 +3377,7 @@ export class Jabr implements JabrOwner {
     const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
     const sideLeft = normalizeSide(opts.side, "L") === "L";
     const upper = this._parseUploDefault(opts.uplo, "L") === "U";
-    const opB = this._parseTrans(opts.transb ?? (sideLeft ? opts.transa : opts.transa) ?? "N");
+    const opB = this._parseTrans(opts.transb ?? opts.transa ?? "N");
     const opCodeB = opB === "N" ? 0 : opB === "T" ? 1 : 3;
     const alpha = opts.alpha ?? scalarOne(tag);
     const beta = opts.beta ?? scalarZero(tag);
@@ -3388,7 +3425,8 @@ export class Jabr implements JabrOwner {
       hermFlag,
       conjA,
       rb.info.ref,
-      opCodeB,
+      // Op bits compose by XOR with B's own transpose/conjugation view.
+      opCodeB ^ denseOpCode(rb.info),
       alpha,
       beta,
       sideLeft,
@@ -3405,48 +3443,7 @@ export class Jabr implements JabrOwner {
   }
 
   trmmInto(A: MatrixLike, X: MatrixLike, opts: any = {}): MatrixLike {
-    const tag = promoteDtype(A.dtype, X.dtype);
-    const sideLeft = normalizeSide(opts.side, "L") === "L";
-    const upperDefault = normalizeUplo(opts.uplo, "L") === "U";
-    const trans = normalizeOp(opts.transa ?? opts.trans ?? "N", "N");
-    const unit = normalizeDiag(opts.diag, "N") === "U";
-    const alpha = opts.alpha ?? scalarOne(tag);
-    const threads = this._resolveThreads(opts.threads);
-    const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const ra = this._resolve(A);
-    const xOut = this._outputRef(X, tag);
-    let ref: MatRef;
-    let upper: boolean;
-    let opA: number;
-    let unitFlag = unit;
-    if (ra.kind === "tri") {
-      ref = ra.tri.ref;
-      upper = ra.tri.upper;
-      opA = triOpCode(ra.tri);
-      unitFlag = unitFlag || ra.tri.unit;
-      if (trans !== "N") {
-        // The op composes with the view's; the stored triangle the kernel
-        // reads (`upper` of the descriptor, before op) does not change.
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
-      }
-    } else if (ra.kind === "dense") {
-      ref = ra.info.ref;
-      // `uplo` names a triangle of the logical (viewed) matrix; a transposed
-      // view stores it as the opposite triangle of its base.
-      upper = upperDefault !== ra.info.transpose;
-      opA = denseOpCode(ra.info);
-      if (trans !== "N") {
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
-      }
-    } else {
-      throw new InvalidArgument("trmm requires a triangular or dense operand");
-    }
-    this._abi.trmm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
-    return X;
+    return this._triInto(A, X, opts, true);
   }
 
   trsm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
@@ -3457,52 +3454,63 @@ export class Jabr implements JabrOwner {
   }
 
   trsmInto(A: MatrixLike, X: MatrixLike, opts: any = {}): MatrixLike {
+    return this._triInto(A, X, opts, false);
+  }
+
+  private _triInto(A: MatrixLike, X: MatrixLike, opts: any, isTrmm: boolean): MatrixLike {
+    const what = isTrmm ? "trmm" : "trsm";
     const tag = promoteDtype(A.dtype, X.dtype);
     const sideLeft = normalizeSide(opts.side, "L") === "L";
-    const upperDefault = normalizeUplo(opts.uplo, "L") === "U";
+    let upperDefault = normalizeUplo(opts.uplo, "L") === "U";
     const trans = normalizeOp(opts.transa ?? opts.trans ?? "N", "N");
-    const unit = normalizeDiag(opts.diag, "N") === "U";
+    let unitFlag = normalizeDiag(opts.diag, "N") === "U";
     const alpha = opts.alpha ?? scalarOne(tag);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const ra = this._resolve(A);
     const xOut = this._outputRef(X, tag);
+    let ra = this._resolve(A);
+    if (ra.kind !== "tri" && ra.kind !== "dense")
+      throw new InvalidArgument(`${what} requires a triangular or dense operand`);
+    if (ra.kind === "tri" && ra.dtype !== tag) {
+      // Converting a triangular view to the promoted dtype copies its
+      // logical (viewed) values into a dense matrix: keep its triangle.
+      upperDefault = ra.tri.upper !== ra.tri.transpose;
+      unitFlag = unitFlag || ra.tri.unit;
+    }
+    // A factor of another dtype is converted (never reinterpreted).
+    ra = this._coerceResolved(ra, tag);
     let ref: MatRef;
     let upper: boolean;
-    let opA: number;
-    let unitFlag = unit;
+    let viewTr: boolean;
+    let viewCj: boolean;
     if (ra.kind === "tri") {
+      // The stored triangle the kernel reads (`upper` of the descriptor,
+      // before op) does not change with the op.
       ref = ra.tri.ref;
       upper = ra.tri.upper;
-      opA = triOpCode(ra.tri);
+      viewTr = ra.tri.transpose;
+      viewCj = ra.tri.conj;
       unitFlag = unitFlag || ra.tri.unit;
-      if (trans !== "N") {
-        // The op composes with the view's; the stored triangle the kernel
-        // reads (`upper` of the descriptor, before op) does not change.
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
-      }
-    } else if (ra.kind === "dense") {
-      ref = ra.info.ref;
+    } else {
+      const info = (ra as ResolvedDense).info;
+      ref = info.ref;
       // `uplo` names a triangle of the logical (viewed) matrix; a transposed
       // view stores it as the opposite triangle of its base.
-      upper = upperDefault !== ra.info.transpose;
-      opA = denseOpCode(ra.info);
-      if (trans !== "N") {
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
-      }
-    } else {
-      throw new InvalidArgument("trsm requires a triangular or dense operand");
+      upper = upperDefault !== info.transpose;
+      viewTr = info.transpose;
+      viewCj = info.conj;
     }
-    this._abi.trsm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
+    // The requested op composes with the view's own transpose/conjugation.
+    const reqTr = trans === "T" || trans === "C";
+    const reqCj = trans === "C";
+    const opA = opCode(viewTr !== reqTr, viewCj !== reqCj);
+    if (isTrmm) this._abi.trmm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
+    else this._abi.trsm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
     return X;
   }
 
-  rankUpdate(P: any, x: any, y?: any, opts: any = {}): any {
-    return packedRankUpdate(this, P, x, y, opts);
+  rankUpdate(P: any, x: any, y?: any, alphaOrOpts: any = {}): any {
+    return packedRankUpdate(this, P, x, y, alphaOrOpts);
   }
 
   private _outputRef(C: MatrixLike, tag: Dtype): MatRef {
@@ -3611,10 +3619,17 @@ export class Jabr implements JabrOwner {
   }
 
   ldlt(A: MatrixLike, opts: OperationOptions = {}): LDLTFactor {
-    return this._ldlt(A, true, opts);
+    const pivot = opts.pivot ?? true;
+    if (typeof pivot !== "boolean")
+      throw new InvalidArgument(`ldlt: pivot must be true or false, got ${String(pivot)}`);
+    return this._ldlt(A, pivot, opts);
   }
 
   bunchkaufman(A: MatrixLike, opts: OperationOptions = {}): LDLTFactor {
+    if (opts.pivot !== undefined && opts.pivot !== true)
+      throw new InvalidArgument(
+        "bunchkaufman is always pivoted; use ldlt(A, { pivot: false }) for unpivoted LDLT",
+      );
     return this._ldlt(A, true, opts);
   }
 

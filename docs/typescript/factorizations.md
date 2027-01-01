@@ -14,7 +14,7 @@ All pivots/permutations exposed to JavaScript are **0-based** arrays.
 |---|---|
 | `jabr.cholesky(A, { uplo, check, threads, ws })` | `CholeskyFactor` (`A ≈ L Lᴴ`, lower factor stored) |
 | `jabr.ldlt(A, { uplo, pivot = true, check, threads, ws })` | `LDLTFactor` (`A[p,p] ≈ L D Lᴴ`, Bunch–Kaufman by default) |
-| `jabr.bunchkaufman(A, opts)` | alias for `ldlt(A, { ...opts, pivot: true })` |
+| `jabr.bunchkaufman(A, opts)` | alias for `ldlt(A, { ...opts, pivot: true })` (`pivot: false` is an `InvalidArgument`) |
 | `jabr.lu(A, { check, threads, ws })` | `LUFactor` (`A[p,:] ≈ L U`) |
 | `jabr.qr(A, { full = false, pivot = false, check, threads, ws })` | `QRFactor` (`A[:,p] ≈ Q R`) |
 | `jabr.lq(A, { threads, ws })` | `LQFactor` (`A ≈ L Q`) |
@@ -70,7 +70,9 @@ console.log(F.info, F.issuccess);      // 0, true
 
 `reconstruct()` returns a dense matrix approximating the original matrix
 (including unpermuting pivoted factors). `L`, `U` and `LDLTFactor.L` are
-triangular views where applicable; `Q` and `R` are dense factor matrices
+triangular views where applicable (a rectangular `m × n` LU returns its
+trapezoidal `m × k` `L` and `k × n` `U`, `k = min(m, n)`, as dense
+matrices); `Q` and `R` are dense factor matrices
 with the thin/full convention for QR (`full = true` gives an `m × m` `Q` and
 `m × n` `R`). `.tau` is an array of Householder scalars; `.p`/`.perm` and
 `.ipiv` are 0-based arrays; Bunch–Kaufman `.block2` marks the start of each
@@ -159,7 +161,8 @@ nonzeros). The factor functions also accept these inputs directly. Indices are
 row index must be in range. Row indices must be strictly ascending within each
 column: unsorted or duplicate rows throw `InvalidArgument` naming
 `jabr.canonicalizeCSC(rows, cols, colptr, rowval, values, options)`, which
-returns a new canonical matrix (each column sorted, duplicate rows summed).
+returns a new canonical 0-based matrix (each column sorted, duplicate rows
+summed; it accepts the same `oneBased`/`indexBase` options).
 0-based `Uint32Array` indices with values in the dtype's typed array
 (`Float64Array` for `"f64"`/`"c64"`) are wrapped by `SparseMatrixCSC` without
 copying (do not modify them while the matrix is used).

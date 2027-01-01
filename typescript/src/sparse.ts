@@ -85,6 +85,23 @@ function isCscObject(value: any): boolean {
   );
 }
 
+/** The index base (0 or 1) selected by `indexBase` (preferred) or `oneBased`. */
+function indexBaseOf(options: SparseMatrixOptions, what: string): 0 | 1 {
+  if (options.indexBase !== undefined) {
+    if (options.indexBase !== 0 && options.indexBase !== 1) {
+      throw new InvalidArgument(`${what}: invalid indexBase ${String(options.indexBase)}`);
+    }
+    return options.indexBase;
+  }
+  if (options.oneBased !== undefined) {
+    if (typeof options.oneBased !== "boolean") {
+      throw new InvalidArgument(`${what}: oneBased must be true or false`);
+    }
+    return options.oneBased ? 1 : 0;
+  }
+  return 0;
+}
+
 /**
  * Compressed sparse column matrix with validated 0-based indices, matching the
  * C ABI `jabr_sparse_csc` layout. Input must be canonical (row indices strictly
@@ -177,20 +194,7 @@ export class SparseMatrixCSC implements SparseCscRef {
     if (rows > 0xffffffff || cols > 0xffffffff) {
       throw new InvalidArgument("SparseMatrixCSC: dimensions exceed 32-bit index range");
     }
-    let base = 0;
-    if (options.indexBase !== undefined) {
-      if (options.indexBase !== 0 && options.indexBase !== 1) {
-        throw new InvalidArgument(
-          `SparseMatrixCSC: invalid indexBase ${String(options.indexBase)}`,
-        );
-      }
-      base = options.indexBase;
-    } else if (options.oneBased !== undefined) {
-      if (typeof options.oneBased !== "boolean") {
-        throw new InvalidArgument("SparseMatrixCSC: oneBased must be true or false");
-      }
-      base = options.oneBased ? 1 : 0;
-    }
+    const base = indexBaseOf(options, "SparseMatrixCSC");
     if (colptr === null || colptr === undefined || typeof colptr.length !== "number") {
       throw new InvalidArgument("SparseMatrixCSC: colptr must be an array-like of indices");
     }
@@ -353,6 +357,9 @@ export class SparseMatrixCSC implements SparseCscRef {
   ): SparseMatrixCSC {
     const dtype = options.dtype ?? inferSparseDtype(values);
     checkDtype(dtype);
+    // The input may be 1-based (`oneBased: true` / `indexBase: 1`); the
+    // result is always 0-based.
+    const base = indexBaseOf(options, "canonicalizeCSC");
     const comps = components(dtype);
     const typed = values instanceof Float32Array || values instanceof Float64Array;
     const nnz = rowval.length;
@@ -362,25 +369,28 @@ export class SparseMatrixCSC implements SparseCscRef {
     if ((typed ? values.length / comps : values.length) !== nnz) {
       throw new DimensionMismatch("canonicalizeCSC: values length must match rowval");
     }
-    if (Number(colptr[0]) !== 0 || Number(colptr[cols]) !== nnz) {
-      throw new InvalidArgument("canonicalizeCSC: colptr must start at 0 and end at nnz");
+    if (Number(colptr[0]) - base !== 0 || Number(colptr[cols]) - base !== nnz) {
+      throw new InvalidArgument(
+        `canonicalizeCSC: colptr must start at ${base} and end at nnz + ${base}`,
+      );
     }
     const at = (p: number): ScalarValue =>
       typed ? readScalarAt(values as RealTypedArray, p * comps, dtype) : (values[p] as ScalarValue);
+    const row = (p: number): number => Number(rowval[p]) - base;
     const cp: number[] = [0];
     const rv: number[] = [];
     const vx: ScalarValue[] = [];
     for (let j = 0; j < cols; j++) {
-      const start = Number(colptr[j]);
-      const end = Number(colptr[j + 1]);
+      const start = Number(colptr[j]) - base;
+      const end = Number(colptr[j + 1]) - base;
       if (!Number.isInteger(start) || !Number.isInteger(end) || end < start || end > nnz) {
         throw new InvalidArgument("canonicalizeCSC: colptr must be non-decreasing and <= nnz");
       }
       const order: number[] = [];
       for (let p = start; p < end; p++) order.push(p);
-      order.sort((a, b) => Number(rowval[a]) - Number(rowval[b]) || a - b);
+      order.sort((a, b) => row(a) - row(b) || a - b);
       for (let k = 0; k < order.length; k++) {
-        const r = Number(rowval[order[k]]);
+        const r = row(order[k]);
         if (k > 0 && r === rv[rv.length - 1]) {
           vx[vx.length - 1] = addScalar(dtype, vx[vx.length - 1], at(order[k]));
         } else {

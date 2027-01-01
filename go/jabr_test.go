@@ -1519,3 +1519,60 @@ func TestMatrixSizeOverflow(t *testing.T) {
 		t.Fatal("NewMatrixFromSlice accepted dimensions that overflow int")
 	}
 }
+
+// sparseLUOnStack factors a CSC whose slices are backed by stack arrays after
+// recursing depth frames, so a descriptor built from unpinned addresses could
+// go stale if the stack grew before the C call (issue #174).
+func sparseLUOnStack(t *testing.T, ws *Workspace[float64], depth int) []float64 {
+	if depth > 0 {
+		var pad [64]byte
+		pad[depth%64] = byte(depth)
+		x := sparseLUOnStack(t, ws, depth-1)
+		_ = pad
+		return x
+	}
+	colptr := [3]int{0, 1, 2}
+	rowval := [2]int{0, 1}
+	values := [2]float64{2, 4}
+	a := &SparseCSC[float64]{Rows: 2, Cols: 2, ColPtr: colptr[:], RowVal: rowval[:], Values: values[:]}
+	lu, err := ws.SparseLU(a)
+	if err != nil {
+		t.Fatalf("SparseLU: %v", err)
+	}
+	defer lu.Close()
+	x, err := lu.SolveVec([]float64{2, 8})
+	if err != nil {
+		t.Fatalf("SolveVec: %v", err)
+	}
+	return x
+}
+
+func TestSparseFactorsPinStackSlices(t *testing.T) {
+	ws := newWS(t)
+	for _, depth := range []int{0, 100, 2000} {
+		x := sparseLUOnStack(t, ws, depth)
+		if !almostEq(x[0], 1, 1e-12) || !almostEq(x[1], 2, 1e-12) {
+			t.Fatalf("depth %d: x = %v, want [1 2]", depth, x)
+		}
+	}
+	// Every sparse factor constructor pins its operand.
+	colptr := [3]int{0, 1, 2}
+	rowval := [2]int{0, 1}
+	values := [2]float64{2, 4}
+	a := &SparseCSC[float64]{Rows: 2, Cols: 2, ColPtr: colptr[:], RowVal: rowval[:], Values: values[:]}
+	if f, err := ws.SparseCholesky(a); err != nil {
+		t.Fatalf("SparseCholesky: %v", err)
+	} else {
+		f.Close()
+	}
+	if f, err := ws.SparseLDLT(a); err != nil {
+		t.Fatalf("SparseLDLT: %v", err)
+	} else {
+		f.Close()
+	}
+	if f, err := ws.SparseQR(a); err != nil {
+		t.Fatalf("SparseQR: %v", err)
+	} else {
+		f.Close()
+	}
+}

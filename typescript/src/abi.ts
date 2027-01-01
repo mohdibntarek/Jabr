@@ -352,15 +352,18 @@ export class WasmRuntime implements Runtime {
             const ref = arg.value;
             const tag = arg._tag;
             if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+            // Checked before allocating so a short (resized or transferred)
+            // buffer leaks no WASM memory and never reaches libjabr, exactly
+            // as the native backend checks it.
+            nonNegInt(ref.rows, "sparse rows");
+            nonNegInt(ref.cols, "sparse cols");
+            nonNegInt(ref.nnz, "sparse nnz");
+            checkSpan(ref.data, ref.nnz * components(tag), "sparse values");
+            checkSpan(ref.colptr, ref.cols + 1, "sparse colptr");
+            checkSpan(ref.rowval, ref.nnz, "sparse rowval");
             const dataLen = ref.nnz * elementBytes(tag);
             const colptrBytes = (ref.cols + 1) * 4;
             const rowvalBytes = ref.nnz * 4;
-            // Checked before allocating so a short buffer leaks no WASM memory.
-            if (ref.data.byteLength < dataLen) {
-              throw new JabrError(
-                `sparse matrix data buffer has ${ref.data.byteLength} bytes, need ${dataLen}`,
-              );
-            }
             const dataPtr = this.alloc(dataLen);
             const colptrPtr = this.alloc(colptrBytes);
             const rowvalPtr = this.alloc(rowvalBytes);
@@ -372,11 +375,11 @@ export class WasmRuntime implements Runtime {
             }
             if (colptrBytes > 0) {
               const view = new Uint32Array(this.exports.memory.buffer, colptrPtr, ref.cols + 1);
-              for (let i = 0; i <= ref.cols; i++) view[i] = Number(ref.colptr[i] ?? 0) >>> 0;
+              for (let i = 0; i <= ref.cols; i++) view[i] = Number(ref.colptr[i]) >>> 0;
             }
             if (rowvalBytes > 0) {
               const view = new Uint32Array(this.exports.memory.buffer, rowvalPtr, ref.nnz);
-              for (let i = 0; i < ref.nnz; i++) view[i] = Number(ref.rowval[i] ?? 0) >>> 0;
+              for (let i = 0; i < ref.nnz; i++) view[i] = Number(ref.rowval[i]) >>> 0;
             }
             const dv = new DataView(this.exports.memory.buffer, descPtr, 24);
             dv.setUint32(0, dataPtr, true);
@@ -905,13 +908,13 @@ export class NativeRuntime implements Runtime {
           const wide = Ctor === BigUint64Array;
           const cp = wide ? new BigUint64Array(ref.cols + 1) : new Uint32Array(ref.cols + 1);
           for (let i = 0; i <= ref.cols; i++) {
-            const v = Number(ref.colptr[i] ?? 0);
+            const v = Number(ref.colptr[i]);
             if (wide) cp[i] = BigInt(v) as any;
             else cp[i] = v >>> 0;
           }
           const rv = wide ? new BigUint64Array(ref.nnz) : new Uint32Array(ref.nnz);
           for (let i = 0; i < ref.nnz; i++) {
-            const v = Number(ref.rowval[i] ?? 0);
+            const v = Number(ref.rowval[i]);
             if (wide) rv[i] = BigInt(v) as any;
             else rv[i] = v >>> 0;
           }

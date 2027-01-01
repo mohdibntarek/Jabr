@@ -20,7 +20,9 @@ Environment variables
 ``JABR_AUTO_BUILD`` Set to ``0``/``false`` to disable automatic compilation.
 ``JABR_REBUILD``   Set to ``1``/``true`` to force a rebuild when importing from
                    a source checkout.
-``JABR_NATIVE_DIR`` Override the ``native/`` directory location.
+``JABR_NATIVE_DIR`` Override the ``native/`` directory location (used as
+                   given; the automatically found tree must pass
+                   :func:`require_trusted`).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import contextlib
 import errno
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -127,7 +130,111 @@ def find_native_dir():
     if here.parents[0].name != "jabr" or here.parents[1].name != "python":
         return None
     p = here.parents[2] / "native"
-    return p if is_native_dir(p) else None
+    # A directory's name alone proves nothing: /tmp/x/python/jabr next to a
+    # planted /tmp/x/native must not run that tree's build.zig or load its
+    # library. Never another tree instead: an untrusted one is an error.
+    return require_trusted(p) if is_native_dir(p) else None
+
+
+def _overflow_uid():
+    """The overflow uid inside a user namespace (anything but the identity
+    map), which owners outside it show as; None outside one."""
+    try:
+        lines = Path("/proc/self/uid_map").read_text().splitlines()
+    except OSError:
+        return None
+    if len(lines) == 1 and lines[0].split()[:3] == ["0", "0", "4294967295"]:
+        return None
+    try:
+        uid = int(Path("/proc/sys/kernel/overflowuid").read_text().strip())
+    except (OSError, ValueError):
+        return 65534
+    return uid if uid >= 0 else 65534
+
+
+def _private_group(gid):
+    """Whether ``gid`` is this user's private group (named after the user),
+    which a umask of 002 (the default for such groups on Debian and Ubuntu)
+    makes group-writable."""
+    import grp
+    import pwd
+
+    try:
+        return grp.getgrgid(gid).gr_name == pwd.getpwuid(os.geteuid()).pw_name
+    except (KeyError, OSError):
+        return False
+
+
+def _untrusted_dir(path, ancestor, overflow):
+    """Why ``path`` is not trusted, or None (the rules of the other bindings:
+    cpp/include/jabr/detail/abi.hpp untrusted_path, native/tools/fetch-zig.sh).
+
+    Owned by this user or root and not writable by other users or by a group
+    other than this user's private one; a directory above the tree's parent
+    may also be sticky (such as /tmp), or owned by the overflow uid.
+    """
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        return f"{path} could not be checked ({exc.strerror or exc})"
+    if not stat.S_ISDIR(st.st_mode):
+        return f"{path} is not a directory"
+    owner_ok = st.st_uid in (os.geteuid(), 0) or (
+        ancestor and overflow is not None and st.st_uid == overflow
+    )
+    if not owner_ok:
+        return f"{path} is owned by another user (uid {st.st_uid})"
+    if ancestor and st.st_mode & stat.S_ISVTX:
+        return None
+    if st.st_mode & stat.S_IWOTH:
+        return f"other users can write to {path}"
+    if st.st_mode & stat.S_IWGRP and not _private_group(st.st_gid):
+        return f"its group can write to {path}"
+    return None
+
+
+def require_trusted(native, advice=None):
+    """The automatically found ``native`` tree, resolved, if only this user
+    (or root) can change it and every directory above it; otherwise raise.
+
+    Callers use the returned path from then on: the path as given may pass
+    through links in unchecked directories, which could be repointed after
+    the check. An explicit ``JABR_NATIVE_DIR`` is not checked. ``advice``
+    replaces the default hint (set JABR_NATIVE_DIR or JABR_LIB) in errors.
+    """
+    if advice is None:
+        advice = (
+            "set JABR_NATIVE_DIR to a Jabr native/ directory only you can "
+            "write to, or JABR_LIB to a libjabr shared library"
+        )
+    if sys.platform.startswith("win"):
+        # The other bindings check the owner SID and access control list;
+        # Python has no such check, so it never trusts a tree on its own.
+        raise RuntimeError(
+            f"not using the native/ directory {native} automatically: its "
+            f"owner and access control list are not checked on Windows; {advice}"
+        )
+    try:
+        real = Path(native).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise RuntimeError(
+            f"not using the native/ directory {native}: it could not be "
+            f"resolved ({exc}); {advice}"
+        ) from exc
+    overflow = _overflow_uid()
+    why = _untrusted_dir(real, False, overflow) or _untrusted_dir(
+        real.parent, False, overflow
+    )
+    for above in list(real.parents)[1:]:
+        if why:
+            break
+        why = _untrusted_dir(above, True, overflow)
+    if why:
+        raise RuntimeError(
+            f"not using the native/ directory {real}: {why}, so someone else "
+            f"could replace libjabr or build.zig there; {advice}"
+        )
+    return real
 
 
 def native_lib_path(native_dir=None):

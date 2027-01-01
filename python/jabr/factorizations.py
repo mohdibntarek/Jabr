@@ -770,8 +770,14 @@ class QRFactor(_FactorBase):
 
     @property
     def R(self):
+        """Upper-triangular factor, ``k x n`` with ``k = min(m, n)``; with
+        ``full=True`` it is ``m x n`` (zero rows below ``k``) so ``Q @ R``
+        conforms."""
         k = min(self._m, self._n)
-        return result_array(np.ascontiguousarray(np.triu(self._data[:k, :])))
+        rows = self._m if self._full else k
+        R = np.zeros((rows, self._n), dtype=self._dtype, order="C")
+        R[:k, :] = np.triu(self._data[:k, :])
+        return result_array(R)
 
     @property
     def Q(self):

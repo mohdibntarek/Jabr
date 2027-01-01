@@ -171,7 +171,7 @@ with jabr.Workspace(np.float64, max_threads=4) as ws:
 The package installation hook already builds or bundles `libjabr`, mirroring
 the Julia package's automatic Zig build workflow:
 
-- `jabr-build --types all --force` (also `python -m jabr.build`) builds in
+- `jabr-build --types all --force` (also `python -m jabr._build`) builds in
   `native/`, where Zig records the types in `native/zig-out/lib/libjabr.types`.
 - Environment variables: `JABR_TYPES` (comma-separated tags or `all`, default
   `all`), `JABR_ZIG` (Zig executable), `JABR_LIB` (explicit shared
@@ -180,6 +180,15 @@ the Julia package's automatic Zig build workflow:
   `native/` directory). Without it, a source checkout uses exactly the
   `native/` next to `python/jabr`; the working directory and other parent
   directories, where anyone could plant a `native/` tree, are never searched.
+  That tree is used only if it passes the same trust check as the other
+  bindings' loaders: after resolving symlinks, it and its parent must be owned
+  by you or root and not writable by other users or by a group other than your
+  private one, and so must every directory above them (except sticky ones such
+  as `/tmp`). Otherwise importing raises an error rather than using another tree,
+  and you set `JABR_NATIVE_DIR` or `JABR_LIB` instead; on Windows, where Python
+  does not check owners and access control lists, a source checkout always
+  needs one of them. An explicit `JABR_NATIVE_DIR` is used as given. A wheel
+  built from `python/` applies the same check to `../native`.
 - Source checkouts with no library at all build automatically on first import
   with the pinned Zig (downloaded once; `zig` on `PATH` with
   `JABR_ZIG_DOWNLOAD=0`); installed wheels carry their platform's shared
