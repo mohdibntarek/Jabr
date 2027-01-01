@@ -295,14 +295,34 @@ simplicial/`:blocked`/`:dense` Cholesky, the simplicial Bunch–Kaufman LDLᵀ
 methods, simplicial/dense/rank-revealing QR, single right-hand-side solves,
 matrix-vector products and orderings) throws an `ArgumentError` instead of
 silently running serially. `method = :auto` never throws: the selector may
-still pick a serial backend. Multi-column solves (`F \ B`) thread over the
-columns.
+still pick a serial backend. Multi-column solves (`F \ B`, `Jabr.ldiv!(F, B)`)
+of the square factors and of tall QR thread over the columns; LQ and wide-QR
+solves are serial.
+
+As for the dense factors, `Jabr.ldiv!(F, B)` (and `LinearAlgebra.ldiv!`)
+overwrites `B` with the solution for every sparse factor: a tall QR's
+least-squares solution fills the leading rows of `B`, and a wide system (LQ,
+wide QR), whose minimum-norm solution is longer than `B`, throws a
+`DimensionMismatch` (use `F \ B` or `Jabr.solve!(X, F, B)`).
 
 `Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`
-(rectangular) and forwards keyword arguments to the selected factorization.
+(rectangular) and forwards keyword arguments to the selected factorization;
+a `Jabr.symmetric`/`Jabr.hermitian` view of a sparse matrix selects the same
+way on the matrix it represents.
 With `parallel = true` and no explicit `method` it selects the threaded
-pivoted `:bunch_kaufman_supernodal` LDLᵀ and the `:auto` LU method instead.
+pivoted `:bunch_kaufman_supernodal` LDLᵀ instead; the LU uses the `:auto`
+method either way.
+
+Every sparse factorization (`cholesky`, `ldlt`, `lu`/`lu_factorize`, `qr`,
+`lq`, and `factorize(analysis, A)`) defaults to `method = :auto`, a
+benchmark-informed selection. For `lu` it picks `:gilbert_peierls` for small
+or low-fill matrices (and whenever a diagonal entry is zero or missing), the
+frontal `:multifrontal`/`:supernodal` backends for matrices dense enough for
+BLAS-3, and `:dense` for a dense-backed operand; a real symmetric matrix with
+a positive diagonal is first tried with a Cholesky split into `L·U` (then
+`F.p == F.q`). Pass `method = :gilbert_peierls` for plain left-looking partial
+pivoting.
 
 `cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
 a matrix storing only one triangle is mirrored, a matrix storing both triangles

@@ -209,7 +209,7 @@ end
     return y
 end
 
-function ldiv!(F::LqFactor, b::AbstractVector; parallel=:auto)
+function _rect_solve(F::LqFactor, b::AbstractVector; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
@@ -237,7 +237,7 @@ function ldiv!(F::LqFactor, b::AbstractVector; parallel=:auto)
     return out
 end
 
-function ldiv!(F::LqFactor, B::AbstractMatrix; parallel=:auto)
+function _rect_solve(F::LqFactor, B::AbstractMatrix; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
@@ -268,7 +268,7 @@ function ldiv!(F::LqFactor, B::AbstractMatrix; parallel=:auto)
 end
 
 function Base.:\(F::LqFactor, b::AbstractVecOrMat; parallel=:auto)
-    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+    return _rect_solve(F, _promote_rhs(F, b); parallel=parallel)
 end
 
 # `F'` returns a lazy adjoint factor wrapper. `Aᴴ` is n×m full column rank,
@@ -281,7 +281,9 @@ Base.eltype(::SparseAdjointFactor{T}) where {T} = T
 Base.size(A::SparseAdjointFactor) = reverse(size(A.parent))
 Base.adjoint(A::SparseAdjointFactor) = A.parent
 Base.adjoint(F::LqFactor) = SparseAdjointFactor(F)
-function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; parallel=:auto)
+function _rect_solve(
+    A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; parallel=:auto
+)
     _resolve_serial(parallel, "the sparse solve")
     F = A.parent
     length(b) == F.n || throw(
@@ -300,7 +302,9 @@ function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; para
     y = w[1:F.m]
     return _lq_adjoint_solve!(F.L, y)
 end
-function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, B::AbstractMatrix; parallel=:auto)
+function _rect_solve(
+    A::SparseAdjointFactor{<:Any,<:LqFactor}, B::AbstractMatrix; parallel=:auto
+)
     _resolve_serial(parallel, "the sparse solve")
     F = A.parent
     size(B, 1) == F.n ||
@@ -326,5 +330,5 @@ end
 function Base.:\(
     A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVecOrMat; parallel=:auto
 )
-    return ldiv!(A, _promote_rhs(A.parent, b); parallel=parallel)
+    return _rect_solve(A, _promote_rhs(A.parent, b); parallel=parallel)
 end

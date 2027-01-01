@@ -743,6 +743,27 @@ function _promote_rhs(F, b)
     return T2.(b)
 end
 
+# `ldiv!` for the factors whose solve allocates its result (sparse QR/LQ): as
+# the dense `ldiv!(F::AbstractDenseFactorization, B)` and LinearAlgebra, the
+# solution `X` overwrites `B` (a tall least-squares solution fills its leading
+# rows) and `B` is returned; a solution longer than `B` (the minimum-norm
+# solution of a wide system) cannot fit and throws.
+function _ldiv_into!(B::AbstractVecOrMat, X::AbstractVecOrMat)
+    size(X, 1) <= size(B, 1) && size(X, 2) == size(B, 2) || throw(
+        DimensionMismatch(
+            "ldiv!: solution has size $(size(X)) but B has size $(size(B)); use F \\ B or solve!(X, F, B)",
+        ),
+    )
+    if size(X) == size(B)
+        copyto!(B, X)
+    elseif B isa AbstractVector
+        copyto!(B, 1, X, 1, length(X))
+    else
+        copyto!(view(B, 1:size(X, 1), :), X)
+    end
+    return B
+end
+
 function Base.:\(F::AbstractNativeLinearAlgebra, b::AbstractVecOrMat; parallel=:auto)
     x = _promote_rhs(F, b)
     ldiv!(F, x; parallel=parallel)
@@ -1347,10 +1368,14 @@ end
 
 function ldiv!(F::QrFactor, b::AbstractVector; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
-    return _qr_solve_alloc(F, b)
+    return _ldiv_into!(b, _qr_solve_alloc(F, b))
 end
 
 function ldiv!(F::QrFactor, B::AbstractMatrix; parallel=:auto)
+    return _ldiv_into!(B, \(F, B; parallel=parallel))
+end
+
+function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B,1)) rows; expected $(F.m)"))
     T2 = promote_type(eltype(F), eltype(B))
@@ -1369,22 +1394,6 @@ end
 function Base.:\(F::QrFactor, b::AbstractVector; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
     return _qr_solve_alloc(F, b)
-end
-
-function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
-    size(B, 1) == F.m ||
-        throw(DimensionMismatch("RHS has $(size(B,1)) rows; expected $(F.m)"))
-    T2 = promote_type(eltype(F), eltype(B))
-    X = Matrix{T2}(undef, F.n, size(B, 2))
-    enabled = _resolve_parallel(parallel)
-    _parfor(1:size(B, 2), enabled) do c
-        y = Vector{T2}(undef, F.m)
-        @inbounds for i in 1:F.m
-            y[i] = B[F.iprow[i], c]
-        end
-        return _qr_solve!(F, y, view(X, :, c))
-    end
-    return X
 end
 
 perm(F::QrFactor) = F.q

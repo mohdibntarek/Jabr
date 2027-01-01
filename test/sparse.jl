@@ -429,3 +429,64 @@ end
     @test Ma * \(Jabr.lu(A), Bm; parallel=true) ≈ Bm
     @test Matrix(transpose(A; parallel=true)) == Matrix(A; parallel=true)'
 end
+
+@testset "sparse review round 6 regressions" begin
+    # `lu` defaults to `method = :auto`, which accepts `parallel = true`
+    A = _sparse_lap2(8)
+    n = size(A, 1)
+    pr = [mod(7k, n) + 1 for k in 0:(n - 1)]  # scrambles the banded order
+    Ms = Matrix(A)[pr, pr]
+    S = Jabr.SparseMatrixCSC(Ms)
+    b = collect(1.0:n)
+    F = Jabr.lu(S)
+    @test Ms * (F \ b) ≈ b
+    @test F.p == F.q  # SPD: the Cholesky-based split, no row pivoting
+    @test Matrix(F.L) * Matrix(F.U) ≈ (F.R .* Ms .* F.C')[F.p, F.q]
+    @test Ms * (Jabr.lu(S; parallel=true) \ b) ≈ b
+    Mu = copy(Ms)
+    Mu[1, 2] += 0.7
+    Su = Jabr.SparseMatrixCSC(Mu)
+    @test Mu * (Jabr.lu(Su; parallel=true) \ b) ≈ b
+    @test Mu * (Jabr.lu_factorize(Jabr.lu_analyze(Su), Su; parallel=true) \ b) ≈ b
+    @test_throws ArgumentError Jabr.lu_factorize(nothing, Su)
+    # `ldiv!` overwrites the RHS for every factor, as the dense `ldiv!`
+    Fq = Jabr.qr(Su)
+    bq = copy(b)
+    @test Jabr.ldiv!(Fq, bq) === bq && Mu * bq ≈ b
+    Bq = [b 2b]
+    @test Jabr.ldiv!(Fq, Bq; parallel=true) === Bq && Mu * Bq ≈ [b 2b]
+    Tm = [sin(i + 2j) * (abs(i - j) < 3) + 3 * (i == j) for i in 1:12, j in 1:6]
+    bt = collect(1.0:12.0)
+    bt2 = copy(bt)
+    Jabr.ldiv!(Jabr.qr(Jabr.SparseMatrixCSC(Tm)), bt2)
+    @test bt2[1:6] ≈ Tm \ bt
+    W = Jabr.SparseMatrixCSC(copy(Tm'))
+    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.qr(W), bt[1:6])
+    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.lq(W), bt[1:6])
+    for Fx in (F, Jabr.lu(Su; method=:klu), Fq, Jabr.cholesky(S), Jabr.ldlt(S))
+        Mx = Fx isa Union{Jabr.LuFactor,Jabr.KluFactor,Jabr.QrFactor} && Fx !== F ? Mu : Ms
+        y = copy(b)
+        LinearAlgebra.ldiv!(Fx, y)
+        @test Mx * y ≈ b
+    end
+    # symmetric/Hermitian views: O(nnz) materialization, Hermitian diagonal is
+    # real, complex symmetric views are mirrored without conjugation
+    Mc = ComplexF64[
+        (abs(i - j) < 3) * complex(sin(i + j), cos(i * j)) for i in 1:9, j in 1:9
+    ]
+    Mc += 6I
+    Mc[1, 1] += 0.5im
+    Pc = Jabr.SparseMatrixCSC(Mc)
+    bc = ComplexF64.(1:9)
+    for up in (:U, :L)
+        Mh = Matrix(Hermitian(Mc, up))
+        Vh = Jabr.hermitian(Pc, up)
+        @test Mh * (Jabr.lu(Vh) \ bc) ≈ bc
+        @test Jabr.factorize(Vh) isa Jabr.LdltBunchKaufmanFactor
+        @test Mh * (Jabr.factorize(Vh) \ bc) ≈ bc
+        Msy = Matrix(Symmetric(Mc, up))
+        Vs = Jabr.symmetric(Pc, up)
+        @test Msy * (Jabr.lu(Vs) \ bc) ≈ bc
+        @test Msy * (Jabr.factorize(Vs) \ bc) ≈ bc
+    end
+end

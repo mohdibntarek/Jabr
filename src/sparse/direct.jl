@@ -1429,7 +1429,7 @@ perm(an::LuAnalysis) = an.q
 colperm(an::LuAnalysis) = an.q
 
 """
-    lu(A; method = :gilbert_peierls, tol = 0.0, pivot = :full, shift = 0.0, ordering = :amd, perm = nothing, scale = true, parallel = :auto)
+    lu(A; method = :auto, tol = 0.0, pivot = :full, shift = 0.0, ordering = :amd, perm = nothing, scale = true, parallel = :auto)
 
 Sparse LU factorization of a square matrix, with `L` unit lower-triangular and
 `U` upper-triangular.
@@ -1441,10 +1441,17 @@ Sparse LU factorization of a square matrix, with `L` unit lower-triangular and
 - `:supernodal` — left-looking supernodal LU with partial pivoting.
 - `:klu` — KLU-style block-triangular-form LU (`A[p, q]` block upper-triangular,
   with AMD ordering and Gilbert-Peierls factorization within each block).
-- `:auto` — benchmark-informed selection: `:gilbert_peierls` for sparse
-  matrices, `:multifrontal` when the matrix is dense enough for BLAS-3. A
-  sparse-backed matrix never routes to `:dense`; pass `method = :dense` (or a
-  dense `Matrix`) explicitly for the LAPACK backend.
+- `:auto` (default) — benchmark-informed selection: `:gilbert_peierls` for
+  small or low-fill sparse matrices and for matrices with a zero or missing
+  diagonal entry, `:multifrontal`/`:supernodal` when the matrix is dense enough
+  for BLAS-3 (`:supernodal` for large ones under threading), and `:dense` for a
+  dense-backed operand. A real symmetric matrix with a positive diagonal is
+  first tried with a supernodal Cholesky factorization split into `L·U`
+  (symmetric ordering, so `F.p == F.q`, with no row pivoting needed for a
+  positive-definite matrix); if that Cholesky attempt fails the matrix goes to
+  the selection above. A sparse-backed matrix never routes to `:dense`; pass
+  `method = :dense` explicitly for the LAPACK backend. `:auto` never throws for
+  `parallel = true`: it may select a serial backend.
 
 !!! warning "frontal backends on low-density grids"
     `:multifrontal` and `:supernodal` build dense frontals from the column
@@ -1522,7 +1529,7 @@ function lu(
         SymmetricView{<:Any,<:SparseMatrixCSC},
         HermitianView{<:Any,<:SparseMatrixCSC},
     };
-    method::Symbol=:gilbert_peierls,
+    method::Symbol=:auto,
     tol::Real=0.0,
     pivot::Symbol=:full,
     parallel=:auto,
@@ -1533,6 +1540,9 @@ function lu(
     supernode_min::Int=16,
     blas=:auto,
 )
+    # A symmetric/Hermitian view is materialized in O(nnz) up front (the
+    # generic `SparseMatrixCSC(view)` conversion is O(n²)).
+    A = _full_sparse(A)
     # Validate the ordering/permutation keywords even for `:klu`, whose
     # ordering semantics are per-BTF-block (see the docstring).
     _validate_ordering(
@@ -1570,6 +1580,30 @@ function lu(
         ordering=method == :klu ? ordering : nothing,
         perm=method == :klu ? perm : nothing,
     )
+end
+
+# Full CSC of a sparse symmetric/Hermitian view in O(nnz): the referenced
+# triangle (as a lower triangle) plus the transpose (conjugate transpose, and a
+# real diagonal, for a Hermitian view) of its strict part. Complex symmetric
+# views are mirrored without conjugation.
+_full_sparse(A::AbstractMatrix) = A
+function _full_sparse(
+    A::Union{SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}}
+)
+    herm = A isa HermitianView
+    P = parent(A)
+    size(P, 1) == size(P, 2) || throw(DimensionMismatch("matrix must be square"))
+    P.dense && (P = SparseMatrixCSC(Matrix(P)))
+    Lsrc = A.upper ? (herm ? adjoint(P) : transpose(P)) : P
+    L = _tril(Lsrc, 0)  # a fresh copy
+    if herm && eltype(L) <: Complex
+        # A Hermitian view references only the real part of the diagonal.
+        @inbounds for j in 1:(L.n), p in L.colptr[j]:(L.colptr[j + 1] - 1)
+            L.rowval[p] == j && (L.nzval[p] = real(L.nzval[p]))
+        end
+    end
+    Ls = _tril(L, -1)
+    return L + (herm ? adjoint(Ls) : transpose(Ls))
 end
 
 function _dense_orderable_fill_half(A::AbstractMatrix, n::Int)
@@ -1613,6 +1647,7 @@ every `lu_factorize(an, A; method=...)` call then reuses that exact ordering.
 The permutation `p` is also returned by `Jabr.colperm(an)`.
 """
 function lu_analyze(A::AbstractMatrix; ordering=:amd, perm=nothing)
+    A = _full_sparse(A)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     # Dense fast path: a half-dense operand has natural LU fill n², so
@@ -1663,7 +1698,7 @@ function _lu_analyze_uncached(S::SparseMatrixCSC, ordering, perm)
 end
 
 """
-    lu_factorize(an::Union{LuAnalysis,Nothing}, A; method = :gilbert_peierls,
+    lu_factorize(an::Union{LuAnalysis,Nothing}, A; method = :auto,
                  tol = 0.0, ...)
 
 Numeric LU factorization reusing the column ordering precomputed by `lu_analyze`.
@@ -1679,7 +1714,7 @@ An explicit `perm` always overrides `ordering` and invalid permutations throw
 function lu_factorize(
     an::Union{LuAnalysis,Nothing},
     A::AbstractMatrix;
-    method::Symbol=:gilbert_peierls,
+    method::Symbol=:auto,
     tol::Real=0.0,
     pivot::Symbol=:full,
     parallel=:auto,
@@ -1690,6 +1725,7 @@ function lu_factorize(
     ordering=nothing,
     perm=nothing,
 )
+    A = _full_sparse(A)
     # Validate `pivot` for every method (only the frontal backends consume it)
     # so a misspelled strategy is never silently ignored.
     (pivot === :full || pivot === :within) ||
@@ -1716,6 +1752,13 @@ function lu_factorize(
         end
         return _dense_lu_fast(A, an.q, scale, shift, blas)
     end
+    an === nothing &&
+        method != :klu &&
+        throw(
+            ArgumentError(
+                "LU analysis is required for method = :$method (only :klu accepts `nothing`)",
+            ),
+        )
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
     dense_input = !(A isa SparseMatrixCSC) || A.dense
