@@ -22,6 +22,31 @@ function _resolve_parallel(parallel)
     end
 end
 
+# An explicit `parallel = true` (`:all`/`:on`) request, as opposed to `:auto`.
+_parallel_forced(parallel) = parallel === true || parallel === :all || parallel === :on
+
+# Resolve `parallel` for a path with no parallel implementation: `:auto`/`:none`/
+# `false` run serially, while an explicit `parallel = true` throws instead of
+# silently running serially. Returns `false` (the serial flag).
+function _resolve_serial(parallel, what::AbstractString)
+    _resolve_parallel(parallel)
+    _parallel_forced(parallel) && throw(
+        ArgumentError(
+            "parallel = $(repr(parallel)) was requested, but $what has no parallel " *
+            "implementation; use parallel = :auto or :none",
+        ),
+    )
+    return false
+end
+
+# Reject an explicit `parallel = true` for a factorization `method` outside the
+# parallel-capable set (`:auto` picks a backend itself and is always accepted).
+function _check_parallel_method(parallel, method::Symbol, capable, what::AbstractString)
+    method === :auto && return nothing
+    method in capable || _resolve_serial(parallel, "the $what method :$method")
+    return nothing
+end
+
 const _THREADED_REGION_DEPTH = Threads.Atomic{Int}(0)
 
 @inline function _try_enter_threaded_region!()

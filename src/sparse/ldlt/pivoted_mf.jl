@@ -790,7 +790,7 @@ function bunch_kaufman_supernodal_ldlt(
         end
     end
     _pivoted_sort_columns!(Li_raw, Lx_raw, Lp_raw, n)
-    L = SparseMatrixCSC(n, n, Lp_raw, Li_raw, Lx_raw)
+    L = _csc_sort_rows!(n, n, Lp_raw, Li_raw, Lx_raw)
     full_p = p[permAp]
     ip = invperm(full_p)
     inert = _bk_inertia(Ddiag, Dsub, block2, n)

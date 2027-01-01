@@ -119,7 +119,7 @@ function _bk_unpivoted_fast(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
             end
         end
     end
-    L = SparseMatrixCSC(n, n, Lp, Li, Lx)
+    L = _csc_sort_rows!(n, n, Lp, Li, Lx)
     inert = _bk_inertia(Ddiag, Dsub, block2, n)
     full_p = copy(p)
     return LdltBunchKaufmanFactor{T}(L, Ddiag, Dsub, block2, full_p, invperm(full_p), inert)
@@ -308,7 +308,7 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
         end
     end
 
-    L = SparseMatrixCSC(n, n, Lp, Li, Lx)
+    L = _csc_sort_rows!(n, n, Lp, Li, Lx)
     _sort_l_columns!(Lp, Li, Lx, n)
     inert = _bk_inertia(Ddiag, Dsub, block2, n)
     full_p = p[perm]
@@ -658,7 +658,7 @@ function bunch_kaufman_reach_ldlt(
         end
     end
 
-    L = SparseMatrixCSC(n, n, Lp, Li, Lx)
+    L = _csc_sort_rows!(n, n, Lp, Li, Lx)
     _sort_l_columns!(Lp, Li, Lx, n)
     inert = _bk_inertia(Ddiag, Dsub, block2, n)
     full_p = p[perm]

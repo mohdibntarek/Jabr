@@ -982,8 +982,8 @@ function _chol_supernodal_to_lu(Fc::AbstractSupernodal{T}, n::Int) where {T}
             end
         end
     end
-    L = SparseMatrixCSC(n, n, lp, li, lx)
-    U = SparseMatrixCSC(n, n, up, ui, ux)
+    L = _csc_sort_rows!(n, n, lp, li, lx)
+    U = _csc_sort_rows!(n, n, up, ui, ux)
     p = Fc.p
     ip = Fc.ip
     q = copy(p)

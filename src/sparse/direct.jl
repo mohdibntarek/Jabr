@@ -205,7 +205,7 @@ function _symmetricize_upper(S::SparseMatrixCSC)
             fp[i] += 1
         end
     end
-    return SparseMatrixCSC(n, n, fcp, frow, fval)
+    return _csc_sort_rows!(n, n, fcp, frow, fval)
 end
 
 # Build a full symmetric (Hermitian for complex) matrix from the stored lower
@@ -295,7 +295,7 @@ function _symmetricize(S::SparseMatrixCSC)
         end
     end
 
-    return SparseMatrixCSC(n, n, fcp, frow, fval)
+    return _csc_sort_rows!(n, n, fcp, frow, fval)
 end
 
 # Return a copy of `S` with `ε` added to every diagonal entry (inserting a
@@ -349,7 +349,7 @@ function _shift_diag(S::SparseMatrixCSC, ε::Real)
             oval[pos] = Tv(ε)
         end
     end
-    return SparseMatrixCSC(n, n, outcp, orow, oval)
+    return _csc_sort_rows!(n, n, outcp, orow, oval)
 end
 
 # Cheap subset check for an analysis/factorization reuse: every stored lower
@@ -385,6 +385,12 @@ end
 # ---------------------------------------------------------------------------
 # Method dispatch
 # ---------------------------------------------------------------------------
+
+# Backends with a genuinely threaded code path (level-parallel supernodes or
+# chunked dense kernels); an explicit `parallel = true` with any other method
+# throws (see `_check_parallel_method`).
+const _CHOL_PARALLEL = (:baspacho, :mtl5)
+const _LDLT_PARALLEL = (:ngpeyton, :baspacho, :mtl5)
 
 const METHOD_ALIASES = Dict{Symbol,Symbol}(
     :supernodal => :ngpeyton,
@@ -755,14 +761,16 @@ the 1-based permutation `p[new] = old` actually used.
 
 # `parallel`
 - `:auto` (default) — multithreading when `Threads.nthreads() > 1`, and the
-  thread-aware `:auto` method selection above (supernodal backends only; the
-  `:ngpeyton`, `:blocked` and `:baspacho` Cholesky level loops currently run
-  their supernodes serially, so the threads are used by the `:mtl5` kernels
-  and the dense fronts).
+  thread-aware `:auto` method selection above. Only `:baspacho` (level-parallel
+  supernodes) and `:mtl5` (chunked dense kernels) have threaded code paths;
+  the other methods run serially.
 - `:none` / `false` — serial: the serial-optimal `:auto` method selection plus
   single-threaded computation (the BLAS thread count is dropped to 1 during the
   supernodal factorization, so the dense-BLAS-3 blocks do not oversubscribe).
-- `true` — force the parallel path.
+- `true` — request the parallel path. An explicit method without a threaded
+  implementation (`:simplicial`, `:ngpeyton`, `:blocked`, `:dense`) throws an
+  `ArgumentError` instead of silently running serially. Parallel-capable
+  methods still run levels/blocks below their work thresholds serially.
 
 # `supernode_min`
 - Amalgamates adjacent fundamental supernodes into blocks of at least this width
@@ -810,6 +818,7 @@ function cholesky(
         )
         mth == :auto && (mth = :simplicial)
     end
+    _check_parallel_method(parallel, mth, _CHOL_PARALLEL, "Cholesky")
     if _fast &&
         mth == :auto &&
         _ZIG_CHOLESKY[] !== nothing &&
@@ -1175,6 +1184,7 @@ function factorize(
         )
         mth == :auto && (mth = :simplicial)
     end
+    _check_parallel_method(parallel, mth, _CHOL_PARALLEL, "Cholesky")
     enabled = _resolve_parallel(parallel)
     model_parallel = enabled && Threads.nthreads() > 1
     dense_input = !(A isa SparseMatrixCSC) || A.dense
@@ -1268,9 +1278,11 @@ permutation when pivoting is used); `Jabr.perm(F)` exposes it.
 
 # `parallel`
 - `:auto` — level-scheduled multithreading when `Threads.nthreads() > 1`
-  (supernodal backends only).
+  (the `:ngpeyton`, `:baspacho` and `:mtl5` supernodal backends only).
 - `:none` / `false` — serial (single-threaded supernodal factorization).
-- `true` — force the parallel path.
+- `true` — request the parallel path; a method without a threaded
+  implementation (`:simplicial`, the Bunch–Kaufman methods) throws an
+  `ArgumentError` instead of silently running serially.
 
 # `shift`
 - `ε ≥ 0` — factor `A + εI` instead of `A` (diagonal regularization), e.g. to
@@ -1292,6 +1304,7 @@ function ldlt(
     relax_fill::Real=0.3,
     blas=:auto,
 )
+    _check_parallel_method(parallel, _canonical_method(method), _LDLT_PARALLEL, "LDLᵀ")
     blas = _resolve_blas(blas)
     S = _normalize(A)
     S = _shift_diag(S, shift)
@@ -1313,6 +1326,7 @@ function ldlt(
     shift::Real=0.0,
     blas=:auto,
 )
+    _check_parallel_method(parallel, _canonical_method(method), _LDLT_PARALLEL, "LDLᵀ")
     blas = _resolve_blas(blas)
     S = _normalize(A)
     S = _shift_diag(S, shift)
@@ -1451,10 +1465,13 @@ Magnitude threshold (relative to the pivot) for dropping entries of `L`
 
 # `parallel`
 - `:auto` — factor the independent same-level supernodes of `:multifrontal`
-  in parallel when `Threads.nthreads() > 1`. (The independent BTF diagonal
-  blocks of `:klu` are currently still factored one after another.)
+  (and the `:supernodal`/`:dense` panels) in parallel when
+  `Threads.nthreads() > 1`. (The independent BTF diagonal blocks of `:klu` are
+  factored one after another.)
 - `:none` / `false` — serial.
-- `true` — force the parallel path.
+- `true` — request the parallel path; `:gilbert_peierls`, `:right_looking` and
+  `:klu` have no threaded implementation and throw an `ArgumentError` instead
+  of silently running serially.
 
 # `shift`
 - `ε ≥ 0` — factor `A + εI` instead of `A` (diagonal regularization); `0`
@@ -1492,7 +1509,8 @@ is the row pivot permutation `F.p`).
 - `true` (default) — KLU's default sum scaling (Curtis & Reid 1972): factor
   `Â = R·A·C` where `R[i] = 1/Σⱼ|A(i,j)|` and `C[j] = 1/Σᵢ|A(i,j)|` (empty rows/
   columns unscaled), so the entries are comparable in magnitude and partial
-  pivoting is numerically reliable. `F` stores `R` and `C` (`F.R`, `F.C`) and
+  pivoting is numerically reliable. `F` stores `R` and `C` (`F.Rs` = `F.R`,
+  as SparseArrays' `UmfpackLU`, and `F.C`) and
   `F \\ b` still solves `A x = b` exactly. See `condition(F)`.
 - `false` — no scaling.
 """
@@ -1681,6 +1699,7 @@ function lu_factorize(
                 "LU analysis is for $(length(an.q)) columns; got a $(size(A, 1))×$(size(A, 2)) matrix",
             ),
         )
+    _check_parallel_method(parallel, method, (:multifrontal, :supernodal, :dense), "LU")
     blas = _resolve_blas(blas)
     if method == :dense
         n = size(A, 1)
@@ -1825,7 +1844,8 @@ function lu_factorize(
 end
 
 """
-    qr(A; method = :auto, ordering = :colamd, perm = nothing, rtol = 0.0, full = false)
+    qr(A; method = :auto, ordering = :colamd, perm = nothing, rtol = nothing, full = false,
+       pivot = :none)
 
 Sparse QR factorization `A[:,q] ≈ Q * R` of an `m×n` matrix (with `m ≥ n`).
 `Q` is stored implicitly as Householder reflections; `R` is `n×n`
@@ -1872,12 +1892,31 @@ is not supported for wide input (use `rtol`).
 
 # `rtol`
 Rank-revealing relative tolerance: a column with `|R[j,j]| ≤ rtol·max|diag(R)|`
-is treated as rank-deficient (set to zero in the solve, and counted out of
-`rank(F)`). `rtol = 0` (default) uses exact rank detection.
+is treated as rank-deficient (counted out of `rank(F)`; with any deficient
+column `F \\ b` returns the minimum-norm least-squares solution).
+- `nothing` (default) — with `pivot = :rank_revealing`, the LinearAlgebra-style
+  tolerance `min(m, n)·eps(real(T))` (relative to `|R[1,1]| = max|diag(R)|` of
+  the pivoted factor, as `LinearAlgebra.rank`); without pivoting, `0`.
+- `0` — exact rank detection (only exactly zero pivots are deficient).
+- `rtol > 0` — the given relative threshold. Negative or `NaN` values throw.
 
 # `full`
 - `false` (default) — thin/economy QR: `R` is `n×n`.
 - `true` — full QR: `R` is `m×n` (padded with zero rows) and `Q` is `m×m`.
+
+# Properties
+As `LinearAlgebra.QRPivoted` / SparseArrays' `QRSparse`: `F.Q` (implicit
+unitary operator), `F.R`, `F.p` = `F.pcol` (column permutation; also `F.q` and
+`Jabr.q(F)`) and `F.prow` (identity: `Q` absorbs the internal row ordering),
+with `F.Q * F.R ≈ A[F.prow, F.pcol]` (thin `R`: the first `n` columns of `Q`).
+
+# `parallel`
+- `:none` (default) / `false` — serial.
+- `:auto` — threaded compact-WY kernels of the `:supernodal` backend when
+  `Threads.nthreads() > 1`.
+- `true` — request the parallel path; the serial-only kernels (`:simplicial`,
+  rectangular `:multifrontal`, `:dense`, `pivot = :rank_revealing`) throw an
+  `ArgumentError` instead of silently running serially.
 
 # `pivot`
 Numerical column pivoting (the analog of `lu`'s row `pivot`), independent of the
@@ -1904,7 +1943,7 @@ function qr(
     method::Symbol=:auto,
     ordering=:colamd,
     perm=nothing,
-    rtol::Real=0.0,
+    rtol::Union{Real,Nothing}=nothing,
     full::Bool=false,
     pivot::Symbol=:none,
     blas=:auto,
@@ -1916,6 +1955,7 @@ function qr(
     dense_input = !(A isa SparseMatrixCSC) || A.dense
     pivot in (:none, :rank_revealing) ||
         throw(ArgumentError("unknown QR pivot :$pivot; use :none or :rank_revealing"))
+    rtol = _resolve_qr_rtol(rtol, pivot, eltype(A), m, n)
     if m < n
         # Wide (`m < n`): the complete factorization is the QR of `Aᵀ` (the LQ of
         # `A`), returned as a `WideQrFactor` whose `\\` is the minimum-norm
@@ -1932,6 +1972,7 @@ function qr(
             dense_input &&
             m > 0 &&
             n > 0
+            _resolve_serial(parallel, "the dense QR")
             return _dense_wide_qr(
                 A; method=wm, ordering=ordering, perm=perm, rtol=rtol, full=full, blas=blas
             )
@@ -1964,6 +2005,7 @@ function qr(
         _, initial_perm = _normalize_order(ordering, perm, n)
         S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
         S.dense && (S = SparseMatrixCSC(Matrix(S)))
+        _resolve_serial(parallel, "rank-revealing QR")
         return rank_revealing_qr(S; rtol=rtol, full=full, initial_perm=initial_perm)
     end
     # Validate `ordering`/`perm` before the dense fast path below (which
@@ -1994,6 +2036,7 @@ function qr(
             q = collect(1:n)
         end
         if q !== nothing
+            _resolve_serial(parallel, "the dense QR")
             M = _dense_permuted_copy(A, q)
             @static if _DENSE_BACKEND_ZIG_COMPILED
                 if _effective_dense_backend(eltype(M)) === :zig
@@ -2016,11 +2059,13 @@ function qr(
         # Dense (or half-dense) input without an explicit permutation: skip the
         # colamd ordering (whose `_qr_natural_fill` guard is cubic on a dense
         # pattern) and go straight to the dense Householder backend.
+        _resolve_serial(parallel, "the dense QR")
         return dense_qr(S, collect(1:n); rtol=rtol, full=full, blas=blas)
     end
     q = _resolve_qr_perm(S, n, ordering, perm)
     C = _permute_columns_cached(S, q)
     if mth == :dense
+        _resolve_serial(parallel, "the dense QR")
         return dense_qr(C, q; rtol=rtol, full=full, blas=blas)
     end
     rect_mf = mth == :multifrontal && C.m != C.n
@@ -2030,6 +2075,7 @@ function qr(
         # Rectangular fronts are tall/narrow (or wide via transpose); the
         # simplicial Householder reach kernel is faster there. Square patterns
         # share the compressed supernodal frontal engine.
+        rect_mf && _resolve_serial(parallel, "the rectangular multifrontal QR")
         rect_mf && return _with_blas(
             () -> simplicial_qr(C, sym, q; rtol=rtol, full=full), single_blas
         )
@@ -2049,6 +2095,7 @@ function qr(
             () -> supernodal_qr(C, sym, q; rtol=rtol, full=full, enabled=parallel_enabled),
             single_blas,
         )
+        _resolve_serial(parallel, "the simplicial QR")
         return _with_blas(() -> simplicial_qr(C, sym, q; rtol=rtol, full=full), single_blas)
     elseif mth == :supernodal
         return _with_blas(
@@ -2058,6 +2105,25 @@ function qr(
     else
         throw(ArgumentError("unknown QR method :$mth"))
     end
+end
+
+# Default rank-revealing tolerance, following LinearAlgebra's `rank`/`pinv`
+# convention `min(m, n)·eps(real(T))` relative to the largest pivot: for the
+# column-pivoted factor `max|diag(R)| = |R[1,1]|`.
+function _qr_default_rtol(::Type{T}, m::Int, n::Int) where {T}
+    return Float64(min(m, n) * eps(float(real(T))))
+end
+
+# `rtol = nothing` selects the default: the LinearAlgebra-style tolerance for
+# `pivot = :rank_revealing`, exact (`0`) detection otherwise. An explicit
+# `rtol` (including `0` for exact detection) is used as given.
+function _resolve_qr_rtol(rtol, pivot::Symbol, ::Type{T}, m::Int, n::Int) where {T}
+    if rtol === nothing
+        return pivot === :rank_revealing ? _qr_default_rtol(T, m, n) : 0.0
+    end
+    (isnan(rtol) || rtol < 0) &&
+        throw(ArgumentError("rtol must be a nonnegative number; got $rtol"))
+    return rtol
 end
 
 function _resolve_qr_perm(S::SparseMatrixCSC, n::Int, ordering, perm)
@@ -2097,7 +2163,7 @@ perm(an::QrAnalysis) = an.q
 colperm(an::QrAnalysis) = an.q
 
 """
-    qr_analyze(A; ordering = :colamd, perm = nothing, rtol = 0.0, full = false,
+    qr_analyze(A; ordering = :colamd, perm = nothing, rtol = nothing, full = false,
                pivot = :none, method = :auto) -> QrAnalysis
 
 Pattern-only symbolic/order analysis for QR/LQ refactorization. Resolves and
@@ -2117,7 +2183,7 @@ function qr_analyze(
     A::AbstractMatrix;
     ordering=:colamd,
     perm=nothing,
-    rtol::Real=0.0,
+    rtol::Union{Real,Nothing}=nothing,
     full::Bool=false,
     pivot::Symbol=:none,
     method::Symbol=:auto,
@@ -2128,6 +2194,7 @@ function qr_analyze(
     m, n = size(S)
     pivot in (:none, :rank_revealing) ||
         throw(ArgumentError("unknown QR pivot :$pivot; use :none or :rank_revealing"))
+    rtol = _resolve_qr_rtol(rtol, pivot, eltype(S), m, n)
     if pivot === :rank_revealing && m < n
         throw(
             ArgumentError(
@@ -2256,7 +2323,7 @@ function _permute_columns(S::SparseMatrixCSC, q::Vector{Int}; parallel=:none)
         end
     end
     colptr .+= 1
-    return SparseMatrixCSC(m, n, colptr, rowval, nzval)
+    return _csc_sort_rows!(m, n, colptr, rowval, nzval)
 end
 
 # ---------------------------------------------------------------------------

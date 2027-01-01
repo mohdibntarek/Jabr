@@ -49,10 +49,12 @@ function Base.getproperty(F::WideQrFactor, s::Symbol)
     s === :tau && return getfield(F, :F).tau
     s === :rtol && return getfield(F, :F).rtol
     s === :full && return getfield(F, :F).full
+    (s === :p || s === :pcol) && return getfield(F, :q)
+    s === :prow && return collect(1:getfield(F, :m))
     return getfield(F, s)
 end
 
-q(F::WideQrFactor) = F.Q
+q(F::WideQrFactor) = getfield(F, :q)
 r(F::WideQrFactor) = F.R
 perm(F::WideQrFactor) = F.q
 colperm(F::WideQrFactor) = F.q
@@ -192,7 +194,7 @@ function _wide_lsolve!(F::WideQrFactor, b::AbstractVector)
         end
         if deficient
             L = Matrix(adjoint(R))[1:m, 1:m]
-            b .= _dense_pinv(L; rtol=F.F.rtol) * b
+            b .= _dense_pinv(L; rtol=_pinv_rtol(F.F.rtol, eltype(L), m)) * b
             return b
         end
         @inbounds for j in 1:m
@@ -223,7 +225,7 @@ function _wide_lsolve!(F::WideQrFactor, b::AbstractVector)
     end
     if deficient
         L = Matrix(adjoint(R))[1:m, 1:m]
-        b .= _dense_pinv(L; rtol=F.F.rtol) * b
+        b .= _dense_pinv(L; rtol=_pinv_rtol(F.F.rtol, eltype(L), m)) * b
         return b
     end
     @inbounds for j in 1:m
@@ -243,6 +245,7 @@ function _wide_lsolve!(F::WideQrFactor, b::AbstractVector)
 end
 
 function ldiv!(F::WideQrFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the wide QR factor",
@@ -264,6 +267,7 @@ function ldiv!(F::WideQrFactor, b::AbstractVector; parallel=:auto)
 end
 
 function ldiv!(F::WideQrFactor, B::AbstractMatrix; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     T = promote_type(eltype(F), eltype(B))

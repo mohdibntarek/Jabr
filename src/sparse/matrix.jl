@@ -39,36 +39,24 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
             1 <= r <= m ||
                 throw(ArgumentError("SparseMatrixCSC: row index $r out of range 1:$m"))
         end
-        # Enforce the sorted-per-column invariant (some producers, e.g. the
-        # left/right-looking LU backends, emit columns in arbitrary order; the
-        # binary-search `getindex` depends on ascending `rowval`). Use the
-        # adaptive column sorter (insertion for short columns, counting/radix
-        # fallback for long ones) so producer columns cannot trigger an O(len²)
-        # insertion-sort superlinear path. The caller's arrays are never
-        # reordered: the first unsorted column triggers a private copy of
-        # `rowval`/`nzval`, which the matrix then owns (sorted inputs stay
-        # aliased, as with SparseArrays).
-        scratch = nothing
-        @inbounds for j in 1:n
-            c0 = colptr[j]
-            c1 = colptr[j + 1] - 1
-            if c0 < c1 && !issorted(view(rowval, c0:c1))
-                if scratch === nothing
-                    scratch = _ColumnSortScratch{T}()
-                    rowval = copy(rowval)
-                    nzval = copy(nzval)
-                end
-                _sort_column!(rowval, nzval, c0, c1, scratch)
-            end
-        end
-        # Duplicate (row, column) entries are rejected, never merged: every
-        # kernel assumes strictly increasing rows per column. Only the triplet
-        # constructor `SparseMatrixCSC(I, J, V, m, n)` sums repeated entries.
+        # The raw constructor only accepts canonical CSC (strictly increasing
+        # rows per column): nothing is sorted or summed implicitly. Use
+        # `Jabr.canonicalize` to sort rows and sum duplicates explicitly; only
+        # the triplet constructor `SparseMatrixCSC(I, J, V, m, n)` sums repeated
+        # entries itself.
         @inbounds for j in 1:n
             for p in (colptr[j] + 1):(colptr[j + 1] - 1)
-                rowval[p] == rowval[p - 1] && throw(
+                r0 = rowval[p - 1]
+                r1 = rowval[p]
+                r1 > r0 && continue
+                what = r1 == r0 ? "duplicate entry at row $r1" : "unsorted row indices"
+                throw(
                     ArgumentError(
-                        "SparseMatrixCSC: duplicate entry at row $(rowval[p]), column $j",
+                        "SparseMatrixCSC: $what in column $j; the raw CSC constructor " *
+                        "requires strictly increasing row indices per column. Use " *
+                        "`Jabr.canonicalize(m, n, colptr, rowval, nzval)` to sort the " *
+                        "rows and sum duplicates (or the triplet constructor " *
+                        "`SparseMatrixCSC(I, J, V, m, n)`).",
                     ),
                 )
             end
@@ -125,6 +113,19 @@ end
     (j - 1) * (2m - j + 2) ÷ 2 + (i - j) + 1
 @inline _upper_packed(i::Int, j::Int) = (j - 1) * j ÷ 2 + i
 
+"""
+    SparseMatrixCSC(m, n, colptr, rowval, nzval)
+
+Zero-copy raw CSC constructor: validates and wraps the caller's arrays as-is
+(the matrix aliases `colptr`, `rowval` and `nzval`; mutating them afterwards
+mutates the matrix). The input must already be canonical — `colptr` of length
+`n + 1` starting at 1 and nondecreasing, row indices in `1:m` and strictly
+increasing within each column. Unsorted or duplicate row indices throw an
+`ArgumentError`; use [`Jabr.canonicalize`](@ref canonicalize) to sort rows and
+sum duplicates explicitly, or the triplet constructor
+`SparseMatrixCSC(I, J, V, m, n)`. Nothing is converted: the arrays must be a
+`Vector{Int}`, `Vector{Int}` and `Vector{T}`.
+"""
 function SparseMatrixCSC(
     m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
 ) where {T}
@@ -472,13 +473,101 @@ function _csc_pattern_dedup(m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{
         newptr[j + 1] = w + 1
     end
     resize!(rowval, w)
-    return SparseMatrixCSC(m, n, newptr, rowval, ones(Float64, w))
+    return _csc_sort_rows!(m, n, newptr, rowval, ones(Float64, w))
 end
 
 @inline function _csc_sorted(
     m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
 ) where {T}
     return SparseMatrixCSC{T}(m, n, colptr, rowval, nzval, Val(:trusted_sorted))
+end
+
+"""
+    Jabr.canonicalize(m, n, colptr, rowval, nzval) -> SparseMatrixCSC
+
+Build a canonical `m×n` [`SparseMatrixCSC`](@ref) from raw CSC arrays whose row
+indices may be unsorted or repeated within a column: the rows of every column
+are sorted (values permuted with them) and duplicate `(row, column)` entries are
+summed (the analog of SciPy's `sum_duplicates`; summed entries are kept even
+when they cancel to zero). The inputs are never modified — the result owns new
+arrays. `colptr` must still be a valid column pointer (length `n + 1`, starting
+at 1, nondecreasing) and every row index must lie in `1:m`.
+
+The raw constructor `SparseMatrixCSC(m, n, colptr, rowval, nzval)` does no such
+work: it validates that the input is already canonical and throws an
+`ArgumentError` otherwise.
+"""
+function canonicalize(
+    m::Integer,
+    n::Integer,
+    colptr::AbstractVector{<:Integer},
+    rowval::AbstractVector{<:Integer},
+    nzval::AbstractVector{T},
+) where {T}
+    m = Int(m)
+    n = Int(n)
+    (m >= 0 && n >= 0) || throw(ArgumentError("canonicalize: negative dimensions ($m, $n)"))
+    length(colptr) == n + 1 ||
+        throw(ArgumentError("canonicalize: colptr must have length n + 1 = $(n + 1)"))
+    length(rowval) == length(nzval) ||
+        throw(ArgumentError("canonicalize: rowval and nzval lengths differ"))
+    cp = Vector{Int}(colptr)
+    (cp[1] == 1 && cp[end] == length(rowval) + 1) || throw(
+        ArgumentError("canonicalize: colptr must start at 1 and end at length(rowval) + 1"),
+    )
+    rv = Vector{Int}(rowval)   # the `Vector` constructors always copy
+    nz = Vector{T}(nzval)
+    @inbounds for j in 1:n
+        cp[j] <= cp[j + 1] ||
+            throw(ArgumentError("canonicalize: colptr must be nondecreasing"))
+    end
+    @inbounds for r in rv
+        1 <= r <= m || throw(ArgumentError("canonicalize: row index $r out of range 1:$m"))
+    end
+    scratch = _ColumnSortScratch{T}()
+    newptr = Vector{Int}(undef, n + 1)
+    newptr[1] = 1
+    w = 0
+    @inbounds for j in 1:n
+        c0 = cp[j]
+        c1 = cp[j + 1] - 1
+        c0 < c1 && !issorted(view(rv, c0:c1)) && _sort_column!(rv, nz, c0, c1, scratch)
+        p = c0
+        while p <= c1
+            r = rv[p]
+            v = nz[p]
+            p += 1
+            while p <= c1 && rv[p] == r
+                v += nz[p]
+                p += 1
+            end
+            w += 1
+            rv[w] = r
+            nz[w] = v
+        end
+        newptr[j + 1] = w + 1
+    end
+    resize!(rv, w)
+    resize!(nz, w)
+    return SparseMatrixCSC{T}(m, n, newptr, rv, nz, Val(:trusted_sorted))
+end
+
+# Internal producers whose columns come out in arbitrary row order (e.g. the
+# left/right-looking LU backends) sort their own, freshly allocated arrays in
+# place here; duplicates still throw in the validating constructor.
+function _csc_sort_rows!(
+    m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
+) where {T}
+    scratch = nothing
+    @inbounds for j in 1:n
+        c0 = colptr[j]
+        c1 = colptr[j + 1] - 1
+        if c0 < c1 && !issorted(view(rowval, c0:c1))
+            scratch === nothing && (scratch = _ColumnSortScratch{T}())
+            _sort_column!(rowval, nzval, c0, c1, scratch)
+        end
+    end
+    return SparseMatrixCSC{T}(m, n, colptr, rowval, nzval)
 end
 
 # Zig COO -> CSC for triplets whose (row, column) pairs are already unique
@@ -615,13 +704,13 @@ end
 # --- Transpose / adjoint ----------------------------------------------------
 
 function Base.transpose(A::SparseMatrixCSC{T}; parallel=:none) where {T}
-    return _transpose_impl(A, identity, _resolve_parallel(parallel))
+    return _transpose_impl(A, identity, _resolve_serial(parallel, "the sparse transpose"))
 end
 
 Base.adjoint(A::SparseMatrixCSC{<:Real}; parallel=:none) = transpose(A; parallel=parallel)
 
 function Base.adjoint(A::SparseMatrixCSC; parallel=:none)
-    return _transpose_impl(A, conj, _resolve_parallel(parallel))
+    return _transpose_impl(A, conj, _resolve_serial(parallel, "the sparse adjoint"))
 end
 
 # COO extraction of `f(A)ᵀ` in parallel: each source column writes its own
@@ -684,6 +773,7 @@ end
 # --- Densification ----------------------------------------------------------
 
 function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none)::Matrix{T} where {T}
+    enabled = _resolve_serial(parallel, "the sparse-to-dense conversion")
     if A.dense
         if A.triangular === :full
             M = Matrix{T}(undef, A.m, A.n) # COV_EXCL_LINE
@@ -715,7 +805,6 @@ function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none)::Matrix{T} where {T}
         return M
     end
     M = fill!(Matrix{T}(undef, A.m, A.n), zero(T))
-    enabled = _resolve_parallel(parallel)
     _parfor(1:(A.n), enabled; min_elems=1) do j
         @inbounds for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             M[A.rowval[p], j] = A.nzval[p]
@@ -815,7 +904,7 @@ function _permute_sym(A::SparseMatrixCSC, p::Vector{Int}, ip::Vector{Int}; paral
         c1 = colptr[jj + 1] - 1
         _sort_column!(rowval, nzval, c0, c1, scratch)
     end
-    return SparseMatrixCSC(n, n, colptr, rowval, nzval)
+    return _csc_sort_rows!(n, n, colptr, rowval, nzval)
 end
 
 # --- Basic arithmetic -------------------------------------------------------
@@ -823,8 +912,8 @@ end
 # CSC × vector is serial: the parallel scatter (atomic or per-thread-buffer
 # reduction) was measured 3–5× *slower* than serial at 8 threads on a 5-point
 # Laplacian (the columns are thin, so the atomic contention / merge pass
-# overhead dominates). The `parallel` / `reduction` keywords are accepted for API
-# compatibility but are no-ops. See the threading benchmark in the commit history.
+# overhead dominates). The `reduction` keyword is accepted for API compatibility
+# but is a no-op; an explicit `parallel = true` throws (serial only). See the threading benchmark in the commit history.
 
 # Dense-backed factors store no colptr/rowval; route them through the sparse
 # representation for the structural operations below (dense data is small).
@@ -833,6 +922,7 @@ _to_sparse_repr(A::SparseMatrixCSC) = A.dense ? SparseMatrixCSC(Matrix(A)) : A
 function Base.:*(
     A::SparseMatrixCSC, x::AbstractVector; parallel=:none, reduction=:deterministic
 )
+    _resolve_serial(parallel, "the sparse matrix-vector product")
     length(x) == A.n || throw(DimensionMismatch())
     T = promote_type(eltype(A), eltype(x))
     y = fill!(Vector{T}(undef, A.m), zero(T))
@@ -846,6 +936,7 @@ function mul!(
     parallel=:none,
     reduction=:deterministic,
 )
+    _resolve_serial(parallel, "the sparse matrix-vector product")
     return _mul_csc!(y, A, x, one(eltype(y)), zero(eltype(y)))
 end
 
@@ -858,6 +949,7 @@ function mul!(
     parallel=:none,
     reduction=:deterministic,
 )
+    _resolve_serial(parallel, "the sparse matrix-vector product")
     return _mul_csc!(y, A, x, α, β)
 end
 
