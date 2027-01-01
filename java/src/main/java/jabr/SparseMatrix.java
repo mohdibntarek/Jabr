@@ -158,9 +158,20 @@ public final class SparseMatrix {
     public static SparseMatrix fromDense(Matrix a) {
         if (a == null) throw new IllegalArgumentException("null matrix");
         int rows = a.rows(), cols = a.cols();
+        // Count first: rows * cols can overflow int, and the index arrays
+        // only need the nonzeros.
+        long count = 0;
+        for (int j = 0; j < cols; ++j) {
+            for (int i = 0; i < rows; ++i) {
+                if (a.get(i, j) != 0.0) ++count;
+            }
+        }
+        if (count > Integer.MAX_VALUE - 8) {
+            throw new IllegalArgumentException("nnz exceeds Java's array range");
+        }
         int[] colptr = new int[cols + 1];
-        int[] rowval = new int[rows * cols];
-        double[] values = new double[rows * cols];
+        int[] rowval = new int[(int) count];
+        double[] values = new double[(int) count];
         int nnz = 0;
         for (int j = 0; j < cols; ++j) {
             colptr[j] = nnz;

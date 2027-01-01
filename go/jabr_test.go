@@ -1504,3 +1504,18 @@ func TestSparseInvalidInput(t *testing.T) {
 		t.Fatalf("expected ClosedError, got %v", err)
 	}
 }
+
+// A shape whose span or size overflows int is an error, not a wrapped
+// length that passes the coverage check.
+func TestMatrixSizeOverflow(t *testing.T) {
+	rows := math.MaxInt/2 + 1
+	if _, err := WrapMatrix[float64](nil, rows, 4, 4, RowMajorLayout); err == nil {
+		t.Fatal("WrapMatrix accepted a span that overflows int")
+	}
+	if _, err := WrapMatrix[float64](nil, 4, rows, 4, ColMajorLayout); err == nil {
+		t.Fatal("WrapMatrix accepted a column-major span that overflows int")
+	}
+	if _, err := NewMatrixFromSlice[float64](nil, rows, 4); err == nil {
+		t.Fatal("NewMatrixFromSlice accepted dimensions that overflow int")
+	}
+}

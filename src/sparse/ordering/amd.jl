@@ -21,7 +21,10 @@
 """
     amd(A; dense = 10.0, aggressive = true, variant = :faithful) -> perm
 
-Compute a fill-reducing ordering of the symmetric structure of `A`.
+Compute a fill-reducing ordering of the symmetric structure of the square
+matrix `A`: the pattern of `A + Aᵀ` (as SuiteSparse's `amd_order`), so a
+matrix storing one triangle, or an unsymmetric pattern, is ordered as the
+symmetric graph it represents.
 
 # Keyword arguments
 - `dense`: dense-row threshold. Rows with more than `max(dense·√n, 16)`
@@ -43,6 +46,11 @@ function amd(
     degrees::Union{Nothing,Vector{Int}}=nothing,
 )
     _resolve_serial(parallel, "the AMD ordering")
+    size(A, 1) == size(A, 2) ||
+        throw(DimensionMismatch("amd requires a square matrix; got $(size(A))"))
+    A = _csc_form(A)
+    # The quotient-graph elimination needs a symmetric adjacency structure.
+    degrees === nothing && !_pattern_symmetric(A) && (A = _structural_sym(A))
     if degrees === nothing && variant in (:faithful, :classic, :hybrid)
         tag = (:amd, Float64(dense), aggressive, variant)
         hit = _cache_get(_AMD_CACHE, A, tag)
@@ -66,6 +74,27 @@ function amd(
         parallel=parallel,
         degrees=degrees,
     )
+end
+
+# Whether the (canonical, sorted-row) CSC pattern of the square `A` is
+# structurally symmetric, in O(nnz): scanning the columns in order visits the
+# transposed entries of each row in increasing column order, which must match
+# that column's sorted rows one by one.
+function _pattern_symmetric(A::SparseMatrixCSC)
+    n = A.n
+    cp = A.colptr
+    rv = A.rowval
+    nxt = cp[1:n]
+    @inbounds for j in 1:n, p in cp[j]:(cp[j + 1] - 1)
+        i = rv[p]
+        q = nxt[i]
+        (q < cp[i + 1] && rv[q] == j) || return false
+        nxt[i] = q + 1
+    end
+    @inbounds for i in 1:n
+        nxt[i] == cp[i + 1] || return false
+    end
+    return true
 end
 
 function _amd_uncached(

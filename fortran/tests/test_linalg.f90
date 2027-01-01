@@ -18,7 +18,7 @@ program test_linalg
   type(eigen_factor) :: geig
   type(svd_factor) :: sv, svf
   type(sparse_csc) :: spc, spc_tall, spu, spk
-  type(sparse_factor) :: sp_chol, sp_ldlt, sp_lu, sp_qr
+  type(sparse_factor) :: sp_chol, sp_ldlt, sp_lu, sp_qr, sp_copy
   real(c_double), allocatable :: sym(:,:), rot(:,:), wsym(:), svals(:)
   real(c_double), allocatable :: sp_rhs(:), sp_sol(:), sp_sol2(:), sp_res(:)
   real(c_double), allocatable :: sp_b(:,:), sp_sol_mat(:,:)
@@ -285,6 +285,13 @@ program test_linalg
   call sp_ldlt%free()
   call check(.not. sp_ldlt%success(), "sparse ldlt freed")
   call sp_ldlt%free()
+  ! A copy shares the handle: freeing one frees it for both, once.
+  sp_ldlt = jabr_sparse_ldlt(spc)
+  sp_copy = sp_ldlt
+  call check(sp_copy%success(), "sparse copy before free")
+  call sp_ldlt%free()
+  call check(.not. sp_copy%success(), "sparse copy freed with the original")
+  call sp_copy%free()
 
   sp_lu = jabr_sparse_lu(spc)
   call check(sp_lu%success(), "sparse lu")

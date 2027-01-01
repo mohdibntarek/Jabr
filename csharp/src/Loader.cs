@@ -108,27 +108,27 @@ internal static class Loader
             throw new JabrException(
                 $"JABR_NATIVE_DIR={p} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
         }
-        var candidates = new List<string>();
-        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
-        {
-            var dir = new DirectoryInfo(start);
-            for (int i = 0; i < 10 && dir != null; ++i, dir = dir.Parent)
-            {
-                var native = Path.Combine(dir.FullName, "native");
-                if (IsNativeDir(native)) { candidates.Add(native); break; }
-                if (IsNativeDir(dir.FullName)) { candidates.Add(dir.FullName); break; }
-            }
-        }
-        var cwd = Directory.GetCurrentDirectory();
-        candidates.Add(Path.Combine(cwd, "native"));
-        candidates.Add(Path.Combine(cwd, "..", "native"));
-        // Running from inside native/ itself (IsNativeDir checks every Jabr
-        // file, so an unrelated Zig project never qualifies).
-        candidates.Add(cwd);
-        foreach (var c in candidates)
-            if (IsNativeDir(c)) return Path.GetFullPath(c);
-        return null;
+        // Exactly the repository layout: csharp/src/Loader.cs -> native/, from
+        // this file's compile-time path. Never the working directory or an
+        // arbitrary ancestor of the application (an app under /tmp would find
+        // a planted /tmp/native): whoever controls them could plant a native/
+        // tree whose library would be loaded, or whose build.zig `zig build`
+        // would run. Set JABR_NATIVE_DIR or JABR_LIB instead.
+        var source = SourcePath();
+        if (!Path.IsPathFullyQualified(source)) return null;
+        var srcDir = new DirectoryInfo(Path.GetDirectoryName(source)!);
+        var repo = srcDir.Parent?.Parent;
+        if (srcDir.Name != "src" || srcDir.Parent?.Name != "csharp" || repo == null) return null;
+        var native = Path.Combine(repo.FullName, "native");
+        if (!IsNativeDir(native)) return null;
+        // The compile-time path is the build machine's (a package built in
+        // C:\src\Jabr checks that path wherever it runs), so the tree there
+        // must be one no other user can replace. The resolved tree is used
+        // from then on.
+        return Trust.RequireTrusted(native);
     }
+
+    private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 
     private static string? FindLib(string dir)
     {

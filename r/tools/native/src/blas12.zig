@@ -24,7 +24,6 @@ const mat = @import("matrix.zig");
 const so = @import("scalar_ops.zig");
 
 const Error = jabr.Error;
-const Layout = jabr.Layout;
 
 /// BLAS levels 1 and 2 for scalar type `T` (a float or `jabr.Complex(float)`).
 pub fn Blas12(comptime T: type) type {
@@ -583,14 +582,17 @@ pub fn Blas12(comptime T: type) type {
                 },
                 .band => |b| {
                     try checkMat(b.ab);
-                    if (b.ab.cols > 0 and b.ab.rows < b.kl + b.ku + 1) return error.DimensionMismatch;
+                    // Checked: a wrapped `kl + ku + 1` would pass and the
+                    // accessors would index far outside `ab`.
+                    const diags = std.math.add(usize, b.kl, b.ku) catch return error.DimensionMismatch;
+                    if (b.ab.cols > 0 and b.ab.rows <= diags) return error.DimensionMismatch;
                     if (b.ab.layout == .row_major)
                         return ctx.run(BandS(true){ .ab = .{ .p = b.ab.ptr, .ld = b.ab.ld }, .kl = b.kl, .ku = b.ku }, b.m, b.ab.cols)
                     else
                         return ctx.run(BandS(false){ .ab = .{ .p = b.ab.ptr, .ld = b.ab.ld }, .kl = b.kl, .ku = b.ku }, b.m, b.ab.cols);
                 },
                 .pack => |p| {
-                    if (p.data.len < p.n * (p.n + 1) / 2) return error.DimensionMismatch;
+                    if (p.data.len < try mat.packedLen(p.n)) return error.DimensionMismatch;
                     return ctx.run(PackedS{ .p = p.data.ptr, .n = p.n, .upper = p.upper }, p.n, p.n);
                 },
             }

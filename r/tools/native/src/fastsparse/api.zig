@@ -385,7 +385,6 @@ pub fn detectGridShape(full: *const matrices.Mat, n: usize, dof_hint: usize, all
 pub const CholeskyHandle = struct {
     allocator: std.mem.Allocator,
     f: ?chol_rightlooking.Factor,
-    work: []Real,
     n: usize,
     /// `check = false` only: 1-based column of the input (original
     /// numbering) holding the first non-positive pivot, which was replaced by
@@ -396,14 +395,13 @@ pub const CholeskyHandle = struct {
         if (b.len != self.n or x.len != self.n) return error.DimensionMismatch;
         if (self.n == 0) return;
         // Per-call scratch keeps concurrent solves on one handle race-free.
-        const work = try self.allocator.alloc(Real, self.work.len);
+        const work = try self.allocator.alloc(Real, self.n);
         defer self.allocator.free(work);
         try chol_rightlooking.solveInto(&self.f.?, b, x, work);
     }
 
     pub fn deinit(self: *@This()) void {
         if (self.f) |*f| f.deinit(self.allocator);
-        self.allocator.free(self.work);
         self.* = undefined;
     }
 };
@@ -533,10 +531,7 @@ fn factorChol(
     check: bool,
 ) !CholeskyHandle {
     if (v.rows != v.cols) return error.DimensionMismatch;
-    if (v.rows == 0) {
-        const empty = try allocator.alloc(Real, 0);
-        return .{ .allocator = allocator, .f = null, .work = empty, .n = 0 };
-    }
+    if (v.rows == 0) return .{ .allocator = allocator, .f = null, .n = 0 };
     const n = v.rows;
     const use_pool = supernodal.RealPool.isCAllocator(allocator);
     var scratch_arena = g_sym_scratch_pool.acquire(allocator, use_pool);
@@ -618,12 +613,7 @@ fn factorChol(
         unchecked.check = false;
         break :blk try chol_rightlooking.factorize(allocator, ap, sn_ptr, setup_ptr, unchecked);
     };
-    errdefer {
-        var ff = f;
-        ff.deinit(allocator);
-    }
-    const work = try allocator.alloc(Real, n);
-    return .{ .allocator = allocator, .f = f, .work = work, .n = n, .info = info };
+    return .{ .allocator = allocator, .f = f, .n = n, .info = info };
 }
 pub fn cholesky(allocator: std.mem.Allocator, v: View, check: bool) !CholeskyHandle {
     return factorChol(allocator, v, .chol, check);
@@ -979,7 +969,6 @@ pub const QrHandle = struct {
     allocator: std.mem.Allocator,
     f: ?qr_core.QrFactor = null,
     lq: ?qr_core.LqFactor = null,
-    work: []Real,
     m: usize,
     n: usize,
 
@@ -992,8 +981,9 @@ pub const QrHandle = struct {
             @memset(x, 0);
             return;
         }
-        // Per-call scratch keeps concurrent solves on one handle race-free.
-        const work = try self.allocator.alloc(Real, self.work.len);
+        // Per-call scratch (length `m` tall, `n` wide) keeps concurrent
+        // solves on one handle race-free.
+        const work = try self.allocator.alloc(Real, @max(self.m, self.n));
         defer self.allocator.free(work);
         if (self.lq) |*lq| {
             try qr_core.lqSolveInto(lq, b, x, work);
@@ -1005,22 +995,17 @@ pub const QrHandle = struct {
     pub fn deinit(self: *@This()) void {
         if (self.f) |*f| f.deinit();
         if (self.lq) |*lq| lq.deinit();
-        self.allocator.free(self.work);
         self.* = undefined;
     }
 };
 
 pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
-    if (v.cols == 0) {
-        const empty = try allocator.alloc(Real, 0);
-        return .{ .allocator = allocator, .work = empty, .m = v.rows, .n = 0 };
-    }
+    if (v.cols == 0) return .{ .allocator = allocator, .m = v.rows, .n = 0 };
     if (v.rows == 0) {
         // 0×n: no entries to factor; solves return the zero minimum-norm
         // solution.
         if (v.nzval.len != 0) return error.InvalidArgument;
-        const empty = try allocator.alloc(Real, 0);
-        return .{ .allocator = allocator, .work = empty, .m = 0, .n = v.cols };
+        return .{ .allocator = allocator, .m = 0, .n = v.cols };
     }
     if (v.colptr.len != v.cols + 1) return error.DimensionMismatch;
     if (v.rowval.len != v.nzval.len) return error.DimensionMismatch;
@@ -1060,8 +1045,7 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
         for (0..v.cols) |j| {
             if (f.diagonal(j) == 0) return error.SingularMatrix;
         }
-        const work = try allocator.alloc(Real, v.rows);
-        return .{ .allocator = allocator, .f = f, .lq = null, .work = work, .m = v.rows, .n = v.cols };
+        return .{ .allocator = allocator, .f = f, .lq = null, .m = v.rows, .n = v.cols };
     }
     const lq = try qr_core.qrWide(allocator, csc, .{
         .method = .auto,
@@ -1076,6 +1060,394 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
     for (0..v.rows) |j| {
         if (lq.qr.diagonal(j) == 0) return error.SingularMatrix;
     }
-    const work = try allocator.alloc(Real, v.cols);
-    return .{ .allocator = allocator, .f = null, .lq = lq, .work = work, .m = v.rows, .n = v.cols };
+    return .{ .allocator = allocator, .f = null, .lq = lq, .m = v.rows, .n = v.cols };
+}
+
+test "api: concurrent wide QR solves on one handle are race-free" {
+    // The minimum-norm LQ solve applies Q through the row permutation of the
+    // transposed factor; that scratch must be per call, not on the factor.
+    const m: usize = 24;
+    const n: usize = 72;
+    var colptr: [n + 1]usize = undefined;
+    var rowval: [3 * n]usize = undefined;
+    var nzval: [3 * n]Real = undefined;
+    var nnz: usize = 0;
+    for (0..n) |j| {
+        colptr[j] = nnz;
+        var rows = [3]usize{ (j * 7) % m, (j * 11 + 3) % m, (j * 5 + 1) % m };
+        std.mem.sort(usize, &rows, {}, std.sort.asc(usize));
+        var prev: ?usize = null;
+        for (rows) |r| {
+            if (prev != null and prev.? == r) continue;
+            rowval[nnz] = r;
+            nzval[nnz] = 1.0 + @as(Real, @floatFromInt((j * 13 + r * 3) % 17)) / 8.0;
+            nnz += 1;
+            prev = r;
+        }
+    }
+    colptr[n] = nnz;
+    var h = try qr(std.heap.c_allocator, .{
+        .rows = m,
+        .cols = n,
+        .colptr = &colptr,
+        .rowval = rowval[0..nnz],
+        .nzval = nzval[0..nnz],
+    });
+    defer h.deinit();
+    try std.testing.expect(h.lq != null);
+    // The race needs the permuted branch of `applyQVec`.
+    try std.testing.expect(!h.lq.?.qr.iprow_identity);
+
+    var b: [m]Real = undefined;
+    for (&b, 0..) |*v, i| v.* = @as(Real, @floatFromInt(i % 5)) - 1.5;
+    var ref: [n]Real = undefined;
+    try h.solve(&b, &ref);
+
+    const Worker = struct {
+        fn run(hh: *const QrHandle, bb: *const [m]Real, want: *const [n]Real, bad: *std.atomic.Value(bool)) void {
+            var x: [n]Real = undefined;
+            for (0..400) |_| {
+                hh.solve(bb, &x) catch {
+                    bad.store(true, .monotonic);
+                    return;
+                };
+                if (!std.mem.eql(Real, &x, want)) bad.store(true, .monotonic);
+            }
+        }
+    };
+    var bad = std.atomic.Value(bool).init(false);
+    var threads: [6]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Worker.run, .{ &h, &b, &ref, &bad });
+    for (threads) |t| t.join();
+    try std.testing.expect(!bad.load(.monotonic));
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency and read-only tests for every handle kind
+// ---------------------------------------------------------------------------
+
+/// Owned 0-based CSC test matrix.
+const TestCsc = struct {
+    rows: usize,
+    cols: usize,
+    colptr: []usize,
+    rowval: []usize,
+    nzval: []Real,
+
+    fn view(self: *const TestCsc) View {
+        return .{ .rows = self.rows, .cols = self.cols, .colptr = self.colptr, .rowval = self.rowval, .nzval = self.nzval };
+    }
+
+    fn deinit(self: *TestCsc) void {
+        const a = std.heap.c_allocator;
+        a.free(self.colptr);
+        a.free(self.rowval);
+        a.free(self.nzval);
+    }
+};
+
+/// Column-by-column CSC builder; `entry(ctx, i, j)` returns the value at
+/// `(i, j)` or null for a structural zero.
+fn testCsc(rows: usize, cols: usize, ctx: anytype, comptime entry: fn (@TypeOf(ctx), usize, usize) ?Real) !TestCsc {
+    const a = std.heap.c_allocator;
+    const colptr = try a.alloc(usize, cols + 1);
+    errdefer a.free(colptr);
+    var rv: std.ArrayList(usize) = .empty;
+    errdefer rv.deinit(a);
+    var nz: std.ArrayList(Real) = .empty;
+    errdefer nz.deinit(a);
+    for (0..cols) |j| {
+        colptr[j] = rv.items.len;
+        for (0..rows) |i| {
+            if (entry(ctx, i, j)) |x| {
+                try rv.append(a, i);
+                try nz.append(a, x);
+            }
+        }
+    }
+    colptr[cols] = rv.items.len;
+    return .{ .rows = rows, .cols = cols, .colptr = colptr, .rowval = try rv.toOwnedSlice(a), .nzval = try nz.toOwnedSlice(a) };
+}
+
+/// `nx × ny` 5-point grid operator; `skew` adds a convection term (skew = 0
+/// is symmetric positive definite) and `lower` keeps the lower triangle only.
+const Grid = struct {
+    nx: usize,
+    skew: Real,
+    lower: bool,
+
+    fn entry(g: Grid, i: usize, j: usize) ?Real {
+        if (g.lower and i < j) return null;
+        if (i == j) return 4.0 + @as(Real, @floatFromInt(j % 7)) / 16.0;
+        const d = if (i > j) i - j else j - i;
+        const same_row = i / g.nx == j / g.nx;
+        if (!((d == 1 and same_row) or d == g.nx)) return null;
+        return if (i > j) -1.0 + g.skew else -1.0 - g.skew;
+    }
+};
+
+fn testGrid(nx: usize, ny: usize, skew: Real, lower: bool) !TestCsc {
+    const g = Grid{ .nx = nx, .skew = skew, .lower = lower };
+    return testCsc(nx * ny, nx * ny, g, Grid.entry);
+}
+
+/// Fully stored dense SPD matrix (the dense LU shortcut).
+fn testDenseSpd(n: usize) !TestCsc {
+    const Ctx = struct {
+        n: usize,
+        fn entry(c: @This(), i: usize, j: usize) ?Real {
+            const d: Real = @floatFromInt(if (i > j) i - j else j - i);
+            return 1.0 / (1.0 + d) + if (i == j) @as(Real, @floatFromInt(c.n)) else 0.0;
+        }
+    };
+    return testCsc(n, n, Ctx{ .n = n }, Ctx.entry);
+}
+
+/// Tall sparse full-column-rank matrix.
+fn testTall(m: usize, n: usize) !TestCsc {
+    const Ctx = struct {
+        m: usize,
+        fn entry(c: @This(), i: usize, j: usize) ?Real {
+            if (i == j) return 5.0 + @as(Real, @floatFromInt(j % 3));
+            if (i == (j * 7 + 3) % c.m or i == (j * 13 + 5) % c.m) return 1.0 + @as(Real, @floatFromInt((i + j) % 5)) / 4.0;
+            return null;
+        }
+    };
+    return testCsc(m, n, Ctx{ .m = m }, Ctx.entry);
+}
+
+fn testRhs(len: usize) ![]Real {
+    const b = try std.heap.c_allocator.alloc(Real, len);
+    for (b, 0..) |*v, i| v.* = @as(Real, @floatFromInt(i % 11)) / 3.0 - 1.5;
+    return b;
+}
+
+/// Runs 6 threads solving on one handle (square handles alternate in-place
+/// and out-of-place solves) and requires every result to equal the serial
+/// solve bitwise.
+fn expectConcurrentSolvesBitwise(h: anytype, b: []const Real, ncols: usize) !void {
+    const a = std.heap.c_allocator;
+    const ref = try a.alloc(Real, ncols);
+    defer a.free(ref);
+    try h.solve(b, ref);
+    for (ref) |v| try std.testing.expect(std.math.isFinite(v));
+    const Worker = struct {
+        fn run(hh: @TypeOf(h), bb: []const Real, want: []const Real, bad: *std.atomic.Value(bool)) void {
+            const x = std.heap.c_allocator.alloc(Real, want.len) catch {
+                bad.store(true, .monotonic);
+                return;
+            };
+            defer std.heap.c_allocator.free(x);
+            for (0..150) |it| {
+                const res = if (bb.len == x.len and it % 2 == 1) blk: {
+                    @memcpy(x, bb);
+                    break :blk hh.solve(x, x);
+                } else hh.solve(bb, x);
+                res catch {
+                    bad.store(true, .monotonic);
+                    return;
+                };
+                if (!std.mem.eql(Real, x, want)) bad.store(true, .monotonic);
+            }
+        }
+    };
+    var bad = std.atomic.Value(bool).init(false);
+    var threads: [6]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Worker.run, .{ h, b, ref, &bad });
+    for (threads) |t| t.join();
+    try std.testing.expect(!bad.load(.monotonic));
+}
+
+test "api: concurrent Cholesky and LDLT solves on one handle are race-free" {
+    var a = try testGrid(12, 10, 0, true);
+    defer a.deinit();
+    const b = try testRhs(a.rows);
+    defer std.heap.c_allocator.free(b);
+    var hc = try cholesky(std.heap.c_allocator, a.view(), true);
+    defer hc.deinit();
+    try expectConcurrentSolvesBitwise(&hc, b, a.cols);
+    var hl = try ldlt(std.heap.c_allocator, a.view());
+    defer hl.deinit();
+    try expectConcurrentSolvesBitwise(&hl, b, a.cols);
+}
+
+test "api: concurrent LU solves (Gilbert-Peierls, supernodal, KLU, dense SPD) are race-free" {
+    const Case = struct { nx: usize, ny: usize, klu: bool };
+    inline for (.{
+        Case{ .nx = 7, .ny = 7, .klu = false }, // n <= 64: Gilbert-Peierls
+        Case{ .nx = 30, .ny = 20, .klu = false }, // supernodal
+        Case{ .nx = 18, .ny = 18, .klu = true }, // small 2D grid: KLU
+    }) |c| {
+        var a = try testGrid(c.nx, c.ny, 0.3, false);
+        defer a.deinit();
+        const b = try testRhs(a.rows);
+        defer std.heap.c_allocator.free(b);
+        var h = try lu(std.heap.c_allocator, a.view());
+        defer h.deinit();
+        try std.testing.expect(h.dense_l == null);
+        try std.testing.expectEqual(c.klu, h.f.? == .klu);
+        try expectConcurrentSolvesBitwise(&h, b, a.cols);
+    }
+    var d = try testDenseSpd(64);
+    defer d.deinit();
+    const b = try testRhs(d.rows);
+    defer std.heap.c_allocator.free(b);
+    var h = try lu(std.heap.c_allocator, d.view());
+    defer h.deinit();
+    try std.testing.expect(h.dense_l != null);
+    try expectConcurrentSolvesBitwise(&h, b, d.cols);
+}
+
+test "api: concurrent tall QR solves on one handle are race-free" {
+    var a = try testTall(90, 40);
+    defer a.deinit();
+    const b = try testRhs(a.rows);
+    defer std.heap.c_allocator.free(b);
+    var h = try qr(std.heap.c_allocator, a.view());
+    defer h.deinit();
+    try std.testing.expect(h.f != null and h.lq == null);
+    try expectConcurrentSolvesBitwise(&h, b, a.cols);
+}
+
+test "api: factorizations never write their input" {
+    // Matrix arrays live in read-only pages, so any write faults.
+    if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const Ro = struct {
+        fn protect(comptime T: type, src: []const T) ![]T {
+            const bytes = std.mem.alignForward(usize, @max(src.len * @sizeOf(T), 1), std.heap.pageSize());
+            const raw = try std.heap.page_allocator.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), bytes);
+            const out: []T = @as([*]T, @ptrCast(@alignCast(raw.ptr)))[0..src.len];
+            @memcpy(out, src);
+            if (linux.errno(linux.mprotect(raw.ptr, bytes, .{ .READ = true })) != .SUCCESS) return error.Unexpected;
+            return out;
+        }
+        fn unprotect(comptime T: type, s: []T) void {
+            const bytes = std.mem.alignForward(usize, @max(s.len * @sizeOf(T), 1), std.heap.pageSize());
+            const raw: [*]align(std.heap.page_size_min) u8 = @ptrCast(@alignCast(s.ptr));
+            _ = linux.mprotect(raw, bytes, .{ .READ = true, .WRITE = true });
+            std.heap.page_allocator.free(raw[0..bytes]);
+        }
+        fn view(src: *const TestCsc) !View {
+            return .{
+                .rows = src.rows,
+                .cols = src.cols,
+                .colptr = try protect(usize, src.colptr),
+                .rowval = try protect(usize, src.rowval),
+                .nzval = try protect(Real, src.nzval),
+            };
+        }
+        fn release(v: View) void {
+            unprotect(usize, @constCast(v.colptr));
+            unprotect(usize, @constCast(v.rowval));
+            unprotect(Real, @constCast(v.nzval));
+        }
+    };
+    const ca = std.heap.c_allocator;
+    var spd = try testGrid(12, 10, 0, true);
+    defer spd.deinit();
+    const vs = try Ro.view(&spd);
+    defer Ro.release(vs);
+    var hc = try cholesky(ca, vs, true);
+    hc.deinit();
+    var hl = try ldlt(ca, vs);
+    hl.deinit();
+    inline for (.{ .{ 7, 7 }, .{ 30, 20 }, .{ 18, 18 } }) |dims| {
+        var g = try testGrid(dims[0], dims[1], 0.3, false);
+        defer g.deinit();
+        const vg = try Ro.view(&g);
+        defer Ro.release(vg);
+        var h = try lu(ca, vg);
+        h.deinit();
+    }
+    var d = try testDenseSpd(64);
+    defer d.deinit();
+    const vd = try Ro.view(&d);
+    defer Ro.release(vd);
+    var hd = try lu(ca, vd);
+    try std.testing.expect(hd.dense_l != null);
+    hd.deinit();
+    var t = try testTall(90, 40);
+    defer t.deinit();
+    const vt = try Ro.view(&t);
+    defer Ro.release(vt);
+    var hq = try qr(ca, vt);
+    hq.deinit();
+}
+
+test "api: concurrent factorizations on many patterns match serial results" {
+    // More distinct patterns than cache slots, so threads evict entries
+    // others are still using; every solve must match the serial reference.
+    const ca = std.heap.c_allocator;
+    const npat = 10;
+    var spd: [npat]TestCsc = undefined;
+    var gen: [npat]TestCsc = undefined;
+    var tall: [npat]TestCsc = undefined;
+    var refs: [npat][3][]Real = undefined;
+    var rhs: [npat][]Real = undefined;
+    var rhs_tall: [npat][]Real = undefined;
+    for (0..npat) |k| {
+        spd[k] = try testGrid(8 + k, 9, 0, true);
+        gen[k] = try testGrid(8 + k, 9, 0.25, false);
+        tall[k] = try testTall(60 + 3 * k, 30 + k);
+        rhs[k] = try testRhs(spd[k].rows);
+        rhs_tall[k] = try testRhs(tall[k].rows);
+        var hc = try cholesky(ca, spd[k].view(), true);
+        defer hc.deinit();
+        var hu = try lu(ca, gen[k].view());
+        defer hu.deinit();
+        var hq = try qr(ca, tall[k].view());
+        defer hq.deinit();
+        refs[k][0] = try ca.alloc(Real, spd[k].cols);
+        refs[k][1] = try ca.alloc(Real, gen[k].cols);
+        refs[k][2] = try ca.alloc(Real, tall[k].cols);
+        try hc.solve(rhs[k], refs[k][0]);
+        try hu.solve(rhs[k], refs[k][1]);
+        try hq.solve(rhs_tall[k], refs[k][2]);
+    }
+    defer for (0..npat) |k| {
+        spd[k].deinit();
+        gen[k].deinit();
+        tall[k].deinit();
+        ca.free(rhs[k]);
+        ca.free(rhs_tall[k]);
+        for (refs[k]) |r| ca.free(r);
+    };
+    const Shared = struct {
+        spd: []const TestCsc,
+        gen: []const TestCsc,
+        tall: []const TestCsc,
+        refs: []const [3][]Real,
+        rhs: []const []Real,
+        rhs_tall: []const []Real,
+        bad: std.atomic.Value(bool) = .init(false),
+
+        fn check(s: *@This(), h: anytype, b: []const Real, want: []const Real) void {
+            const x = std.heap.c_allocator.alloc(Real, want.len) catch return s.bad.store(true, .monotonic);
+            defer std.heap.c_allocator.free(x);
+            h.solve(b, x) catch return s.bad.store(true, .monotonic);
+            if (!std.mem.eql(Real, x, want)) s.bad.store(true, .monotonic);
+        }
+
+        fn run(s: *@This(), seed: usize) void {
+            const a = std.heap.c_allocator;
+            for (0..3 * npat) |it| {
+                const k = (seed * 3 + it * 7) % npat;
+                var hc = cholesky(a, s.spd[k].view(), true) catch return s.bad.store(true, .monotonic);
+                s.check(&hc, s.rhs[k], s.refs[k][0]);
+                hc.deinit();
+                var hu = lu(a, s.gen[k].view()) catch return s.bad.store(true, .monotonic);
+                s.check(&hu, s.rhs[k], s.refs[k][1]);
+                hu.deinit();
+                var hq = qr(a, s.tall[k].view()) catch return s.bad.store(true, .monotonic);
+                s.check(&hq, s.rhs_tall[k], s.refs[k][2]);
+                hq.deinit();
+            }
+        }
+    };
+    var sh = Shared{ .spd = &spd, .gen = &gen, .tall = &tall, .refs = &refs, .rhs = &rhs, .rhs_tall = &rhs_tall };
+    var threads: [6]std.Thread = undefined;
+    for (&threads, 0..) |*t, i| t.* = try std.Thread.spawn(.{}, Shared.run, .{ &sh, i });
+    for (threads) |t| t.join();
+    try std.testing.expect(!sh.bad.load(.monotonic));
 }

@@ -341,6 +341,7 @@ grid structure is detected. The returned 1-based permutation is compatible with
 `_resolve_perm`.
 """
 function geometric_nested_dissection(A::SparseMatrixCSC; grid=nothing, min_size::Integer=1)
+    A = _csc_form(A)
     g = _geo_resolve_grid(A, grid)
     g === nothing && throw(
         ArgumentError(

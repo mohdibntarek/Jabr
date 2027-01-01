@@ -4436,40 +4436,26 @@ function envValue(value: unknown): string | undefined {
 }
 
 /**
- * The Jabr native/ trees to search and build, in priority order: next to the
- * package (repository root, then the package's parent, then the package
- * itself), then the working directory. The library search and the automatic
- * build use this one list, so a library just built is the one found next
- * time. Only Jabr's own Zig trees qualify (`zig build` executes build.zig).
+ * The Jabr native/ tree to search and build: exactly the repository (or npm
+ * package) layout typescript/dist/index.js (or typescript/src/jabr.ts) ->
+ * native/. Never the working directory or another ancestor (a bundle under
+ * /tmp would find a planted /tmp/native): whoever controls them could plant a
+ * native/ tree whose library would be loaded, or whose build.zig `zig build`
+ * would run. Set JABR_NATIVE_DIR or JABR_LIB instead. The library search and
+ * the automatic build use this one list, so a library just built is the one
+ * found next time. Only Jabr's own Zig trees qualify.
  */
 async function defaultNativeTrees(fs: any, pathMod: any): Promise<string[]> {
-  const trees: string[] = [];
-  const add = (dir: string) => {
-    if (!trees.includes(dir) && isJabrNativeDir(fs, pathMod, dir)) trees.push(dir);
-  };
-  const join = (a: string, b: string) => (pathMod?.join ? pathMod.join(a, b) : `${a}/${b}`);
   const base = moduleBaseUrl();
-  if (base) {
-    for (const rel of ["../../", "../", "./"]) {
-      try {
-        const rootUrl = new URL(rel, base);
-        if (rootUrl.protocol === "file:") {
-          const root = await fileUrlToPath(rootUrl);
-          add(join(root, "native"));
-          add(root);
-        }
-      } catch {
-        // ignore
-      }
-    }
+  const layout = /\/typescript\/(dist|src)\/$/;
+  if (!base || base.protocol !== "file:" || !layout.test(base.pathname)) return [];
+  try {
+    const root = await fileUrlToPath(new URL("../../", base));
+    const native = pathMod?.join ? pathMod.join(root, "native") : `${root}/native`;
+    return isJabrNativeDir(fs, pathMod, native) ? [native] : [];
+  } catch {
+    return [];
   }
-  const proc = (globalThis as any).process;
-  const cwd = proc?.cwd?.();
-  if (cwd) {
-    add(join(cwd, "native"));
-    add(cwd);
-  }
-  return trees;
 }
 
 async function autoBuildNative(options: LoadOptions, force = false): Promise<string | null> {

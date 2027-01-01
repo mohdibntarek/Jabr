@@ -49,8 +49,16 @@ architecture or link-time library filename. On first use (or `jabr.Load()`):
 
 1. If `JABR_LIB` points at a shared library (or a directory containing one),
    that library is used directly.
-2. Otherwise the wrapper locates the repository's `native/` directory (from
-   the Go source file path, the working directory or `JABR_NATIVE_DIR`), checks
+2. Otherwise the wrapper uses the repository's `native/` directory next to
+   `go/` (from the Go source file's absolute compile-time path, so not with
+   `-trimpath`), or `JABR_NATIVE_DIR`. It never searches the working
+   directory, the executable's directory or other parent directories, where
+   anyone could plant a `native/` tree. That path is the build machine's, so a discovered tree, its parent and the
+   directories above them must be owned by you (or root) and not writable by
+   other users (on Windows: owned by you, Administrators, SYSTEM or TrustedInstaller, and
+   not writable by anyone else under their access control lists, on a local
+   drive rather than a network share), or loading fails with an error naming `JABR_NATIVE_DIR` and
+   `JABR_LIB`. It then checks
    `native/zig-out/lib/libjabr.*`, and compares its mtime against
    `native/src/**/*.zig`, `build.zig` and `jabr.h`. A fresh existing library is
    reused even if it was built manually without a marker; if `JABR_TYPES` is

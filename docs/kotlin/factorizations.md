@@ -86,7 +86,8 @@ native handle and then solve any number of right-hand sides.
 
 **Input.** `SparseMatrix(rows, cols, colptr, rowval, values)` wraps native
 `MemorySegment`s in the C ABI layout (`Long` indices, doubles) that libjabr
-reads in place; keep them alive and unmodified while the matrix is used.
+reads in place; keep them alive and unmodified while the matrix is used
+(factoring after their arena is closed throws `IllegalStateException`).
 `colptr` has `cols + 1` entries starting at 0 and ending at `nnz`, and every
 row index is in `[0, rows)`. Row indices must be strictly ascending within each
 column: unsorted or duplicate rows throw `IllegalArgumentException` naming

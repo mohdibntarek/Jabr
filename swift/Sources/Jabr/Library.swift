@@ -158,22 +158,43 @@ internal enum Loader {
             // An explicit override is never silently replaced by another tree.
             throw JabrError(message: "JABR_NATIVE_DIR=\(explicit) is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)")
         }
-        let fm = FileManager.default
-        func ascend(from start: URL) -> URL? {
-            var dir = start.standardizedFileURL
-            for _ in 0..<12 {
-                if isNativeDir(dir) { return dir }
-                let nested = dir.appendingPathComponent("native")
-                if isNativeDir(nested) { return nested }
-                let parent = dir.deletingLastPathComponent()
-                if parent.path == dir.path { break }
-                dir = parent
-            }
-            return nil
+        // Exactly the repository layout: swift/Sources/Jabr/Library.swift ->
+        // native/. Never an arbitrary ancestor (a package under /tmp would
+        // find a planted /tmp/native) or a relative #filePath, which would be
+        // resolved against the working directory.
+        let source = #filePath
+        let drive = source.dropFirst()  // C:\ or C:/ on Windows
+        guard source.hasPrefix("/") || drive.hasPrefix(":\\") || drive.hasPrefix(":/") else { return nil }
+        var dir = URL(fileURLWithPath: source).standardizedFileURL.deletingLastPathComponent()
+        for name in ["Jabr", "Sources", "swift"] {
+            guard dir.lastPathComponent == name else { return nil }
+            dir = dir.deletingLastPathComponent()
         }
-        let sourceDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        if let found = ascend(from: sourceDir) { return found }
-        if let found = ascend(from: URL(fileURLWithPath: fm.currentDirectoryPath)) { return found }
+        let native = dir.appendingPathComponent("native")
+        if isNativeDir(native) {
+            // #filePath is the build machine's: a package built in
+            // C:\src\Jabr or under /tmp finds a native/ tree planted at that
+            // path on any machine it runs on. Only one that no other user
+            // can replace is used (jabr_trust.c, as the Java loader checks).
+            // Room for a resolved path, which is returned when trusted.
+            let capacity = 16384
+            var why = [CChar](repeating: 0, count: capacity)
+            // The file-system representation: URL.path is /C:/... on Windows.
+            let untrusted = native.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path = path else { return -1 }
+                return jabr_swift_untrusted(path, &why, capacity)
+            }
+            if untrusted != 0 {
+                let reason = untrusted < 0 ? "its path has no file-system representation" : String(cString: why)
+                throw JabrError(message: "not using the native/ directory \(native.path): \(reason), so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB")
+            }
+            // The resolved tree that was checked: the path as given may pass
+            // through links that could be repointed afterwards.
+            return URL(fileURLWithPath: String(cString: why), isDirectory: true)
+        }
+        // Never the working directory: whoever controls it could plant a
+        // native/ tree whose library would be loaded, or whose build.zig
+        // `zig build` would run. Set JABR_NATIVE_DIR or JABR_LIB instead.
         return nil
     }
 

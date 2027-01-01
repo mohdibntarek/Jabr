@@ -1041,6 +1041,41 @@ def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
     assert _build.record_types(_build.marker_path(native)) == {"f64"}
 
 
+def test_native_dir_is_not_searched_in_ancestors(tmp_path, monkeypatch):
+    import importlib.util
+    import shutil
+
+    from jabr import _build
+
+    def plant(native):
+        for rel in ("build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"):
+            (native / rel).parent.mkdir(parents=True, exist_ok=True)
+            (native / rel).write_text("// planted\n")
+
+    def find_from(pkg):
+        pkg.mkdir(parents=True)
+        shutil.copy(_build.__file__, pkg / "_build.py")
+        spec = importlib.util.spec_from_file_location("_jabr_copy", pkg / "_build.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.find_native_dir()
+
+    monkeypatch.delenv("JABR_NATIVE_DIR", raising=False)
+    # A planted native/ tree in an ancestor of a checkout or an install (e.g.
+    # /tmp/native for a package under /tmp) is never picked up.
+    plant(tmp_path / "native")
+    assert find_from(tmp_path / "repo" / "python" / "jabr") is None
+    assert find_from(tmp_path / "site-packages" / "jabr") is None
+    # Only repo/native next to repo/python/jabr, exactly.
+    plant(tmp_path / "repo" / "native")
+    assert find_from(tmp_path / "repo2" / "python" / "jabr") is None
+    shutil.rmtree(tmp_path / "repo" / "python")
+    assert (
+        find_from(tmp_path / "repo" / "python" / "jabr")
+        == (tmp_path / "repo" / "native").resolve()
+    )
+
+
 def test_optional_wide_dtypes():
     ld = np.dtype(np.longdouble)
     if ld.itemsize > 8 and jabr.has_type(np.longdouble):
@@ -1740,6 +1775,54 @@ def test_sparse_lu_and_qr():
     with pytest.raises(NotImplementedError):
         F.solve(b, trans="T")
     F.close()
+
+
+def test_sparse_rhs_layouts_threads_and_lifetime():
+    import gc
+    import threading
+
+    M = np.array([[4.0, 1.0, 2.0], [0.0, 3.0, 1.0], [2.0, 1.0, 5.0]])
+    rng = np.random.default_rng(0)
+    W = rng.standard_normal((3, 6))
+    F = jabr.SparseLUFactor(jabr.as_sparse_csc(M))
+    # Fortran-ordered, strided, one-column and non-contiguous vector RHS.
+    for rhs in (np.asfortranarray(W), W[:, ::2], W[:, :1], W[:, 3], W[::-1, 1]):
+        assert np.linalg.norm(M @ F.solve(rhs) - rhs) < 1e-10
+    assert F.solve(W[:, :1]).shape == (3, 1)
+    target = np.asfortranarray(W.copy())[:, ::2]
+    expected = target.copy()
+    assert F.ldiv(target) is target
+    assert np.linalg.norm(M @ target - expected) < 1e-10
+
+    # Concurrent solves on one factor are serialized and all correct.
+    errors = []
+
+    def worker(seed):
+        r = np.random.default_rng(seed)
+        try:
+            for _ in range(200):
+                bb = r.standard_normal(3)
+                assert np.linalg.norm(M @ F.solve(bb) - bb) < 1e-10
+        except Exception as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(s,)) for s in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    F.close()
+
+    # A factor outlives the CSC arrays it was built from.
+    S = M @ M.T
+    src = jabr.as_sparse_csc(S)
+    G = jabr.SparseCholeskyFactor(src)
+    del src
+    gc.collect()
+    bb = np.ones(3)
+    assert np.linalg.norm(S @ G.solve(bb) - bb) < 1e-10
+    G.close()
 
 
 def test_sparse_builtin_csc_and_dtypes():

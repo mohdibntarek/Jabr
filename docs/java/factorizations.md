@@ -87,8 +87,9 @@ sides.
 **Input.** `new SparseMatrix(rows, cols, colptr, rowval, values)` wraps native
 `MemorySegment`s in the C ABI layout (`size_t`/`long` indices, doubles) that
 libjabr reads in place; keep them alive and unmodified while the matrix is
-used. `colptr` has `cols + 1` entries starting at 0 and ending at `nnz`, and
-every row index is in `[0, rows)`. Row indices must be strictly ascending
+used (factoring after their arena is closed throws `IllegalStateException`).
+`colptr` has `cols + 1` entries starting at 0 and ending at `nnz`, and every
+row index is in `[0, rows)`. Row indices must be strictly ascending
 within each column: unsorted or duplicate rows throw
 `IllegalArgumentException` naming `SparseMatrix.canonicalize`. Java heap
 arrays cannot reach native code without a copy, so

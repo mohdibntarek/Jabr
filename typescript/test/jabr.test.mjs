@@ -758,6 +758,27 @@ for (const target of ["frontend", "backend"]) {
       Fc.free();
     }
 
+    // Typed-array subarray views with a nonzero byteOffset are kept as is and
+    // read from their own offset, for both the CSC arrays and the RHS.
+    {
+      const vbuf = new Float64Array([9, 9, 9, 4, 1, 1, 3, 1, 1, 2, 9]);
+      const vals = vbuf.subarray(3, 10);
+      const cpv = new Uint32Array([7, 0, 2, 5, 7]).subarray(1);
+      const rvv = new Uint32Array([5, 5, 0, 1, 0, 1, 2, 1, 2, 5]).subarray(2, 9);
+      const Sv = new SparseMatrixCSC(3, 3, cpv, rvv, vals);
+      assert.equal(Sv.values, vals);
+      assert.equal(Sv.colptr, cpv);
+      assert.equal(Sv.rowval, rvv);
+      const rhs = new Float64Array([8, 8, 1, 2, 3, 8]).subarray(2, 5);
+      for (const factor of ["sparseCholesky", "sparseLDLT", "sparseLU", "sparseQR"]) {
+        const Fv = jabr[factor](Sv);
+        closeArray(jabr.mul(spdA, Fv.solve(rhs)).toArray(), [1, 2, 3], 1e-10);
+        Fv.free();
+        Fv.free();
+        assert.throws(() => Fv.solve(rhs), InvalidArgument);
+      }
+    }
+
     // Invalid CSC input and invalid factor shapes.
     assert.throws(() => new SparseMatrixCSC(2, 2, [0, 1], [0], [1]), DimensionMismatch);
     assert.throws(
@@ -783,6 +804,32 @@ for (const target of ["frontend", "backend"]) {
     jabr.close();
     assert.equal(Fowner.freed, true);
     assert.throws(() => Fowner.solve([1, 2, 3]), InvalidArgument);
+  });
+
+  test(`${target}: buffers shrunk after wrapping are rejected`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const n = 64;
+    // A zero-copy matrix over a resizable buffer that shrinks before use
+    // must raise, never read past the buffer's end.
+    const rab = new ArrayBuffer(n * n * 8, { maxByteLength: n * n * 8 });
+    const d = new Float64Array(rab);
+    for (let i = 0; i < n; i++) d[i * n + i] = 2;
+    const A = jabr.matrix({ data: d, rows: n, cols: n }, { dtype: "f64" });
+    assert.equal(A.data, d);
+    rab.resize(8);
+    assert.throws(() => jabr.lu(A));
+    const sab = new ArrayBuffer(n * 8, { maxByteLength: n * 8 });
+    const vals = new Float64Array(sab).fill(4);
+    const cp = Uint32Array.from({ length: n + 1 }, (_, i) => i);
+    const rv = Uint32Array.from({ length: n }, (_, i) => i);
+    const S = jabr.sparse(n, n, cp, rv, vals);
+    assert.equal(S.values, vals);
+    sab.resize(8);
+    assert.throws(() => jabr.sparseLU(S), /buffer has/);
+    jabr.close();
   });
 
   test(`${target}: views, BLAS trans flags and singular determinants`, async () => {

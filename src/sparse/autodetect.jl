@@ -11,6 +11,7 @@
 # --- sparse triangular solves ------------------------------------------------
 
 function _sparse_diagonal(A::SparseMatrixCSC)
+    A.dense && return _diag_of(A)
     T = eltype(A)
     d = fill!(Vector{T}(undef, A.n), zero(T))
     @inbounds for j in 1:(A.n)
@@ -26,6 +27,7 @@ end
 
 # Forward substitution L x = b (L lower-triangular, non-unit diagonal).
 function _solve_lower!(L::SparseMatrixCSC, b::AbstractVector)
+    L = _csc_form(L)
     n = L.n
     _check_rhs_rows(n, b)
     Lp = L.colptr
@@ -45,6 +47,7 @@ end
 
 # Backward substitution U x = b (U upper-triangular, non-unit diagonal).
 function _solve_upper!(U::SparseMatrixCSC, b::AbstractVector)
+    U = _csc_form(U)
     n = U.n
     _check_rhs_rows(n, b)
     Up = U.colptr
@@ -62,20 +65,26 @@ function _solve_upper!(U::SparseMatrixCSC, b::AbstractVector)
     return b
 end
 
-# Solve Lᴴ x = b for a sparse lower-triangular L in O(nnz).
-function _solve_lower_adj!(L::SparseMatrixCSC, b::AbstractVector)
-    n = L.n
-    Lp = L.colptr
-    Li = L.rowval
-    Lx = L.nzval
-    @inbounds for j in n:-1:1
-        q = Lp[j]
-        (q <= Lp[j + 1] - 1 && Li[q] == j && !iszero(Lx[q])) || throw(SingularException(j))
+# Solve `Aᴴ x = b` (`cj = true`) or `Aᵀ x = b` (`cj = false`) for a sparse
+# triangular `A` in O(nnz), as dot products with the columns of `A`: `Lᴴ` is
+# upper triangular (backward), `Uᴴ` lower triangular (forward).
+function _solve_tri_adj!(A::SparseMatrixCSC, b::AbstractVector, upper::Bool, cj::Bool)
+    A = _csc_form(A)
+    n = A.n
+    _check_rhs_rows(n, b)
+    Ap = A.colptr
+    Ai = A.rowval
+    Ax = A.nzval
+    @inbounds for j in (upper ? (1:n) : (n:-1:1))
+        # the diagonal is the last entry of an upper column, the first of a lower one
+        q = upper ? Ap[j + 1] - 1 : Ap[j]
+        (Ap[j] <= q <= Ap[j + 1] - 1 && Ai[q] == j && !iszero(Ax[q])) ||
+            throw(SingularException(j))
         s = zero(eltype(b))
-        for p in (q + 1):(Lp[j + 1] - 1)
-            s += conj(Lx[p]) * b[Li[p]]
+        for p in (upper ? (Ap[j]:(q - 1)) : ((q + 1):(Ap[j + 1] - 1)))
+            s += _cj(Ax[p], cj) * b[Ai[p]]
         end
-        b[j] = (b[j] - s) / conj(Lx[q])
+        b[j] = (b[j] - s) / _cj(Ax[q], cj)
     end
     return b
 end
@@ -121,6 +130,39 @@ function Base.:\(
 end
 
 Base.Matrix(F::SparseTriangular) = Matrix(F.data)
+
+# `F' \ b` and `transpose(F) \ b` solve with the stored triangle (`Aᴴ`, `Aᵀ`).
+Base.adjoint(F::SparseTriangular) = SparseAdjointFactor(F)
+Base.transpose(F::SparseTriangular) = SparseTransposeFactor(F)
+for (W, cj) in ((:SparseAdjointFactor, true), (:SparseTransposeFactor, false))
+    @eval begin
+        function ldiv!(A::$W{<:Any,<:SparseTriangular}, b::AbstractVector)
+            F = A.parent
+            return _solve_tri_adj!(F.data, b, F.upper, $cj)
+        end
+        function ldiv!(A::$W{<:Any,<:SparseTriangular}, B::AbstractMatrix)
+            _check_rhs_rows(size(A, 1), B)
+            for c in axes(B, 2)
+                ldiv!(A, view(B, :, c))
+            end
+            return B
+        end
+        function Base.:\(A::$W{<:Any,<:SparseTriangular}, b::AbstractVecOrMat)
+            return ldiv!(A, _promote_rhs(A.parent, b))
+        end
+    end
+end
+
+# The determinant of a triangular matrix is the product of its diagonal (a
+# missing diagonal entry is a zero), as `LinearAlgebra.det` of a triangular
+# matrix; `logdet` is `log(det)` (a negative real determinant throws a
+# `DomainError`, as for LU).
+det(F::SparseTriangular) = prod(_diag_of(F.data); init=one(eltype(F)))
+logabsdet(F::SparseTriangular) = _logabsdet_diag(_diag_of(F.data), 1)
+function logdet(F::SparseTriangular)
+    l, s = logabsdet(F)
+    return l + log(s)
+end
 """
     factor_nnz(F) -> Int
 
@@ -148,6 +190,7 @@ end
 # keywords for them throw rather than being silently ignored.
 function factorize(A::SparseMatrixCSC; kwargs...)
     m, n = size(A)
+    _check_entries(A)
     if m == n
         if istril(A) || istriu(A)
             isempty(kwargs) || throw(
@@ -156,7 +199,7 @@ function factorize(A::SparseMatrixCSC; kwargs...)
                 ),
             )
             istril(A) && istriu(A) && return Diagonal(_sparse_diagonal(A))
-            return SparseTriangular(A, istriu(A))
+            return SparseTriangular(_csc_form(A), istriu(A))
         end
         # Hermitian: always a pivoted (Bunch–Kaufman) LDLᵀ, since the
         # unpivoted `ldlt(:auto)` backends are not backward stable on general
@@ -227,6 +270,7 @@ end
 _lower(A::SparseMatrixCSC, b::AbstractVector) = _solve_lower!(A, _promote_rhs(A, b))
 _upper(A::SparseMatrixCSC, b::AbstractVector) = _solve_upper!(A, _promote_rhs(A, b))
 function _lower(A::SparseMatrixCSC, B::AbstractMatrix)
+    A = _csc_form(A)
     X = _promote_rhs(A, B)
     for c in axes(B, 2)
         _solve_lower!(A, view(X, :, c))
@@ -234,6 +278,7 @@ function _lower(A::SparseMatrixCSC, B::AbstractMatrix)
     return X
 end
 function _upper(A::SparseMatrixCSC, B::AbstractMatrix)
+    A = _csc_form(A)
     X = _promote_rhs(A, B)
     for c in axes(B, 2)
         _solve_upper!(A, view(X, :, c))

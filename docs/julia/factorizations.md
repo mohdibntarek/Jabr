@@ -239,7 +239,7 @@ pivot/permutation conventions and `\`, `Jabr.ldiv!`, `Jabr.solve!` solve API.
 ```julia
 using Jabr
 A = Jabr.SparseMatrixCSC([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
-F = Jabr.cholesky(A; ordering = :amd)        # or method=:simplicial/:supernodal...
+F = Jabr.cholesky(A; ordering = :amd)        # default :auto; or method=:simplicial/...
 x = F \ [1.0, 2.0, 3.0]
 # Symbolic reuse and refactorization
 an = Jabr.analyze(A; ordering = :amd)
@@ -260,7 +260,62 @@ reuse a task-local arena so repeated supernodal/multifrontal factorizations do
 not pay repeated allocation costs. The `LinearAlgebra` extension forwards
 `cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul!`, `rank`, and symmetric/Hermitian
 wrappers to the sparse implementations, and `det`/`logdet`/`logabsdet` for the
-square (LU, KLU, Cholesky, LDLᵀ) factors.
+square (LU, KLU, Cholesky, LDLᵀ and triangular) factors.
+
+Every sparse factorization validates its input at factor time: an `Inf` or
+`NaN` entry throws `ArgumentError("matrix contains Infs or NaNs")`, and an
+integer or rational (real or complex) element type throws an `ArgumentError`
+instead of failing mid-factorization; unlike `LinearAlgebra`, such a matrix is
+not promoted implicitly, so convert it with `float.(A)`. A finite matrix whose
+factorization still overflows (entries near `floatmax`, or an unpivoted
+LDLᵀ/subnormal pivot whose multipliers overflow) throws an `OverflowError`
+rather than returning a factor that solves to `NaN`.
+
+`Jabr.issuccess(F)` (and `LinearAlgebra.issuccess`) is `true` for every
+returned sparse factor except a Bunch–Kaufman LDLᵀ factor of an exactly
+singular matrix (see below), for which it is `false`, as for
+`LinearAlgebra.BunchKaufman`. As in `LinearAlgebra`, sparse `cholesky`, `ldlt`, `lu`,
+`factorize(analysis, A)`, `ldlt(analysis, A)`, `lu_factorize`, `klu_factorize`
+and the `Refactorization` plans built on them take `check = true`: a failure
+throws `Jabr.PosDefException` (Cholesky) or `Jabr.SingularException` (LDLᵀ,
+LU, including `method = :dense`).
+With `check = false` a failure instead returns a `Jabr.FailedSparseFactor`:
+`issuccess(F)` is `false`, `F.info` is the failing pivot, and every other use
+(`F \ b`, `Jabr.ldiv!`, `det`, `Matrix(F)`, `F.L`, ...) throws the recorded
+exception. The Bunch–Kaufman LDLᵀ backends (also the fallback of
+`ldlt(A; method = :auto)`) instead factor an exactly singular matrix, so that
+`Jabr.inertia(F)` and `Jabr.rank(F)` count its zero pivots; `issuccess(F)`
+is `false` and `F \ b` throws `Jabr.SingularException`.
+
+```julia
+using Jabr
+A = Jabr.SparseMatrixCSC([4.0 1 0; 1 -3 1; 0 1 2])
+F = Jabr.cholesky(A; check = false)
+@assert !Jabr.issuccess(F) && F.info == 2
+```
+
+`Jabr.factorize` of a triangular sparse matrix returns a
+`Jabr.SparseTriangular`; `det`/`logabsdet` are the product of its diagonal
+(a missing diagonal entry is a zero), and `F' \ b` and `transpose(F) \ b`
+solve with the stored triangle. A dense-backed sparse matrix (such as `F.L` of
+a `method = :dense` Cholesky) works in the triangular solves and orderings
+like a sparse one.
+
+`Jabr.amd(A)` orders the symmetric structure `A + Aᵀ` (as SuiteSparse's
+`amd_order`), so a matrix storing one triangle, or an unsymmetric pattern, is
+ordered as the symmetric graph it represents. The default `ordering = :auto`
+of `cholesky`/`ldlt`/`analyze` is a heuristic: the natural order for a banded
+pattern, geometric nested dissection on a detected 2-D scalar grid (cheaper,
+with a better assembly tree, although its fill can exceed AMD's) and on a
+vector-valued grid when that has lower fill, the KKT pairing for `ldlt`, and
+AMD otherwise. An explicit `ordering = :amd` always uses AMD (with
+`method = :blocked`, AMD of the node graph).
+
+A `Refactorization` plan throws `ArgumentError` when a new matrix does not have
+the analyzed sparsity pattern: `:lu`, `:klu` and `:qr` plans require the
+identical stored pattern (or a dense operand of the same size for a dense
+analyzed matrix), and `:cholesky`/`:ldlt` plans a pattern covered by the
+analyzed symbolic factor.
 
 The triplet constructor `Jabr.SparseMatrixCSC(I, J, V, m, n)` sums duplicate
 entries. The raw CSC constructor `Jabr.SparseMatrixCSC(m, n, colptr, rowval,
@@ -365,9 +420,23 @@ a positive diagonal is first tried with a Cholesky split into `L·U` (then
 `F.p == F.q`). Pass `method = :gilbert_peierls` for plain left-looking partial
 pivoting.
 
-`cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
-a matrix storing only one triangle is mirrored, a matrix storing both triangles
-must be Hermitian (otherwise an `ArgumentError` is thrown; so is a complex
-matrix with a non-real diagonal entry), and
-`Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)` select the triangle to use.
-Complex symmetric (non-Hermitian) views are rejected with an `ArgumentError`.
+A plain matrix given to `cholesky`/`ldlt` (and `factorize(analysis, A)`,
+`ldlt(analysis, A)`) must be Hermitian (real symmetric) by value, as in
+`LinearAlgebra`: an unsymmetric matrix, or one storing only one triangle (such
+as `[2 1; 0 2]`), throws an `ArgumentError` instead of being read from one
+triangle, and so does a complex matrix with a non-real diagonal entry. The
+check is O(nnz). To factor from one triangle, wrap the matrix with
+`Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)`; the view uses only that
+triangle. Complex symmetric (non-Hermitian) views are rejected with an
+`ArgumentError`.
+
+`ldlt(A; method = :auto)` first runs an unpivoted backend and replays the
+factorization with the pivoted `:bunch_kaufman_supernodal` backend when a
+pivot is zero, when the pivots are non-finite, or when the matrix is indefinite
+and either a pivot is tiny (`|d| ≤ √eps·max|A|`) or the element growth
+`max_k |d_k|·max_i |L_ik|²` exceeds `1000·max|A|` (the backward error of the
+unpivoted factor grows with it). Definite matrices skip these scans. The
+pivoted backend uses a relaxed threshold (0.01, as in MA57) to limit delayed
+pivots, so on hard indefinite matrices its backward error can still be 10–100×
+that of LAPACK's dense Bunch–Kaufman; `method = :bunch_kaufman` (simplicial)
+is the most accurate sparse choice.

@@ -381,7 +381,8 @@ fn VectorImpl(comptime T: type, comptime is_const: bool) type {
 
         pub inline fn index(self: Self, i: usize) usize {
             if (self.inc > 0) return i * @as(usize, @intCast(self.inc));
-            return (self.len - 1 - i) * @as(usize, @intCast(-self.inc));
+            // `@abs`, not negation: `-inc` overflows for `minInt(isize)`.
+            return (self.len - 1 - i) * @as(usize, @abs(self.inc));
         }
         /// Element `i` (0-based, logical order; bounds are debug-asserted).
         pub fn get(self: Self, i: usize) T {
@@ -547,9 +548,13 @@ pub fn Symmetric(comptime T: type, comptime layout: Layout) type {
 /// Structure of a packed matrix.
 pub const PackedKind = enum { symmetric, hermitian, triangular };
 
-/// Number of stored elements of a packed `n × n` triangle.
-pub fn packedLen(n: usize) usize {
-    return n * (n + 1) / 2;
+/// Number of stored elements of a packed `n × n` triangle, `n(n+1)/2`;
+/// `error.DimensionMismatch` when that overflows `usize` (reachable on
+/// 32-bit targets such as wasm32).
+pub fn packedLen(n: usize) Error!usize {
+    const np1 = std.math.add(usize, n, 1) catch return error.DimensionMismatch;
+    const twice = std.math.mul(usize, n, np1) catch return error.DimensionMismatch;
+    return twice / 2;
 }
 
 /// Packed matrix storing one triangle of an `n × n` matrix contiguously:
@@ -586,8 +591,9 @@ fn PackedImpl(comptime T: type, comptime kind_: PackedKind, comptime layout_: La
 
         /// View `data` (at least `packedLen(n)` elements) as a packed matrix.
         pub fn init(data: Data, n: usize, uplo: Uplo) Error!Self {
-            if (data.len < packedLen(n)) return error.DimensionMismatch;
-            return .{ .data = data[0..packedLen(n)], .n = n, .uplo = uplo };
+            const len = try packedLen(n);
+            if (data.len < len) return error.DimensionMismatch;
+            return .{ .data = data[0..len], .n = n, .uplo = uplo };
         }
         /// Triangular only: `init` with an explicit diagonal kind.
         pub fn initDiag(data: Data, n: usize, uplo: Uplo, diag: Diag) Error!Self {
@@ -598,7 +604,8 @@ fn PackedImpl(comptime T: type, comptime kind_: PackedKind, comptime layout_: La
         }
         /// Allocate uninitialized packed storage for an `n × n` matrix; release with `free`.
         pub fn alloc(allocator: std.mem.Allocator, n: usize, uplo: Uplo) Error!PackedImpl(T, kind_, layout_, false) {
-            const d = allocator.alloc(T, packedLen(n)) catch return error.OutOfMemory;
+            const len = packedLen(n) catch return error.OutOfMemory;
+            const d = allocator.alloc(T, len) catch return error.OutOfMemory;
             return .{ .data = d, .n = n, .uplo = uplo };
         }
         /// Allocate zero-filled packed storage; release with `free`.
@@ -720,6 +727,27 @@ pub fn ConstPackedHermitian(comptime T: type, comptime layout: Layout) type {
 /// Read-only packed triangular matrix.
 pub fn ConstPackedTriangular(comptime T: type, comptime layout: Layout) type {
     return PackedImpl(T, .triangular, layout, true);
+}
+
+/// Check that `get(i, j)` can read every logical element of a matrix, view
+/// or packed value: dense storage covers its strided span, packed storage
+/// holds `packedLen(n)` elements, and a symmetric/Hermitian view, which
+/// mirrors one triangle, is square.
+pub fn checkReadable(x: anytype) Error!void {
+    switch (comptime kindOf(@TypeOf(x))) {
+        .dense => {
+            const need = try requiredLen(x.rows, x.cols, x.ld, @TypeOf(x).layout);
+            if (x.data.len < need) return error.DimensionMismatch;
+        },
+        .conj, .triangular => try checkReadable(x.parent),
+        .symmetric => {
+            try checkReadable(x.parent);
+            if (x.parent.rows != x.parent.cols) return error.DimensionMismatch;
+        },
+        .packed_triangular, .packed_symmetric => {
+            if (x.data.len < try packedLen(x.n)) return error.DimensionMismatch;
+        },
+    }
 }
 
 /// Operand kind of a matrix-like type, used by the sugar dispatch.

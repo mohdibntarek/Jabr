@@ -10,6 +10,7 @@
  * here.
  */
 
+#include <limits.h>
 #include <math.h>
 #include <R.h>
 #include <Rinternals.h>
@@ -544,6 +545,8 @@ SEXP c_jabr_iamax(SEXP type_s, SEXP x) {
     } else {
         check_status(jabr_c64_iamax(&xv, &out), "iamax", 0);
     }
+    /* A long vector's index may not fit an int (R indexes those by double). */
+    if (out > (size_t)INT_MAX) return Rf_ScalarReal((double)out);
     return Rf_ScalarInteger((int)out);
 }
 
@@ -1393,7 +1396,9 @@ static size_t *sparse_index_array(SEXP x, R_xlen_t n, const char *what) {
         const double *p = REAL(x);
         for (i = 0; i < n; i++) {
             double v = p[i];
-            if (!R_FINITE(v) || v < 0 || v != floor(v)) {
+            /* The upper bound keeps the cast defined; any valid index is
+             * far below it. */
+            if (!R_FINITE(v) || v < 0 || v != floor(v) || v > (double)R_XLEN_T_MAX) {
                 Rf_error("%s must contain non-negative integer indices", what);
             }
             out[i] = (size_t)v;

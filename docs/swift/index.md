@@ -33,7 +33,16 @@ prebuilt library.
 `Sources/Jabr/Library.swift` resolves the native library on first use:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
+2. Otherwise the repository's `native/` next to `swift/Sources/Jabr` (from
+   the source file's compile-time path) or `JABR_NATIVE_DIR` is used; the
+   working directory and other parent directories, where anyone could plant a
+   `native/` tree, are never searched. That path is the build machine's, so a discovered tree, its parent and the
+   directories above them must be owned by you (or root) and not writable by
+   other users (on Windows: owned by you, Administrators, SYSTEM or TrustedInstaller, and
+   not writable by anyone else under their access control lists, on a local
+   drive rather than a network share), or loading fails with an error naming `JABR_NATIVE_DIR` and
+   `JABR_LIB`. Its
+   `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
    is current relative to `native/build.zig`, `native/include/jabr.h` and
    `native/src/**/*.zig`; when `JABR_TYPES` is explicit, Zig's `libjabr.types`
    record must match.

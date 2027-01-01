@@ -489,6 +489,10 @@ function _pivoted_mf_core!(
                             break
                         end
                     end
+                    # No partner found: the column holds a NaN (a finite input
+                    # overflowed, e.g. `inv` of a subnormal pivot). Throw
+                    # rather than index with `r = 0` under `@inbounds`.
+                    r == 0 && _throw_nonfinite_factor()
                     if r <= cand_hi
                         # Candidate 2×2 pivot on k and r (swap partner into k+1).
                         if r != k + 1
@@ -534,8 +538,11 @@ function _pivoted_mf_core!(
                     end
                 end
                 if one_by_one
-                    # 1×1 pivot
-                    a = ucol[k]
+                    # 1×1 pivot. A Hermitian pivot is real: the right-looking
+                    # update `W Lᴴ = u uᴴ / conj(a)` is exact only for a real
+                    # `a`, and a rounding-level imaginary part compounds from
+                    # pivot to pivot (so the 2×2 block diagonal is real too).
+                    a = T(real(ucol[k]))
                     pos = next_pos
                     next_pos += 1
                     pv = vars[k]
@@ -553,9 +560,12 @@ function _pivoted_mf_core!(
                     Wp[k, tnew] = a
                     if !iszero(a)
                         dinv = inv(a)
+                        # A subnormal pivot has no finite reciprocal: divide
+                        # (the pivoted multipliers are bounded).
+                        divide = !isfinite(dinv)
                         @inbounds for i in (k + 1):P
                             u = ucol[i]
-                            lv = u * dinv
+                            lv = divide ? u / a : u * dinv
                             Lp[i, tnew] = lv
                             Wp[i, tnew] = u
                             if !iszero(lv)
@@ -576,9 +586,9 @@ function _pivoted_mf_core!(
                     if r <= cand_hi
                         # 2×2 pivot on k and the partner (already at k+1, with
                         # ucol/ycol holding the updated columns)
-                        a = ucol[k]
+                        a = T(real(ucol[k]))
                         b = ucol[k + 1]
-                        c = ycol[k + 1]
+                        c = T(real(ycol[k + 1]))
                         det = a * c - abs2(b)
                         iszero(det) && throw(SingularException(next_pos))
                         detinv = inv(det)

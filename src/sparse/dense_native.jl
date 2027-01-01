@@ -72,9 +72,17 @@ function _unblocked_lu_panel!(
                 end
             end
             if j + 1 < m
-                dinv = inv(A[r0 + j, gj])
-                for i in (j + 2):m
-                    A[r0 + i - 1, gj] *= dinv
+                piv = A[r0 + j, gj]
+                dinv = inv(piv)
+                if isfinite(dinv)
+                    for i in (j + 2):m
+                        A[r0 + i - 1, gj] *= dinv
+                    end
+                else
+                    # Subnormal pivot (as LAPACK's `getf2`): divide.
+                    for i in (j + 2):m
+                        A[r0 + i - 1, gj] /= piv
+                    end
                 end
             end
         end

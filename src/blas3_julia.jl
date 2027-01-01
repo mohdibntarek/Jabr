@@ -22114,6 +22114,124 @@ function _trsm_right_fixed16_cplx_f32!(
     return nothing
 end
 
+# Specialized fully unrolled diagonal solve for the unit upper (forward
+# substitution in the row-major frame) case used by unit-triangular solves.
+# Processes 2 vector widths of RHS rows at once, keeping the two row-vector
+# halves live through the triangular reduction.
+@generated function _trsm_right_upper_unit_fixed!(
+    ::Val{JB}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int, m::Int, c0::Int, scratch::Ptr{T}
+) where {JB,T}
+    W = T === Float64 ? 4 : 8
+    S = sizeof(T)
+    R = 2 * W
+    vl = T === Float64 ? :_v4load : :_v8load
+    vs = T === Float64 ? Symbol("_v4store!") : Symbol("_v8store!")
+    vf = T === Float64 ? :_v4fmadd : :_v8fmadd
+    vp = T === Float64 ? :_v4splat : :_v8splat
+    tfn = T === Float64 ? Symbol("_transpose4x4_f64!") : Symbol("_transpose8x8_f32!")
+    ex = Expr[]
+    push!(ex, :(xbuf = scratch))
+    push!(ex, :(cbuf = _padd(scratch, $(2 * JB * W))))
+    push!(
+        ex,
+        :(
+            for cc in 0:($(JB - 1))
+                for q in 0:(cc - 1)
+                    unsafe_store!(
+                        cbuf,
+                        unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc)),
+                        cc * $JB + q + 1,
+                    )
+                end
+            end
+        ),
+    )
+    push!(ex, :(r = 0))
+    batch = Expr[]
+    for h in (0, W), cb in 0:W:(JB - W)
+        dest = (h == 0 ? 0 : JB * W) + cb * W
+        push!(
+            batch,
+            :($tfn(
+                _padd(X, (r + $h) * ldx + c0 + $cb), ldx * $S, _padd(xbuf, $dest), $(W * S)
+            )),
+        )
+    end
+    for cc in 0:(JB - 1)
+        so = cc * W
+        to = JB * W + cc * W
+        push!(batch, :(s = $vl(_padd(xbuf, $so))))
+        push!(batch, :(t = $vl(_padd(xbuf, $to))))
+        for q in 0:(cc - 1)
+            push!(batch, :(cv = $vp(-unsafe_load(cbuf, $(cc * JB + q + 1)))))
+            push!(batch, :(s = $vf(cv, $vl(_padd(xbuf, $(q * W))), s)))
+            push!(batch, :(t = $vf(cv, $vl(_padd(xbuf, $(JB * W + q * W))), t)))
+        end
+        push!(batch, :($vs(_padd(xbuf, $so), s)))
+        push!(batch, :($vs(_padd(xbuf, $to), t)))
+    end
+    for h in (0, W), cb in 0:W:(JB - W)
+        src = (h == 0 ? 0 : JB * W) + cb * W
+        push!(
+            batch,
+            :($tfn(
+                _padd(xbuf, $src), $(W * S), _padd(X, (r + $h) * ldx + c0 + $cb), ldx * $S
+            )),
+        )
+    end
+    push!(batch, :(r += $R))
+    push!(ex, Expr(:while, :(r + $R <= m), Expr(:block, batch...)))
+    single = Expr[]
+    for cb in 0:W:(JB - W)
+        push!(
+            single,
+            :($tfn(
+                _padd(X, r * ldx + c0 + $cb), ldx * $S, _padd(xbuf, $(cb * W)), $(W * S)
+            )),
+        )
+    end
+    for cc in 0:(JB - 1)
+        so = cc * W
+        push!(single, :(s = $vl(_padd(xbuf, $so))))
+        for q in 0:(cc - 1)
+            push!(single, :(cv = $vp(-unsafe_load(cbuf, $(cc * JB + q + 1)))))
+            push!(single, :(s = $vf(cv, $vl(_padd(xbuf, $(q * W))), s)))
+        end
+        push!(single, :($vs(_padd(xbuf, $so), s)))
+    end
+    for cb in 0:W:(JB - W)
+        push!(
+            single,
+            :($tfn(
+                _padd(xbuf, $(cb * W)), $(W * S), _padd(X, r * ldx + c0 + $cb), ldx * $S
+            )),
+        )
+    end
+    push!(single, :(r += $W))
+    push!(ex, Expr(:while, :(r + $W <= m), Expr(:block, single...)))
+    push!(
+        ex,
+        :(
+            while r < m
+                xrow = _padd(X, r * ldx + c0)
+                for cc in 0:($(JB - 1))
+                    s = unsafe_load(xrow, cc + 1)
+                    for q in 0:(cc - 1)
+                        s = muladd(
+                            -unsafe_load(cbuf, cc * $JB + q + 1),
+                            unsafe_load(xrow, q + 1),
+                            s,
+                        )
+                    end
+                    unsafe_store!(xrow, s, cc + 1)
+                end
+                r += 1
+            end
+        ),
+    )
+    return Expr(:block, ex..., :(return nothing))
+end
+
 function _trsm_right_diag_block!(
     ::Type{T},
     A::Ptr{T},
@@ -22129,6 +22247,15 @@ function _trsm_right_diag_block!(
     upper::Bool,
     scratch::Ptr{T},
 ) where {T}
+    if (T === Float64 || T === Float32) && upper && !tr && !cj && unit
+        if jb == 16
+            _trsm_right_upper_unit_fixed!(Val(16), A, lda, X, ldx, m, c0, scratch)
+            return nothing
+        elseif jb == 8
+            _trsm_right_upper_unit_fixed!(Val(8), A, lda, X, ldx, m, c0, scratch)
+            return nothing
+        end
+    end
     if jb == 16
         if T === Float64
             _trsm_right_fixed16_f64!(A, lda, X, ldx, m, c0, tr, cj, unit, upper, scratch)
@@ -22662,6 +22789,48 @@ end
     return nothing
 end
 
+# AMODE: 1 = alpha == 1, -1 = alpha == -1, 0 = arbitrary alpha.  The sign
+# specializations avoid a scalar multiply on the broadcast path of every row.
+@inline function _direct_gemm_bn_mode!(
+    ::Type{T},
+    c::Ptr{T},
+    ldc::Int,
+    a::Ptr{T},
+    lda::Int,
+    b::Ptr{T},
+    ldb::Int,
+    m::Int,
+    n::Int,
+    k::Int,
+    alpha::T,
+    beta::T,
+    ::Val{ATR},
+    ::Val{AMODE},
+) where {T,ATR,AMODE}
+    if T === Float64
+        if _HAS_AVX512[]
+            _direct_bn_f64_avx512!(
+                c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(AMODE)
+            )
+        else
+            _direct_bn_f64!(
+                c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(AMODE)
+            )
+        end
+    else
+        if _HAS_AVX512[]
+            _direct_bn_f32_avx512!(
+                c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(AMODE)
+            )
+        else
+            _direct_bn_f32!(
+                c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(AMODE)
+            )
+        end
+    end
+    return nothing
+end
+
 @inline function _direct_gemm_bn!(
     ::Type{T},
     c::Ptr{T},
@@ -22678,49 +22847,17 @@ end
     ::Val{ATR},
 ) where {T,ATR}
     if alpha == one(T)
-        if T === Float64
-            if _HAS_AVX512[]
-                _direct_bn_f64_avx512!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true)
-                )
-            else
-                _direct_bn_f64!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true)
-                )
-            end
-        else
-            if _HAS_AVX512[]
-                _direct_bn_f32_avx512!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true)
-                )
-            else
-                _direct_bn_f32!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true)
-                )
-            end
-        end
+        _direct_gemm_bn_mode!(
+            T, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(1)
+        )
+    elseif alpha == -one(T)
+        _direct_gemm_bn_mode!(
+            T, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(-1)
+        )
     else
-        if T === Float64
-            if _HAS_AVX512[]
-                _direct_bn_f64_avx512!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false)
-                )
-            else
-                _direct_bn_f64!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false)
-                )
-            end
-        else
-            if _HAS_AVX512[]
-                _direct_bn_f32_avx512!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false)
-                )
-            else
-                _direct_bn_f32!(
-                    c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false)
-                )
-            end
-        end
+        _direct_gemm_bn_mode!(
+            T, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(0)
+        )
     end
     return nothing
 end
@@ -22738,8 +22875,8 @@ end
     alpha::Float64,
     beta::Float64,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     jj = 0
     while jj < nc
         i = 0
@@ -22748,8 +22885,10 @@ end
             kk = 0
             while kk < k
                 av = _dgemm_a(Val(ATR), a, lda, i, kk)
-                if !AONE
+                if AMODE == 0
                     av *= alpha
+                elseif AMODE == -1
+                    av = -av
                 end
                 s = _fmac(av, unsafe_load(_padd(b, kk * ldb + jj)), s)
                 kk += 1
@@ -22775,8 +22914,8 @@ end
     alpha::Float32,
     beta::Float32,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     jj = 0
     while jj < nc
         i = 0
@@ -22785,8 +22924,10 @@ end
             kk = 0
             while kk < k
                 av = _dgemm_a(Val(ATR), a, lda, i, kk)
-                if !AONE
+                if AMODE == 0
                     av *= alpha
+                elseif AMODE == -1
+                    av = -av
                 end
                 s = _fmac(av, unsafe_load(_padd(b, kk * ldb + jj)), s)
                 kk += 1
@@ -22803,7 +22944,7 @@ end
 # explicitly by four. Accumulation stays in k order with fused multiply-add,
 # so results do not depend on thread partitioning or column-block width.
 function _direct_row_loop_expr(
-    ::Type{T}, MR::Int, NV::Int, atr::Bool, aone::Bool, tag::Symbol, final::Bool
+    ::Type{T}, MR::Int, NV::Int, atr::Bool, amode::Int, tag::Symbol, final::Bool
 ) where {T}
     VW = T === Float64 ? 4 : 8
     U = 4
@@ -22823,8 +22964,10 @@ function _direct_row_loop_expr(
         for r in 0:(MR - 1)
             av = Symbol(:a_, tag, :_, btag, :_, r)
             push!(ex, :($av = _dgemm_a(Val($atr), a, lda, row0 + $r, $(kexpr))))
-            if !aone
+            if amode == 0
                 push!(ex, :($av *= alpha))
+            elseif amode == -1
+                push!(ex, :($av = -$av))
             end
             for q in 0:(NV - 1)
                 push!(
@@ -22908,7 +23051,7 @@ end
 @generated function _direct_avx512_tail_f32!(
     ::Val{NCOL},
     ::Val{ATR},
-    ::Val{AONE},
+    ::Val{AMODE},
     c::Ptr{Float32},
     ldc::Int,
     a::Ptr{Float32},
@@ -22920,7 +23063,7 @@ end
     i0::Int,
     alpha::Float32,
     beta::Float32,
-) where {NCOL,ATR,AONE}
+) where {NCOL,ATR,AMODE}
     ex = Expr[]
     push!(ex, :(row = i0))
     for RB in (8, 4, 2, 1)
@@ -22941,7 +23084,8 @@ end
             av = Symbol(:av_, r)
             avv = Symbol(:avv_, r)
             push!(inner, :($av = _dgemm_a(Val(ATR), a, lda, row + $r, kk)))
-            AONE || push!(inner, :($av *= alpha))
+            AMODE == 0 && push!(inner, :($av *= alpha))
+            AMODE == -1 && push!(inner, :($av = -$av))
             push!(inner, :($avv = _v16f32splat($av)))
             for q in 0:(NCOL - 1)
                 push!(
@@ -22974,7 +23118,7 @@ end
 @generated function _direct_avx512_tail_f64!(
     ::Val{NCOL},
     ::Val{ATR},
-    ::Val{AONE},
+    ::Val{AMODE},
     c::Ptr{Float64},
     ldc::Int,
     a::Ptr{Float64},
@@ -22986,7 +23130,7 @@ end
     i0::Int,
     alpha::Float64,
     beta::Float64,
-) where {NCOL,ATR,AONE}
+) where {NCOL,ATR,AMODE}
     ex = Expr[]
     push!(ex, :(row = i0))
     for RB in (4, 2, 1)
@@ -23005,7 +23149,8 @@ end
             av = Symbol(:av_, r)
             avv = Symbol(:avv_, r)
             push!(inner, :($av = _dgemm_a(Val(ATR), a, lda, row + $r, kk)))
-            AONE || push!(inner, :($av *= alpha))
+            AMODE == 0 && push!(inner, :($av *= alpha))
+            AMODE == -1 && push!(inner, :($av = -$av))
             push!(inner, :($avv = _v8f64splat($av)))
             for q in 0:(NCOL - 1)
                 push!(
@@ -23041,7 +23186,7 @@ end
     ::Type{T},
     ::Val{NV},
     ::Val{ATR},
-    ::Val{AONE},
+    ::Val{AMODE},
     c::Ptr{T},
     ldc::Int,
     a::Ptr{T},
@@ -23052,19 +23197,20 @@ end
     k::Int,
     alpha::T,
     beta::T,
-) where {T,NV,ATR,AONE}
+) where {T,NV,ATR,AMODE}
     mr = max(2, min((16 - NV - 1) ÷ NV, 16))
     stmts = Expr[]
     push!(stmts, :(row0 = 0))
-    push!(stmts, _direct_row_loop_expr(T, mr, NV, ATR, AONE, :primary, mr == 1))
+    push!(stmts, _direct_row_loop_expr(T, mr, NV, ATR, AMODE, :primary, mr == 1))
     if mr > 1
         for rb in (8, 4, 2)
             rb < mr || continue
             push!(
-                stmts, _direct_row_loop_expr(T, rb, NV, ATR, AONE, Symbol(:tail, rb), false)
+                stmts,
+                _direct_row_loop_expr(T, rb, NV, ATR, AMODE, Symbol(:tail, rb), false),
             )
         end
-        push!(stmts, _direct_row_loop_expr(T, 1, NV, ATR, AONE, :final, true))
+        push!(stmts, _direct_row_loop_expr(T, 1, NV, ATR, AMODE, :final, true))
     end
     return Expr(:block, stmts..., :(return nothing))
 end
@@ -23075,7 +23221,7 @@ end
     ::Type{T},
     ::Val{NV},
     ::Val{ATR},
-    ::Val{AONE},
+    ::Val{AMODE},
     c::Ptr{T},
     ldc::Int,
     a::Ptr{T},
@@ -23086,16 +23232,18 @@ end
     k::Int,
     alpha::T,
     beta::T,
-) where {T,NV,ATR,AONE}
+) where {T,NV,ATR,AMODE}
     mr = NV == 1 ? 8 : 4
     stmts = Expr[]
     push!(stmts, :(row0 = 0))
-    push!(stmts, _direct_row_loop_expr(T, mr, NV, ATR, AONE, :smallprimary, false))
+    push!(stmts, _direct_row_loop_expr(T, mr, NV, ATR, AMODE, :smallprimary, false))
     for rb in (4, 2)
         rb < mr || continue
-        push!(stmts, _direct_row_loop_expr(T, rb, NV, ATR, AONE, Symbol(:small, rb), false))
+        push!(
+            stmts, _direct_row_loop_expr(T, rb, NV, ATR, AMODE, Symbol(:small, rb), false)
+        )
     end
-    push!(stmts, _direct_row_loop_expr(T, 1, NV, ATR, AONE, :smallfinal, true))
+    push!(stmts, _direct_row_loop_expr(T, 1, NV, ATR, AMODE, :smallfinal, true))
     return Expr(:block, stmts..., :(return nothing))
 end
 
@@ -23132,8 +23280,8 @@ end
     alpha::Float64,
     beta::Float64,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     # 9 x 24 ZMM tile: 27 accumulators, 3 B vectors and one broadcast A
     # register, matching Octavian's 27-accumulator AVX-512 macro-tile.
     i0 = 0
@@ -23172,72 +23320,90 @@ end
             b1 = _v8f64load(_padd(b, kk * ldb + 8))
             b2 = _v8f64load(_padd(b, kk * ldb + 16))
             a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
-            if !AONE
+            if AMODE == 0
                 a0 *= alpha
+            elseif AMODE == -1
+                a0 = -a0
             end
             av = _v8f64splat(a0)
             c0_0 = _v8f64fmadd(av, b0, c0_0)
             c0_1 = _v8f64fmadd(av, b1, c0_1)
             c0_2 = _v8f64fmadd(av, b2, c0_2)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
-            if !AONE
+            if AMODE == 0
                 a1 *= alpha
+            elseif AMODE == -1
+                a1 = -a1
             end
             av = _v8f64splat(a1)
             c1_0 = _v8f64fmadd(av, b0, c1_0)
             c1_1 = _v8f64fmadd(av, b1, c1_1)
             c1_2 = _v8f64fmadd(av, b2, c1_2)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
-            if !AONE
+            if AMODE == 0
                 a2 *= alpha
+            elseif AMODE == -1
+                a2 = -a2
             end
             av = _v8f64splat(a2)
             c2_0 = _v8f64fmadd(av, b0, c2_0)
             c2_1 = _v8f64fmadd(av, b1, c2_1)
             c2_2 = _v8f64fmadd(av, b2, c2_2)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
-            if !AONE
+            if AMODE == 0
                 a3 *= alpha
+            elseif AMODE == -1
+                a3 = -a3
             end
             av = _v8f64splat(a3)
             c3_0 = _v8f64fmadd(av, b0, c3_0)
             c3_1 = _v8f64fmadd(av, b1, c3_1)
             c3_2 = _v8f64fmadd(av, b2, c3_2)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
-            if !AONE
+            if AMODE == 0
                 a4 *= alpha
+            elseif AMODE == -1
+                a4 = -a4
             end
             av = _v8f64splat(a4)
             c4_0 = _v8f64fmadd(av, b0, c4_0)
             c4_1 = _v8f64fmadd(av, b1, c4_1)
             c4_2 = _v8f64fmadd(av, b2, c4_2)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
-            if !AONE
+            if AMODE == 0
                 a5 *= alpha
+            elseif AMODE == -1
+                a5 = -a5
             end
             av = _v8f64splat(a5)
             c5_0 = _v8f64fmadd(av, b0, c5_0)
             c5_1 = _v8f64fmadd(av, b1, c5_1)
             c5_2 = _v8f64fmadd(av, b2, c5_2)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
-            if !AONE
+            if AMODE == 0
                 a6 *= alpha
+            elseif AMODE == -1
+                a6 = -a6
             end
             av = _v8f64splat(a6)
             c6_0 = _v8f64fmadd(av, b0, c6_0)
             c6_1 = _v8f64fmadd(av, b1, c6_1)
             c6_2 = _v8f64fmadd(av, b2, c6_2)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
-            if !AONE
+            if AMODE == 0
                 a7 *= alpha
+            elseif AMODE == -1
+                a7 = -a7
             end
             av = _v8f64splat(a7)
             c7_0 = _v8f64fmadd(av, b0, c7_0)
             c7_1 = _v8f64fmadd(av, b1, c7_1)
             c7_2 = _v8f64fmadd(av, b2, c7_2)
             a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
-            if !AONE
+            if AMODE == 0
                 a8 *= alpha
+            elseif AMODE == -1
+                a8 = -a8
             end
             av = _v8f64splat(a8)
             c8_0 = _v8f64fmadd(av, b0, c8_0)
@@ -23276,7 +23442,7 @@ end
         i0 += 9
     end
     _direct_avx512_tail_f64!(
-        Val(3), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+        Val(3), Val(ATR), Val(AMODE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
     )
     return nothing
 end
@@ -23293,8 +23459,8 @@ end
     alpha::Float64,
     beta::Float64,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     VW = 8
     i0 = 0
     while i0 + 8 <= m
@@ -23320,43 +23486,59 @@ end
             b0 = _v8f64load(_padd(b, kk * ldb + 0))
             b1 = _v8f64load(_padd(b, kk * ldb + 8))
             a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
-            if !AONE
+            if AMODE == 0
                 a0 *= alpha
+            elseif AMODE == -1
+                a0 = -a0
             end
             av0 = _v8f64splat(a0)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
-            if !AONE
+            if AMODE == 0
                 a1 *= alpha
+            elseif AMODE == -1
+                a1 = -a1
             end
             av1 = _v8f64splat(a1)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
-            if !AONE
+            if AMODE == 0
                 a2 *= alpha
+            elseif AMODE == -1
+                a2 = -a2
             end
             av2 = _v8f64splat(a2)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
-            if !AONE
+            if AMODE == 0
                 a3 *= alpha
+            elseif AMODE == -1
+                a3 = -a3
             end
             av3 = _v8f64splat(a3)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
-            if !AONE
+            if AMODE == 0
                 a4 *= alpha
+            elseif AMODE == -1
+                a4 = -a4
             end
             av4 = _v8f64splat(a4)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
-            if !AONE
+            if AMODE == 0
                 a5 *= alpha
+            elseif AMODE == -1
+                a5 = -a5
             end
             av5 = _v8f64splat(a5)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
-            if !AONE
+            if AMODE == 0
                 a6 *= alpha
+            elseif AMODE == -1
+                a6 = -a6
             end
             av6 = _v8f64splat(a6)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
-            if !AONE
+            if AMODE == 0
                 a7 *= alpha
+            elseif AMODE == -1
+                a7 = -a7
             end
             av7 = _v8f64splat(a7)
             c0_0 = _v8f64fmadd(av0, b0, c0_0)
@@ -23397,7 +23579,7 @@ end
         i0 += 8
     end
     _direct_avx512_tail_f64!(
-        Val(2), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+        Val(2), Val(ATR), Val(AMODE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
     )
     return nothing
 end
@@ -23414,8 +23596,8 @@ end
     alpha::Float64,
     beta::Float64,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     VW = 8
     i0 = 0
     while i0 + 8 <= m
@@ -23432,43 +23614,59 @@ end
         while kk < k
             b0 = _v8f64load(_padd(b, kk * ldb + 0))
             a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
-            if !AONE
+            if AMODE == 0
                 a0 *= alpha
+            elseif AMODE == -1
+                a0 = -a0
             end
             av0 = _v8f64splat(a0)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
-            if !AONE
+            if AMODE == 0
                 a1 *= alpha
+            elseif AMODE == -1
+                a1 = -a1
             end
             av1 = _v8f64splat(a1)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
-            if !AONE
+            if AMODE == 0
                 a2 *= alpha
+            elseif AMODE == -1
+                a2 = -a2
             end
             av2 = _v8f64splat(a2)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
-            if !AONE
+            if AMODE == 0
                 a3 *= alpha
+            elseif AMODE == -1
+                a3 = -a3
             end
             av3 = _v8f64splat(a3)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
-            if !AONE
+            if AMODE == 0
                 a4 *= alpha
+            elseif AMODE == -1
+                a4 = -a4
             end
             av4 = _v8f64splat(a4)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
-            if !AONE
+            if AMODE == 0
                 a5 *= alpha
+            elseif AMODE == -1
+                a5 = -a5
             end
             av5 = _v8f64splat(a5)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
-            if !AONE
+            if AMODE == 0
                 a6 *= alpha
+            elseif AMODE == -1
+                a6 = -a6
             end
             av6 = _v8f64splat(a6)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
-            if !AONE
+            if AMODE == 0
                 a7 *= alpha
+            elseif AMODE == -1
+                a7 = -a7
             end
             av7 = _v8f64splat(a7)
             c0_0 = _v8f64fmadd(av0, b0, c0_0)
@@ -23493,7 +23691,7 @@ end
         i0 += 8
     end
     _direct_avx512_tail_f64!(
-        Val(1), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+        Val(1), Val(ATR), Val(AMODE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
     )
     return nothing
 end
@@ -23510,8 +23708,8 @@ end
     alpha::Float32,
     beta::Float32,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     # 9 x 48 ZMM tile: 27 accumulators, 3 B vectors and one broadcast A
     # register, matching Octavian's 27-accumulator AVX-512 macro-tile.
     i0 = 0
@@ -23550,72 +23748,90 @@ end
             b1 = _v16f32load(_padd(b, kk * ldb + 16))
             b2 = _v16f32load(_padd(b, kk * ldb + 32))
             a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
-            if !AONE
+            if AMODE == 0
                 a0 *= alpha
+            elseif AMODE == -1
+                a0 = -a0
             end
             av = _v16f32splat(a0)
             c0_0 = _v16f32fmadd(av, b0, c0_0)
             c0_1 = _v16f32fmadd(av, b1, c0_1)
             c0_2 = _v16f32fmadd(av, b2, c0_2)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
-            if !AONE
+            if AMODE == 0
                 a1 *= alpha
+            elseif AMODE == -1
+                a1 = -a1
             end
             av = _v16f32splat(a1)
             c1_0 = _v16f32fmadd(av, b0, c1_0)
             c1_1 = _v16f32fmadd(av, b1, c1_1)
             c1_2 = _v16f32fmadd(av, b2, c1_2)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
-            if !AONE
+            if AMODE == 0
                 a2 *= alpha
+            elseif AMODE == -1
+                a2 = -a2
             end
             av = _v16f32splat(a2)
             c2_0 = _v16f32fmadd(av, b0, c2_0)
             c2_1 = _v16f32fmadd(av, b1, c2_1)
             c2_2 = _v16f32fmadd(av, b2, c2_2)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
-            if !AONE
+            if AMODE == 0
                 a3 *= alpha
+            elseif AMODE == -1
+                a3 = -a3
             end
             av = _v16f32splat(a3)
             c3_0 = _v16f32fmadd(av, b0, c3_0)
             c3_1 = _v16f32fmadd(av, b1, c3_1)
             c3_2 = _v16f32fmadd(av, b2, c3_2)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
-            if !AONE
+            if AMODE == 0
                 a4 *= alpha
+            elseif AMODE == -1
+                a4 = -a4
             end
             av = _v16f32splat(a4)
             c4_0 = _v16f32fmadd(av, b0, c4_0)
             c4_1 = _v16f32fmadd(av, b1, c4_1)
             c4_2 = _v16f32fmadd(av, b2, c4_2)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
-            if !AONE
+            if AMODE == 0
                 a5 *= alpha
+            elseif AMODE == -1
+                a5 = -a5
             end
             av = _v16f32splat(a5)
             c5_0 = _v16f32fmadd(av, b0, c5_0)
             c5_1 = _v16f32fmadd(av, b1, c5_1)
             c5_2 = _v16f32fmadd(av, b2, c5_2)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
-            if !AONE
+            if AMODE == 0
                 a6 *= alpha
+            elseif AMODE == -1
+                a6 = -a6
             end
             av = _v16f32splat(a6)
             c6_0 = _v16f32fmadd(av, b0, c6_0)
             c6_1 = _v16f32fmadd(av, b1, c6_1)
             c6_2 = _v16f32fmadd(av, b2, c6_2)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
-            if !AONE
+            if AMODE == 0
                 a7 *= alpha
+            elseif AMODE == -1
+                a7 = -a7
             end
             av = _v16f32splat(a7)
             c7_0 = _v16f32fmadd(av, b0, c7_0)
             c7_1 = _v16f32fmadd(av, b1, c7_1)
             c7_2 = _v16f32fmadd(av, b2, c7_2)
             a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
-            if !AONE
+            if AMODE == 0
                 a8 *= alpha
+            elseif AMODE == -1
+                a8 = -a8
             end
             av = _v16f32splat(a8)
             c8_0 = _v16f32fmadd(av, b0, c8_0)
@@ -23654,7 +23870,7 @@ end
         i0 += 9
     end
     _direct_avx512_tail_f32!(
-        Val(3), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+        Val(3), Val(ATR), Val(AMODE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
     )
     return nothing
 end
@@ -23671,8 +23887,8 @@ end
     alpha::Float32,
     beta::Float32,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     i0 = 0
     while i0 + 12 <= m
         z = _v16f32splat(0.0f0)
@@ -23705,85 +23921,109 @@ end
             b0 = _v16f32load(_padd(b, kk * ldb + 0))
             b1 = _v16f32load(_padd(b, kk * ldb + 16))
             a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
-            if !AONE
+            if AMODE == 0
                 a0 *= alpha
+            elseif AMODE == -1
+                a0 = -a0
             end
             av = _v16f32splat(a0)
             c0_0 = _v16f32fmadd(av, b0, c0_0)
             c0_1 = _v16f32fmadd(av, b1, c0_1)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
-            if !AONE
+            if AMODE == 0
                 a1 *= alpha
+            elseif AMODE == -1
+                a1 = -a1
             end
             av = _v16f32splat(a1)
             c1_0 = _v16f32fmadd(av, b0, c1_0)
             c1_1 = _v16f32fmadd(av, b1, c1_1)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
-            if !AONE
+            if AMODE == 0
                 a2 *= alpha
+            elseif AMODE == -1
+                a2 = -a2
             end
             av = _v16f32splat(a2)
             c2_0 = _v16f32fmadd(av, b0, c2_0)
             c2_1 = _v16f32fmadd(av, b1, c2_1)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
-            if !AONE
+            if AMODE == 0
                 a3 *= alpha
+            elseif AMODE == -1
+                a3 = -a3
             end
             av = _v16f32splat(a3)
             c3_0 = _v16f32fmadd(av, b0, c3_0)
             c3_1 = _v16f32fmadd(av, b1, c3_1)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
-            if !AONE
+            if AMODE == 0
                 a4 *= alpha
+            elseif AMODE == -1
+                a4 = -a4
             end
             av = _v16f32splat(a4)
             c4_0 = _v16f32fmadd(av, b0, c4_0)
             c4_1 = _v16f32fmadd(av, b1, c4_1)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
-            if !AONE
+            if AMODE == 0
                 a5 *= alpha
+            elseif AMODE == -1
+                a5 = -a5
             end
             av = _v16f32splat(a5)
             c5_0 = _v16f32fmadd(av, b0, c5_0)
             c5_1 = _v16f32fmadd(av, b1, c5_1)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
-            if !AONE
+            if AMODE == 0
                 a6 *= alpha
+            elseif AMODE == -1
+                a6 = -a6
             end
             av = _v16f32splat(a6)
             c6_0 = _v16f32fmadd(av, b0, c6_0)
             c6_1 = _v16f32fmadd(av, b1, c6_1)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
-            if !AONE
+            if AMODE == 0
                 a7 *= alpha
+            elseif AMODE == -1
+                a7 = -a7
             end
             av = _v16f32splat(a7)
             c7_0 = _v16f32fmadd(av, b0, c7_0)
             c7_1 = _v16f32fmadd(av, b1, c7_1)
             a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
-            if !AONE
+            if AMODE == 0
                 a8 *= alpha
+            elseif AMODE == -1
+                a8 = -a8
             end
             av = _v16f32splat(a8)
             c8_0 = _v16f32fmadd(av, b0, c8_0)
             c8_1 = _v16f32fmadd(av, b1, c8_1)
             a9 = _dgemm_a(Val(ATR), a, lda, i0 + 9, kk)
-            if !AONE
+            if AMODE == 0
                 a9 *= alpha
+            elseif AMODE == -1
+                a9 = -a9
             end
             av = _v16f32splat(a9)
             c9_0 = _v16f32fmadd(av, b0, c9_0)
             c9_1 = _v16f32fmadd(av, b1, c9_1)
             a10 = _dgemm_a(Val(ATR), a, lda, i0 + 10, kk)
-            if !AONE
+            if AMODE == 0
                 a10 *= alpha
+            elseif AMODE == -1
+                a10 = -a10
             end
             av = _v16f32splat(a10)
             c10_0 = _v16f32fmadd(av, b0, c10_0)
             c10_1 = _v16f32fmadd(av, b1, c10_1)
             a11 = _dgemm_a(Val(ATR), a, lda, i0 + 11, kk)
-            if !AONE
+            if AMODE == 0
                 a11 *= alpha
+            elseif AMODE == -1
+                a11 = -a11
             end
             av = _v16f32splat(a11)
             c11_0 = _v16f32fmadd(av, b0, c11_0)
@@ -23818,7 +24058,7 @@ end
         i0 += 12
     end
     _direct_avx512_tail_f32!(
-        Val(2), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+        Val(2), Val(ATR), Val(AMODE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
     )
     return nothing
 end
@@ -23835,8 +24075,8 @@ end
     alpha::Float32,
     beta::Float32,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     VW = 16
     i0 = 0
     while i0 + 12 <= m
@@ -23857,63 +24097,87 @@ end
         while kk < k
             b0 = _v16f32load(_padd(b, kk * ldb + 0))
             a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
-            if !AONE
+            if AMODE == 0
                 a0 *= alpha
+            elseif AMODE == -1
+                a0 = -a0
             end
             av0 = _v16f32splat(a0)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
-            if !AONE
+            if AMODE == 0
                 a1 *= alpha
+            elseif AMODE == -1
+                a1 = -a1
             end
             av1 = _v16f32splat(a1)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
-            if !AONE
+            if AMODE == 0
                 a2 *= alpha
+            elseif AMODE == -1
+                a2 = -a2
             end
             av2 = _v16f32splat(a2)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
-            if !AONE
+            if AMODE == 0
                 a3 *= alpha
+            elseif AMODE == -1
+                a3 = -a3
             end
             av3 = _v16f32splat(a3)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
-            if !AONE
+            if AMODE == 0
                 a4 *= alpha
+            elseif AMODE == -1
+                a4 = -a4
             end
             av4 = _v16f32splat(a4)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
-            if !AONE
+            if AMODE == 0
                 a5 *= alpha
+            elseif AMODE == -1
+                a5 = -a5
             end
             av5 = _v16f32splat(a5)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
-            if !AONE
+            if AMODE == 0
                 a6 *= alpha
+            elseif AMODE == -1
+                a6 = -a6
             end
             av6 = _v16f32splat(a6)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
-            if !AONE
+            if AMODE == 0
                 a7 *= alpha
+            elseif AMODE == -1
+                a7 = -a7
             end
             av7 = _v16f32splat(a7)
             a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
-            if !AONE
+            if AMODE == 0
                 a8 *= alpha
+            elseif AMODE == -1
+                a8 = -a8
             end
             av8 = _v16f32splat(a8)
             a9 = _dgemm_a(Val(ATR), a, lda, i0 + 9, kk)
-            if !AONE
+            if AMODE == 0
                 a9 *= alpha
+            elseif AMODE == -1
+                a9 = -a9
             end
             av9 = _v16f32splat(a9)
             a10 = _dgemm_a(Val(ATR), a, lda, i0 + 10, kk)
-            if !AONE
+            if AMODE == 0
                 a10 *= alpha
+            elseif AMODE == -1
+                a10 = -a10
             end
             av10 = _v16f32splat(a10)
             a11 = _dgemm_a(Val(ATR), a, lda, i0 + 11, kk)
-            if !AONE
+            if AMODE == 0
                 a11 *= alpha
+            elseif AMODE == -1
+                a11 = -a11
             end
             av11 = _v16f32splat(a11)
             c0_0 = _v16f32fmadd(av0, b0, c0_0)
@@ -23946,7 +24210,7 @@ end
         i0 += 12
     end
     _direct_avx512_tail_f32!(
-        Val(1), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+        Val(1), Val(ATR), Val(AMODE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
     )
     return nothing
 end
@@ -23964,8 +24228,8 @@ end
     alpha::Float64,
     beta::Float64,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     j0 = 0
     while j0 < n
         rem = n - j0
@@ -23973,17 +24237,17 @@ end
         bp = _padd(b, j0)
         if rem >= 24
             _direct_bn_float64_avx512_v3!(
-                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 += 24
         elseif rem >= 16
             _direct_bn_float64_avx512_v2!(
-                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 += 16
         elseif rem >= 8
             _direct_bn_float64_avx512_v1!(
-                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 += 8
         elseif rem >= 4
@@ -23995,7 +24259,7 @@ end
                     Float64,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24012,7 +24276,7 @@ end
                     Float64,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24028,7 +24292,7 @@ end
             j0 += 4
         else
             _direct_bn_f64_scalar!(
-                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 = n
         end
@@ -24049,8 +24313,8 @@ end
     alpha::Float32,
     beta::Float32,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     j0 = 0
     while j0 < n
         rem = n - j0
@@ -24058,17 +24322,17 @@ end
         bp = _padd(b, j0)
         if rem >= 48
             _direct_bn_float32_avx512_v3!(
-                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 += 48
         elseif rem >= 32
             _direct_bn_float32_avx512_v2!(
-                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 += 32
         elseif rem >= 16
             _direct_bn_float32_avx512_v1!(
-                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 += 16
         elseif rem >= 8
@@ -24081,7 +24345,7 @@ end
                     Float32,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24098,7 +24362,7 @@ end
                     Float32,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24114,7 +24378,7 @@ end
             j0 += 8
         else
             _direct_bn_f32_scalar!(
-                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 = n
         end
@@ -24138,8 +24402,8 @@ end
     alpha::Float64,
     beta::Float64,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     j0 = 0
     while j0 < n
         rem = n - j0
@@ -24150,7 +24414,7 @@ end
                 Float64,
                 Val(3),
                 Val(ATR),
-                Val(AONE),
+                Val(AMODE),
                 cp,
                 ldc,
                 a,
@@ -24169,7 +24433,7 @@ end
                     Float64,
                     Val(2),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24186,7 +24450,7 @@ end
                     Float64,
                     Val(2),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24206,7 +24470,7 @@ end
                     Float64,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24223,7 +24487,7 @@ end
                     Float64,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24239,7 +24503,7 @@ end
             j0 += 4
         else
             _direct_bn_f64_scalar!(
-                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 = n
         end
@@ -24260,8 +24524,8 @@ end
     alpha::Float32,
     beta::Float32,
     ::Val{ATR},
-    ::Val{AONE},
-) where {ATR,AONE}
+    ::Val{AMODE},
+) where {ATR,AMODE}
     j0 = 0
     while j0 < n
         rem = n - j0
@@ -24273,7 +24537,7 @@ end
                     Float32,
                     Val(2),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24290,7 +24554,7 @@ end
                     Float32,
                     Val(2),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24310,7 +24574,7 @@ end
                     Float32,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24327,7 +24591,7 @@ end
                     Float32,
                     Val(1),
                     Val(ATR),
-                    Val(AONE),
+                    Val(AMODE),
                     cp,
                     ldc,
                     a,
@@ -24343,7 +24607,7 @@ end
             j0 += 8
         else
             _direct_bn_f32_scalar!(
-                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE)
+                cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AMODE)
             )
             j0 = n
         end

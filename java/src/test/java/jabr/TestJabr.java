@@ -22,6 +22,54 @@ public final class TestJabr {
         Jabr.load();
         check(Jabr.version() == 4, "ABI version");
         check(Jabr.hasType("f64"), "f64 compiled");
+        // A discovered native/ tree that other users can replace is refused.
+        if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            try {
+                var root = java.nio.file.Files.createTempDirectory("jabr-trust");
+                var nativeDir = root.resolve("native");
+                java.nio.file.Files.createDirectories(nativeDir);
+                Loader.requireTrusted(nativeDir);
+                // The resolved tree is returned, never a link that could be
+                // repointed after the check.
+                var link = java.nio.file.Files.createSymbolicLink(root.resolve("link"), nativeDir);
+                check(Loader.requireTrusted(link).equals(nativeDir.toRealPath()),
+                        "the trusted native/ tree is returned resolved");
+                java.nio.file.Files.delete(link);
+                // Group-writable is fine only for this user's private group.
+                java.nio.file.Files.setPosixFilePermissions(root,
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxr-x"));
+                boolean privateGroup = java.nio.file.Files.readAttributes(root,
+                        java.nio.file.attribute.PosixFileAttributes.class).group().getName()
+                        .equals(System.getProperty("user.name"));
+                try {
+                    Loader.requireTrusted(nativeDir);
+                    check(privateGroup, "a native/ parent writable by a shared group should be refused");
+                } catch (JabrException e) {
+                    check(!privateGroup && e.getMessage().contains("its group can write"),
+                            "group-writable native/ parent: " + e.getMessage());
+                }
+                java.nio.file.Files.setPosixFilePermissions(root,
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+                try {
+                    Loader.requireTrusted(nativeDir);
+                    check(false, "a world-writable native/ parent should be refused");
+                } catch (JabrException e) {
+                    check(e.getMessage().contains("other users can write"), "untrusted native/ message");
+                }
+                // Above the parent, a sticky directory (such as /tmp) is fine.
+                var deep = root.resolve("p").resolve("native");
+                java.nio.file.Files.createDirectories(deep);
+                java.nio.file.Files.setAttribute(root, "unix:mode", 01777);
+                Loader.requireTrusted(deep);
+                java.nio.file.Files.setAttribute(root, "unix:mode", 0755);
+                java.nio.file.Files.delete(deep);
+                java.nio.file.Files.delete(deep.getParent());
+                java.nio.file.Files.delete(nativeDir);
+                java.nio.file.Files.delete(root);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
         Workspace ws = new Workspace(2);
         try {
             Matrix a = Matrix.array(new double[][] {{1, 2, 3}, {4, 5, 6}});
@@ -238,6 +286,23 @@ public final class TestJabr {
                     double[] sx = sl.solve(new double[] {5, 4});
                     check(Math.abs(4 * sx[0] + sx[1] - 5) < 1e-12
                             && Math.abs(sx[0] + 3 * sx[1] - 4) < 1e-12, "sparse segment solve");
+                }
+            }
+            // A matrix whose arena was closed after construction throws instead
+            // of passing dangling addresses to libjabr.
+            {
+                SparseMatrix dangling;
+                try (java.lang.foreign.Arena ar = java.lang.foreign.Arena.ofConfined()) {
+                    dangling = new SparseMatrix(1, 1,
+                            ar.allocateFrom(java.lang.foreign.ValueLayout.JAVA_LONG, 0, 1),
+                            ar.allocateFrom(java.lang.foreign.ValueLayout.JAVA_LONG, 0),
+                            ar.allocateFrom(java.lang.foreign.ValueLayout.JAVA_DOUBLE, 2));
+                }
+                try {
+                    new SparseLUFactor(dangling);
+                    check(false, "sparse factor of a closed arena should throw");
+                } catch (IllegalStateException e) {
+                    check(true, "sparse closed arena");
                 }
             }
             // Lower-only equals the full matrix; upper-only is rejected.

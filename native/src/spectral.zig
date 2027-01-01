@@ -12,6 +12,91 @@
 //!     reflector accumulation for the singular vector factors.
 
 const std = @import("std");
+const builtin = @import("builtin");
+
+/// Scoped flush-to-zero/denormals-are-zero for the iterative spectral
+/// kernels (x86-64 SSE; no-op elsewhere). Their inputs are pre-scaled to a
+/// unit-order norm, so subnormal intermediates (~1e-38 relative in f32)
+/// lie far below every deflation threshold, yet x86 computes with them
+/// ~100x slower: converging f32 Schur/QR sweeps spent most of their time
+/// on subnormal operands. The previous MXCSR is restored on `leave`.
+///
+/// Flushing is only safe when no input entry is itself that small: DAZ
+/// would read a genuine subnormal (or near-subnormal) diagonal entry as
+/// zero and lose an exact eigenvalue (diag(1, 1f-39) must keep 1f-39).
+/// `enterUnlessTiny` therefore stays off when any nonzero input component
+/// lies below floatMin/eps, and kernels `leave` before their final
+/// rescaling/extraction so outputs are never flushed.
+const FlushSubnormals = struct {
+    saved: u32 = 0,
+    active: bool = false,
+
+    /// Enters FTZ/DAZ unless a nonzero component of the column-major
+    /// `rows x cols` block `p` (leading dimension `ld`; only rows
+    /// `i <= j + band` of column `j`) is below floatMin/eps.
+    fn enterUnlessTiny(comptime T: type, p: [*]const T, rows: usize, cols: usize, ld: usize, band: usize) FlushSubnormals {
+        if (comptime builtin.cpu.arch != .x86_64) return .{};
+        return enterIf(!hasTinyEntry(T, p, rows, cols, ld, band));
+    }
+
+    /// `enterUnlessTiny` for a tridiagonal/bidiagonal pair `d`, `e`.
+    fn enterUnlessTinyPair(comptime R: type, d: []const R, e: []const R) FlushSubnormals {
+        if (comptime builtin.cpu.arch != .x86_64) return .{};
+        return enterIf(!hasTinyEntry(R, d.ptr, d.len, 1, d.len, d.len) and
+            !hasTinyEntry(R, e.ptr, e.len, 1, e.len, e.len));
+    }
+
+    fn enterIf(ok: bool) FlushSubnormals {
+        if (comptime builtin.cpu.arch != .x86_64) return .{};
+        if (!ok) return .{};
+        var g = FlushSubnormals{ .active = true };
+        asm volatile ("stmxcsr (%[p])"
+            :
+            : [p] "r" (&g.saved),
+            : .{ .memory = true });
+        var flushed: u32 = g.saved | 0x8040; // FTZ | DAZ
+        asm volatile ("ldmxcsr (%[p])"
+            :
+            : [p] "r" (&flushed),
+            : .{ .memory = true });
+        return g;
+    }
+
+    /// Restores the saved MXCSR; idempotent, so an early explicit `leave`
+    /// before output rescaling can coexist with a `defer` for error paths.
+    fn leave(self: *FlushSubnormals) void {
+        if (comptime builtin.cpu.arch != .x86_64) return;
+        if (!self.active) return;
+        self.active = false;
+        var v = self.saved;
+        asm volatile ("ldmxcsr (%[p])"
+            :
+            : [p] "r" (&v),
+            : .{ .memory = true });
+    }
+
+    fn hasTinyEntry(comptime T: type, p: [*]const T, rows: usize, cols: usize, ld: usize, band: usize) bool {
+        const is_complex = comptime @typeInfo(T) == .@"struct";
+        const R = if (is_complex) @FieldType(T, "re") else T;
+        const thr = std.math.floatMin(R) / std.math.floatEps(R);
+        var j: usize = 0;
+        while (j < cols) : (j += 1) {
+            const iend = @min(rows, j +| band +| 1);
+            var i: usize = 0;
+            while (i < iend) : (i += 1) {
+                const x = p[i + j * ld];
+                if (is_complex) {
+                    if (isTinyNonzero(R, x.re, thr) or isTinyNonzero(R, x.im, thr)) return true;
+                } else if (isTinyNonzero(R, x, thr)) return true;
+            }
+        }
+        return false;
+    }
+
+    inline fn isTinyNonzero(comptime R: type, x: R, thr: R) bool {
+        return x != 0 and @abs(x) < thr;
+    }
+};
 const jabr = @import("jabr.zig");
 const FactorOps = @import("factor_ops.zig").FactorOps;
 const fact = @import("factorizations.zig");
@@ -103,10 +188,6 @@ inline fn realTiny(comptime R: type, a: R) bool {
 
 inline fn matGet(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize) T {
     return if (a.layout == .col_major) a.ptr[i + j * a.ld] else a.ptr[i * a.ld + j];
-}
-
-inline fn matSet(comptime T: type, a: jabr.Blas3(T).MatMut, i: usize, j: usize, v: T) void {
-    if (a.layout == .col_major) a.ptr[i + j * a.ld] = v else a.ptr[i * a.ld + j] = v;
 }
 
 fn symRead(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize, upper: bool, herm: bool) T {
@@ -305,6 +386,8 @@ fn tridiagQR(
             }
         }
     }
+    var ftz = FlushSubnormals.enterUnlessTinyPair(R, d[0..n], e[0..n]);
+    defer ftz.leave();
     const epsR = std.math.floatEps(R);
     const sml = std.math.floatMin(R);
     const two = ro.add(ro.one(), ro.one());
@@ -406,6 +489,7 @@ fn tridiagQR(
             }
         }
     }
+    ftz.leave();
     {
         var i: usize = 0;
         while (i < n) : (i += 1) {
@@ -418,17 +502,6 @@ fn tridiagQR(
 // ---------------------------------------------------------------------------
 // Divide-and-conquer real symmetric tridiagonal eigensolver (Cuppen/LAPACK)
 // ---------------------------------------------------------------------------
-
-fn dcSecular(comptime R: type, shift: R, mu: R, d: []const R, z: []const R, rho_recip: R, n: usize) R {
-    const ro = FactorOps(R);
-    var res = rho_recip;
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const zi = z[i];
-        res = ro.add(res, ro.mul(zi, ro.div(zi, ro.sub(ro.sub(d[i], shift), mu))));
-    }
-    return res;
-}
 
 fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, left: R, right: R, last: bool, n: usize) jabr.Error!struct { shift: R, mu: R } {
     const ro = FactorOps(R);
@@ -934,7 +1007,11 @@ fn tridiagDC(
             e[i] = ro.mul(e[i], invm);
         }
     }
-    try dcRec(R, allocator, wsr, d, e, u, ldu, n, threads);
+    {
+        var ftz = FlushSubnormals.enterUnlessTinyPair(R, d[0..n], e[0..n]);
+        defer ftz.leave();
+        try dcRec(R, allocator, wsr, d, e, u, ldu, n, threads);
+    }
     i = 0;
     while (i < n) : (i += 1) {
         d[i] = ro.mul(d[i], maxv);
@@ -1718,6 +1795,13 @@ fn realSchurQRTiled(
 ) jabr.Error!void {
     if (z) |zp| fillIdentity(R, zp, n, n, ldz, 0, 1);
     if (n <= 1) return;
+    var ftz = FlushSubnormals.enterUnlessTiny(R, h, n, n, n, 1);
+    defer ftz.leave();
+    // Without Z only the eigenvalues are wanted: as LAPACK dlahqr with
+    // wantt = false, transformations touch only the active window
+    // [istart, istop); entries coupling it to other windows never affect
+    // the eigenvalues of the block-triangular H.
+    const wantt = z != null;
     const d = try t8FromMatrix(R, allocator, h, n);
     defer allocator.free(d);
     const nt = (n + 7) >> 3;
@@ -1786,8 +1870,10 @@ fn realSchurQRTiled(
                 d[t8Idx(nt, i - 1, i)] = res.b;
                 d[t8Idx(nt, i, i - 1)] = res.c;
                 d[t8Idx(nt, i, i)] = res.d;
-                if (i + 2 <= n) t8PairRows(R, d.ptr, nt, i - 1, i + 1, n, res.cs, res.sn);
-                if (i > 1) t8PairCols(R, d.ptr, nt, i - 1, 0, i - 1, res.cs, res.sn);
+                if (wantt) {
+                    if (i + 2 <= n) t8PairRows(R, d.ptr, nt, i - 1, i + 1, n, res.cs, res.sn);
+                    if (i > 1) t8PairCols(R, d.ptr, nt, i - 1, 0, i - 1, res.cs, res.sn);
+                }
                 if (z) |zp| {
                     var r: usize = 0;
                     while (r < n) : (r += 1) {
@@ -1854,6 +1940,8 @@ fn realSchurQRTiled(
                 }
             }
         }
+        const row_end = if (wantt) n else istop;
+        const col_start = if (wantt) 0 else istart;
         i = istart2;
         while (i + 2 <= istop) : (i += 1) {
             const nr = @min(@as(usize, 3), istop - i);
@@ -1880,11 +1968,11 @@ fn realSchurQRTiled(
             if (nr == 3) {
                 const v3 = v[2];
                 const t3 = t1 * v3;
-                t8Rows3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, i, n);
-                t8Cols3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, 0, @min(i + 4, istop));
+                t8Rows3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, i, row_end);
+                t8Cols3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, col_start, @min(i + 4, istop));
             } else {
-                t8Rows2(R, d.ptr, nt, i, v2, t1, t2, i, n);
-                t8Cols2(R, d.ptr, nt, i, v2, t1, t2, 0, @min(i + 3, istop));
+                t8Rows2(R, d.ptr, nt, i, v2, t1, t2, i, row_end);
+                t8Cols2(R, d.ptr, nt, i, v2, t1, t2, col_start, @min(i + 3, istop));
             }
             if (z) |zp| {
                 var r: usize = 0;
@@ -1907,6 +1995,7 @@ fn realSchurQRTiled(
             }
         }
     }
+    ftz.leave();
     if (!converged) return error.NoConvergence;
     t8ToMatrix(R, h, d.ptr, nt, n);
 }
@@ -2078,6 +2167,10 @@ fn schurEigenvectors(
         for (yw, y) |x, *o| o.* = .{ .re = @floatCast(x.re), .im = @floatCast(x.im) };
         return y;
     }
+    // Back-substitution components decay geometrically; against unit-norm
+    // columns subnormal parts are irrelevant but slow (see FlushSubnormals).
+    var ftz = FlushSubnormals.enterUnlessTiny(C, tc, n, n, ld, 0);
+    defer ftz.leave();
     const ops = FactorOps(C);
     const ro = FactorOps(R);
     const zero = ops.zero();
@@ -2307,33 +2400,6 @@ fn givensC(comptime C: type, a: C, b: C) struct { c: @TypeOf(a.re), s: C } {
     return .{ .c = c, .s = s };
 }
 
-fn leftRotC(comptime C: type, comptime R: type, m: [*]C, ld: usize, k: usize, k1: usize, c0: usize, c1: usize, c: R, s: C) void {
-    const ops = FactorOps(C);
-    const ct = ops.fromReal(c);
-    const ns = ops.neg(ops.conj(s));
-    var j = c0;
-    while (j < c1) : (j += 1) {
-        const a = m[k + j * ld];
-        const b = m[k1 + j * ld];
-        m[k + j * ld] = ops.mulAdd(ct, a, ops.mul(s, b));
-        m[k1 + j * ld] = ops.mulAdd(ns, a, ops.mul(ct, b));
-    }
-}
-
-fn rightRotHC(comptime C: type, comptime R: type, m: [*]C, ld: usize, k: usize, k1: usize, r0: usize, r1: usize, c: R, s: C) void {
-    const ops = FactorOps(C);
-    const ct = ops.fromReal(c);
-    const cs = ops.conj(s);
-    const ns = ops.neg(s);
-    var i = r0;
-    while (i < r1) : (i += 1) {
-        const a = m[i + k * ld];
-        const b = m[i + k1 * ld];
-        m[i + k * ld] = ops.mulAdd(ct, a, ops.mul(cs, b));
-        m[i + k1 * ld] = ops.mulAdd(ns, a, ops.mul(ct, b));
-    }
-}
-
 // Scratch-using Hessenberg reduction; callers supply the workspace allocator.
 fn hessenbergWs(
     comptime C: type,
@@ -2481,6 +2547,8 @@ fn schurQR(
         }
     }
     if (ro.isZero(maxv)) return;
+    var ftz = FlushSubnormals.enterUnlessTiny(C, h, n, n, ld, 1);
+    defer ftz.leave();
     const epsR = std.math.floatEps(R);
     // Underflow floor of the deflation test, as in the real path (f16 runs
     // in f32 above, where floatmin/eps is far below any matrix scale).
@@ -2549,9 +2617,13 @@ fn schurQR(
             const y = if (k == l) ht[k + (k + 1) * ld] else ht[(k - 1) + (k + 1) * ld];
             const gs = givensC(C, x, y);
             const c0 = if (k > 0) k - 1 else 0;
-            rotColsC(C, ht.ptr + k * ld + c0, ht.ptr + (k + 1) * ld + c0, n - c0, gs.c, ops.conj(gs.s));
+            // Eigenvalues only (no Z): as zlahqr with wantt = false, keep
+            // the rotations inside the active window [l, m).
+            const c_end = if (want_z) n else m;
+            rotColsC(C, ht.ptr + k * ld + c0, ht.ptr + (k + 1) * ld + c0, c_end - c0, gs.c, ops.conj(gs.s));
             const r1 = @min(k + 3, m);
-            rightRotStridedC(C, ht.ptr, ld, k, k + 1, r1, gs.c, gs.s);
+            const r0 = if (want_z) 0 else l;
+            rightRotStridedC(C, ht.ptr + r0 * ld, ld, k, k + 1, r1 - r0, gs.c, gs.s);
             if (want_z) rotColsC(C, z.? + k * ldz, z.? + (k + 1) * ldz, n, gs.c, gs.s);
         }
     }
@@ -2839,6 +2911,8 @@ fn bidiagQR(
             }
         }
     }
+    var ftz = FlushSubnormals.enterUnlessTinyPair(R, d[0..n], e[0..n]);
+    defer ftz.leave();
     const epsR = std.math.floatEps(R);
     const eps2 = ro.mul(epsR, epsR);
     const sml = std.math.floatMin(R);
@@ -2985,6 +3059,7 @@ fn bidiagQR(
             }
         }
     }
+    ftz.leave();
     {
         var i: usize = 0;
         while (i < n) : (i += 1) {
@@ -3050,10 +3125,13 @@ fn rotColsC64(p1: [*]jabr.ComplexF64, p2: [*]jabr.ComplexF64, nr: usize, c: f64,
         const ai = a1[2 * i + 1];
         const br = a2[2 * i];
         const bi = a2[2 * i + 1];
-        a1[2 * i] = c * ar + sr * br + si * bi;
-        a1[2 * i + 1] = c * ai + sr * bi - si * br;
-        a2[2 * i] = -sr * ar + si * ai + c * br;
-        a2[2 * i + 1] = -sr * ai - si * ar + c * bi;
+        // Same fused operations as a SIMD lane, so each entry rounds
+        // identically whether it falls in the vector body or this tail
+        // (eigvals-only Schur sweeps use shorter ranges than eigen's).
+        a1[2 * i] = @mulAdd(f64, c, ar, @mulAdd(f64, sr, br, si * bi));
+        a1[2 * i + 1] = @mulAdd(f64, c, ai, @mulAdd(f64, sr, bi, -si * br));
+        a2[2 * i] = @mulAdd(f64, c, br, @mulAdd(f64, -sr, ar, si * ai));
+        a2[2 * i + 1] = @mulAdd(f64, c, bi, @mulAdd(f64, -sr, ai, -si * ar));
     }
 }
 
@@ -3090,10 +3168,13 @@ fn rotColsC32(p1: [*]jabr.ComplexF32, p2: [*]jabr.ComplexF32, nr: usize, c: f32,
         const ai = a1[2 * i + 1];
         const br = a2[2 * i];
         const bi = a2[2 * i + 1];
-        a1[2 * i] = c * ar + sr * br + si * bi;
-        a1[2 * i + 1] = c * ai + sr * bi - si * br;
-        a2[2 * i] = -sr * ar + si * ai + c * br;
-        a2[2 * i + 1] = -sr * ai - si * ar + c * bi;
+        // Same fused operations as a SIMD lane, so each entry rounds
+        // identically whether it falls in the vector body or this tail
+        // (eigvals-only Schur sweeps use shorter ranges than eigen's).
+        a1[2 * i] = @mulAdd(f32, c, ar, @mulAdd(f32, sr, br, si * bi));
+        a1[2 * i + 1] = @mulAdd(f32, c, ai, @mulAdd(f32, sr, bi, -si * br));
+        a2[2 * i] = @mulAdd(f32, c, br, @mulAdd(f32, -sr, ar, si * ai));
+        a2[2 * i + 1] = @mulAdd(f32, c, bi, @mulAdd(f32, -sr, ai, -si * ar));
     }
 }
 
@@ -3486,4 +3567,139 @@ test "dense factorization spectral: runTridiagDC leaves the eigenvector padding 
     var u: [ldu * n]R = @splat(7);
     try runTridiagDC(R, R, std.testing.allocator, &ws, &d, &e, &u, ldu, n, 1);
     for (0..n) |j| try std.testing.expectEqual(@as(R, 7), u[n + j * ldu]);
+}
+
+// Deterministic test matrix in the spirit of test/spectral.jl's spec_data:
+// smooth trigonometric entries (not symmetric, not normal) plus `shift` on
+// the diagonal.
+fn specTestEntry(i: usize, j: usize, seed: f64, comptime imag: bool) [2]f64 {
+    const fi: f64 = @floatFromInt(i + 1);
+    const fj: f64 = @floatFromInt(j + 1);
+    const re = @sin(1.7 * (fi + 3 * fj) + 0.31 * fi * fj + seed) +
+        0.7 * @cos(0.43 * fi * fi - 0.27 * fj * fj + 0.11 * fi * fj + 2 * seed);
+    const im: f64 = if (imag) @cos(0.9 * (fi + 2 * fj) - 1.1 * seed) +
+        0.5 * @sin(0.17 * fi * fj + 0.3 * fi - 0.5 * fj) else 0;
+    return .{ re, im };
+}
+
+fn expectEigvalsMatchEigen(comptime T: type, n: usize, seed: f64, tol: f64) !void {
+    const testing = std.testing;
+    const al = testing.allocator;
+    const is_complex = T == jabr.ComplexF32 or T == jabr.ComplexF64;
+    const R = if (is_complex) FactorOps(T).RealScalar else T;
+    const C = jabr.Complex(R);
+    const B = jabr.Blas3(T);
+    const Bc = jabr.Blas3(C);
+    var ws = try B.Workspace.init(al, testing.io, 1);
+    defer ws.deinit();
+    const a = try al.alloc(T, n * n);
+    defer al.free(a);
+    for (0..n) |j| for (0..n) |i| {
+        const e = specTestEntry(i, j, seed, is_complex);
+        const shift: f64 = if (i == j and n > 1) 2 else 0;
+        a[i + j * n] = if (is_complex)
+            .{ .re = @floatCast(e[0] + shift), .im = @floatCast(e[1]) }
+        else
+            @floatCast(e[0] + shift);
+    };
+    const v1 = try al.alloc(C, n);
+    defer al.free(v1);
+    const v2 = try al.alloc(C, n);
+    defer al.free(v2);
+    const vec = try al.alloc(C, n * n);
+    defer al.free(vec);
+    var info: usize = 0;
+    const aref = B.MatRef{ .ptr = a.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    const vm = Bc.MatMut{ .ptr = vec.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    if (is_complex) {
+        try eigenGeneral(T, &ws, aref, v1.ptr, null, 1, &info);
+        try eigenGeneral(T, &ws, aref, v2.ptr, vm, 1, &info);
+    } else {
+        try eigenGeneralReal(T, C, &ws, aref, v1.ptr, null, 1, &info);
+        try eigenGeneralReal(T, C, &ws, aref, v2.ptr, vm, 1, &info);
+    }
+    // Greedy set match as spec_set_matches: each eigvals entry to the
+    // nearest unused eigen value, relative to max(1, |x|).
+    const used = try al.alloc(bool, n);
+    defer al.free(used);
+    @memset(used, false);
+    for (v1) |x| {
+        var best: usize = n;
+        var bestd: f64 = std.math.inf(f64);
+        for (v2, 0..) |y, j| {
+            if (used[j]) continue;
+            const d = std.math.hypot(@as(f64, x.re) - y.re, @as(f64, x.im) - y.im);
+            if (d < bestd) {
+                bestd = d;
+                best = j;
+            }
+        }
+        try testing.expect(best < n);
+        used[best] = true;
+        const ax = std.math.hypot(@as(f64, x.re), @as(f64, x.im));
+        if (!(bestd <= tol * @max(1, ax))) {
+            std.debug.print("eigvals/eigen mismatch T={s} complex={} n={d} seed={d}: |d|={e}\n", .{ @typeName(R), is_complex, n, seed, bestd });
+            return error.TestExpectedApproxEqRel;
+        }
+    }
+}
+
+test "dense factorization spectral: eigvals (no Z) matches eigen values" {
+    const sizes = [_]usize{ 1, 2, 3, 5, 12, 17, 40, 67 };
+    const seeds = [_]f64{ 2.0, 0.3, 1.1 };
+    for (seeds) |seed| for (sizes) |n| {
+        try expectEigvalsMatchEigen(f64, n, seed, 1e-12);
+        try expectEigvalsMatchEigen(f32, n, seed, 1e-6);
+        try expectEigvalsMatchEigen(jabr.ComplexF64, n, seed, 1e-12);
+        try expectEigvalsMatchEigen(jabr.ComplexF32, n, seed, 1e-6);
+    };
+}
+
+test "dense factorization spectral: subnormal eigenvalues of a diagonal f32 matrix survive" {
+    const testing = std.testing;
+    const T = f32;
+    const B = jabr.Blas3(T);
+    const al = testing.allocator;
+    var ws = try B.Workspace.init(al, testing.io, 1);
+    defer ws.deinit();
+    const n: usize = 130;
+    const sub: f32 = @floatCast(@as(f64, 1e-39));
+    try testing.expect(sub != 0 and @abs(sub) < std.math.floatMin(f32));
+    const a = try al.alloc(T, n * n);
+    defer al.free(a);
+    @memset(a, 0);
+    for (0..n) |i| a[i + i * n] = if (i < 65) 1 else sub;
+    const vals = try al.alloc(T, n);
+    defer al.free(vals);
+    const vec = try al.alloc(T, n * n);
+    defer al.free(vec);
+    var info: usize = 0;
+    const aref = B.MatRef{ .ptr = a.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    const vm = B.MatMut{ .ptr = vec.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    for ([_]bool{ true, false }) |want_v| {
+        try eigenSym(T, &ws, aref, vals, if (want_v) vm else null, true, false, 1, &info);
+        var lo = vals[0];
+        var hi = vals[0];
+        for (vals) |v| {
+            lo = @min(lo, v);
+            hi = @max(hi, v);
+        }
+        try testing.expectEqual(sub, lo);
+        try testing.expectEqual(@as(T, 1), hi);
+    } // The general (Schur) path must keep it too, with and without vectors.
+    const C = jabr.Complex(T);
+    const cvals = try al.alloc(C, n);
+    defer al.free(cvals);
+    const cvec = try al.alloc(C, n * n);
+    defer al.free(cvec);
+    const cvm = jabr.Blas3(C).MatMut{ .ptr = cvec.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    for ([_]bool{ true, false }) |want_v| {
+        try eigenGeneralReal(T, C, &ws, aref, cvals.ptr, if (want_v) cvm else null, 1, &info);
+        var lo = cvals[0].re;
+        for (cvals) |v| {
+            try testing.expectEqual(@as(T, 0), v.im);
+            lo = @min(lo, v.re);
+        }
+        try testing.expectEqual(sub, lo);
+    }
 }

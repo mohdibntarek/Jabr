@@ -295,8 +295,21 @@ final class Native {
         return p;
     }
 
-    /** Builds a temporary 0-based CSC descriptor borrowing arrays copied into {@code arena}. */
+    /** Builds a temporary 0-based CSC descriptor borrowing the matrix's native segments. */
     static MemorySegment sparseCsc(Arena arena, SparseMatrix a) {
+        // The descriptor stores raw addresses, which bypass the FFM liveness
+        // and thread checks: a segment whose arena was closed after the matrix
+        // was built would be read after free, so check both explicitly.
+        for (MemorySegment s : new MemorySegment[] {a.colptrSeg, a.rowvalSeg, a.valuesSeg}) {
+            if (!s.scope().isAlive()) {
+                throw new IllegalStateException(
+                        "SparseMatrix segment's arena is closed; keep it open while the matrix is used");
+            }
+            if (!s.isAccessibleBy(Thread.currentThread())) {
+                throw new WrongThreadException(
+                        "SparseMatrix segment belongs to a confined arena of another thread");
+            }
+        }
         int nnz = a.nnz();
         MemorySegment data = MemorySegment.NULL;
         MemorySegment rowval = MemorySegment.NULL;

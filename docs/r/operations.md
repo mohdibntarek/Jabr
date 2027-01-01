@@ -115,6 +115,7 @@ present; set `JABR_REBUILD=1` to force a rebuild. Zig's default target is
 the host architecture/OS/ABI, so the build is local and architecture
 independent; the static archive is linked into the R package. If `JABR_LIB`
 points at a prebuilt `libjabr.a`, that archive is used instead. In a
-repository checkout the build source is `native/`; in a standalone source
-tarball it is `tools/native/` inside the R package. See the
+repository checkout the build source is `native/` (used only when building
+the checkout's own `r/` directory); otherwise, as in a standalone source
+tarball, it is `tools/native/` inside the R package. See the
 [R quick start](index.md#1-install) for build environment variables.

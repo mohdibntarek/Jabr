@@ -49,7 +49,8 @@ the C header in `zig-out/include/jabr.h`. The bare Zig build defaults to
 `f32` and `f64` (language bindings request `all` by default when they build
 `libjabr`); pass `-Dtypes=all` for every scalar type. `-Dtypes=` selects from
 `f16`, `f32`, `f64`, `f80`,
-`f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`. `zig build c-example`
+`f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`, separated by commas or
+whitespace (case-insensitive). `zig build c-example`
 builds and runs the C ABI example.
 
 ## 2. Try your first matrix product

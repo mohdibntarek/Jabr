@@ -107,8 +107,17 @@ end
             i += 1
         end
     else
-        @inbounds @simd for i in 0:(n - 1)
+        av = _f_vsplat(Val(4), a)
+        i = 0
+        @inbounds while i + 4 <= n
+            xv = _f_vload(Val(4), _fpadd(x, i))
+            yv = _f_vload(Val(4), _fpadd(y, i))
+            _f_vstore!(Val(4), _fpadd(y, i), _f_vfmadd(Val(4), av, xv, yv))
+            i += 4
+        end
+        @inbounds while i < n
             unsafe_store!(y, muladd(a, unsafe_load(x, i + 1), unsafe_load(y, i + 1)), i + 1)
+            i += 1
         end
     end
     return nothing
@@ -129,8 +138,17 @@ end
             i += 1
         end
     else
-        @inbounds @simd for i in 0:(n - 1)
+        av = _f_vsplat(Val(8), a)
+        i = 0
+        @inbounds while i + 8 <= n
+            xv = _f_vload(Val(8), _fpadd(x, i))
+            yv = _f_vload(Val(8), _fpadd(y, i))
+            _f_vstore!(Val(8), _fpadd(y, i), _f_vfmadd(Val(8), av, xv, yv))
+            i += 8
+        end
+        @inbounds while i < n
             unsafe_store!(y, muladd(a, unsafe_load(x, i + 1), unsafe_load(y, i + 1)), i + 1)
+            i += 1
         end
     end
     return nothing
@@ -150,8 +168,16 @@ end
             i += 1
         end
     else
-        @inbounds @simd for i in 0:(n - 1)
+        av = _f_vsplat(Val(4), a)
+        i = 0
+        @inbounds while i + 4 <= n
+            yv = _f_vload(Val(4), _fpadd(y, i))
+            _f_vstore!(Val(4), _fpadd(y, i), _f_vmul(Val(4), av, yv))
+            i += 4
+        end
+        @inbounds while i < n
             unsafe_store!(y, a * unsafe_load(y, i + 1), i + 1)
+            i += 1
         end
     end
     return nothing
@@ -171,8 +197,16 @@ end
             i += 1
         end
     else
-        @inbounds @simd for i in 0:(n - 1)
+        av = _f_vsplat(Val(8), a)
+        i = 0
+        @inbounds while i + 8 <= n
+            yv = _f_vload(Val(8), _fpadd(y, i))
+            _f_vstore!(Val(8), _fpadd(y, i), _f_vmul(Val(8), av, yv))
+            i += 8
+        end
+        @inbounds while i < n
             unsafe_store!(y, a * unsafe_load(y, i + 1), i + 1)
+            i += 1
         end
     end
     return nothing
@@ -2322,7 +2356,110 @@ end
 end
 
 @inline _f_chol_leaf_fast(::Type{T}) where {T} = 32
-@inline _f_lu_cutoff() = 8
+# Leaf block width for the recursive LU: small matrices pay more for extra
+# recursion levels than a wider unblocked leaf, while larger matrices favour
+# the cache-resident 8-column leaf.
+# One-pass vector maximum/index update for LU pivot search.  Lanes that do
+# not strictly improve keep their previous value and row, matching the scalar
+# first-maximum tie rule and ignoring NaNs.
+for (T, W, llty) in (
+    (Float64, 4, "double"),
+    (Float64, 8, "double"),
+    (Float32, 8, "float"),
+    (Float32, 16, "float"),
+)
+    arr_ty = "[$W x $llty]"
+    vec_ty = "<$W x $llty>"
+    iarr_ty = "[$W x i64]"
+    ivec_ty = "<$W x i64>"
+    lanes_vec = "<" * join(("i64 $i" for i in 0:(W - 1)), ", ") * ">"
+    fabs_intrinsic = "llvm.fabs.v$(W)" * (T === Float64 ? "f64" : "f32")
+    llvmsrc = """
+    define { $arr_ty, $iarr_ty } @entry($arr_ty %bv, $iarr_ty %bi, ptr %p, i64 %base) alwaysinline {
+    top:
+        %v = load $vec_ty, ptr %p, align 1
+        %av = call $vec_ty @$fabs_intrinsic($vec_ty %v)
+        %bt = alloca $arr_ty, align 32
+        store $arr_ty %bv, ptr %bt, align 32
+        %b = load $vec_ty, ptr %bt, align 32
+        %m = fcmp ogt $vec_ty %av, %b
+        %r = select <$W x i1> %m, $vec_ty %av, $vec_ty %b
+        %it = alloca $iarr_ty, align 32
+        store $iarr_ty %bi, ptr %it, align 32
+        %ii = load $ivec_ty, ptr %it, align 32
+        %b0 = insertelement $ivec_ty poison, i64 %base, i32 0
+        %basev = shufflevector $ivec_ty %b0, $ivec_ty poison, <$W x i32> zeroinitializer
+        %lane = add $ivec_ty %basev, $lanes_vec
+        %ri = select <$W x i1> %m, $ivec_ty %lane, $ivec_ty %ii
+        %out0 = alloca { $arr_ty, $iarr_ty }, align 32
+        %p0 = getelementptr inbounds { $arr_ty, $iarr_ty }, ptr %out0, i32 0, i32 0
+        %p1 = getelementptr inbounds { $arr_ty, $iarr_ty }, ptr %out0, i32 0, i32 1
+        store $vec_ty %r, ptr %bt, align 32
+        %ro = load $arr_ty, ptr %bt, align 32
+        store $arr_ty %ro, ptr %p0, align 32
+        store $ivec_ty %ri, ptr %it, align 32
+        %rio = load $iarr_ty, ptr %it, align 32
+        store $iarr_ty %rio, ptr %p1, align 32
+        %out = load { $arr_ty, $iarr_ty }, ptr %out0, align 32
+        ret { $arr_ty, $iarr_ty } %out
+    }
+    """
+    @eval @inline function _f_lu_pivot_step(
+        ::Val{$W}, bv::NTuple{$W,$T}, bi::NTuple{$W,Int}, p::Ptr{$T}, base::Int
+    )
+        return Base.llvmcall(
+            ($llvmsrc, "entry"),
+            Tuple{NTuple{$W,$T},NTuple{$W,Int}},
+            Tuple{NTuple{$W,$T},NTuple{$W,Int},Ptr{$T},Int},
+            bv,
+            bi,
+            p,
+            base,
+        )
+    end
+end
+
+@inline function _f_lu_pivot_col!(::Val{W}, colj::Ptr{T}, row0::Int, last::Int) where {W,T}
+    pv_abs = abs(_fg(colj, row0 - 1))
+    pv_abs != pv_abs && return row0
+    bv = _f_vsplat(Val(W), pv_abs)
+    bi = ntuple(_ -> row0, Val(W))
+    i = row0
+    @inbounds while i + W - 1 <= last
+        bv, bi = _f_lu_pivot_step(Val(W), bv, bi, _fpadd(colj, i - 1), i)
+        i += W
+    end
+    best_val = bv[1]
+    best_idx = bi[1]
+    for l in 2:W
+        v = bv[l]
+        idx = bi[l]
+        if v > best_val || (v == best_val && idx < best_idx)
+            best_val = v
+            best_idx = idx
+        end
+    end
+    @inbounds while i <= last
+        v = abs(_fg(colj, i - 1))
+        if v > best_val
+            best_val = v
+            best_idx = i
+        end
+        i += 1
+    end
+    return best_idx
+end
+
+@inline _f_lu_blocksize(m::Int, n::Int) = widemul(m, n) >= 40_000 ? 8 : 16
+# Below this size the unblocked permutation kernel is faster than recursion.
+@inline _f_lu_threshold() = _f_wide() ? 48 : 32
+# Keep recursive splits on whole vector-width panels so the triangular solve
+# and trailing product see aligned block edges instead of odd column counts.
+@inline function _f_lu_nsplit(::Type{T}, n::Int) where {T}
+    k = max(2, 128 ÷ (isbitstype(T) ? sizeof(T) : 8))
+    k2 = k >> 1
+    return n >= k ? div(n + k2, k) * k2 : n >> 1
+end
 
 @inline _f_adj(x::Complex, herm::Bool) = herm ? conj(x) : x
 @inline _f_adj(x, herm::Bool) = x
@@ -2537,40 +2674,45 @@ function _f_lu_base!(
         gj = c0 + j
         colj = _fpadd(p, (gj - 1) * ld)
         row0 = r0 + j
-        pvt = row0
-        amax = _f_abs1(_fg(colj, row0 - 1))
-        i = row0 + 1
         last = r0 + m - 1
-        while i + 3 <= last
-            a0 = _f_abs1(_fg(colj, i - 1))
-            a1 = _f_abs1(_fg(colj, i))
-            a2 = _f_abs1(_fg(colj, i + 1))
-            a3 = _f_abs1(_fg(colj, i + 2))
-            if a0 > amax
-                amax = a0
-                pvt = i
+        if T === Float64
+            pvt = if _f_wide()
+                _f_lu_pivot_col!(Val(8), colj, row0, last)
+            else
+                _f_lu_pivot_col!(Val(4), colj, row0, last)
             end
-            if a1 > amax
-                amax = a1
-                pvt = i + 1
+        elseif T === Float32
+            pvt = if _f_wide()
+                _f_lu_pivot_col!(Val(16), colj, row0, last)
+            else
+                _f_lu_pivot_col!(Val(8), colj, row0, last)
             end
-            if a2 > amax
-                amax = a2
-                pvt = i + 2
+        else
+            pvt = row0
+            amax = _f_abs1(_fg(colj, row0 - 1))
+            i = row0 + 1
+            # Vectorizable block maximum first; only blocks that improve the
+            # running maximum are rescanned to recover the first maximal row.
+            while i <= last
+                i2 = min(i + 15, last)
+                bmax = amax
+                @simd for ii in i:i2
+                    a = _f_abs1(_fg(colj, ii - 1))
+                    bmax = ifelse(a > bmax, a, bmax)
+                end
+                if bmax > amax
+                    ii = i
+                    while ii <= i2
+                        a = _f_abs1(_fg(colj, ii - 1))
+                        if a > amax
+                            amax = a
+                            pvt = ii
+                        end
+                        ii += 1
+                    end
+                end
+                i = i2 + 1
             end
-            if a3 > amax
-                amax = a3
-                pvt = i + 3
-            end
-            i += 4
-        end
-        while i <= last
-            a = _f_abs1(_fg(colj, i - 1))
-            if a > amax
-                amax = a
-                pvt = i
-            end
-            i += 1
         end
         ipiv[gj] = pvt
         pv = _fg(colj, pvt - 1)
@@ -2620,9 +2762,9 @@ function _f_lu_base!(
         if len > 0
             below = _fpadd(colj, row0)
             _f_scale_by_inv!(below, _fg(colj, row0 - 1), len)
-            if j + 1 < mn
+            if j + 1 < n
                 c = j + 1
-                while c + 3 <= mn - 1
+                while c + 3 <= n - 1
                     col0 = _fpadd(p, (c0 + c - 1) * ld)
                     col1 = _fpadd(p, (c0 + c) * ld)
                     col2 = _fpadd(p, (c0 + c + 1) * ld)
@@ -2652,7 +2794,7 @@ function _f_lu_base!(
                     end
                     c += 4
                 end
-                while c <= mn - 1
+                while c <= n - 1
                     colc = _fpadd(p, (c0 + c - 1) * ld)
                     uk = _fg(colc, row0 - 1)
                     iszero(uk) || _f_axpy!(_fpadd(colc, row0), below, -uk, len)
@@ -2683,7 +2825,17 @@ function _f_lu_rec!(
         _f_lu_base!(p, ld, ipiv, r0, c0, m, n, check, info)
         return nothing
     end
-    n1 = n >> 1
+    if m < n
+        # Wide matrix: factor the left square, apply its interchanges to the
+        # remaining columns and solve them against the unit lower factor.
+        _f_lu_rec!(F, p, ld, ipiv, r0, c0, m, m, cutoff, check, info, threads, ws)
+        _f_laswp_cols!(p, ld, ipiv, c0 + m, c0 + n - 1, c0, c0 + m - 1, threads)
+        L11 = view(F, r0:(r0 + m - 1), c0:(c0 + m - 1))
+        U12 = view(F, r0:(r0 + m - 1), (c0 + m):(c0 + n - 1))
+        trsm!(L11, U12; side=:L, uplo=:L, transa=:N, diag=:U, threads=threads, ws=ws)
+        return nothing
+    end
+    n1 = _f_lu_nsplit(T, n)
     n2 = n - n1
     _f_lu_rec!(F, p, ld, ipiv, r0, c0, m, n1, cutoff, check, info, threads, ws)
     _f_laswp_cols!(p, ld, ipiv, c0 + n1, c0 + n - 1, c0, c0 + n1 - 1, threads)

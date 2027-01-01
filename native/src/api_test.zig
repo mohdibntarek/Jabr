@@ -154,6 +154,10 @@ test "ergonomic factorizations: Cholesky" {
     defer Fn.free(al);
     try testing.expect(!Fn.issuccess());
     try testing.expect(Fn.info > 0);
+    // The failed factor must not yield a determinant or a solution.
+    try testing.expectError(error.NotPositiveDefinite, Fn.det());
+    var rhs = [_]f64{ 1, 1 };
+    try testing.expectError(error.NotPositiveDefinite, Fn.ldiv(&ws, jabr.vector(rhs[0..]), .{}));
 }
 
 test "ergonomic factorizations: LDLT" {
@@ -655,4 +659,76 @@ test "ergonomic factorizations: allocation failures do not leak" {
     var ws = try jabr.Blas3(f64).Workspace.init(std.testing.allocator, std.testing.io, 1);
     defer ws.deinit();
     try std.testing.checkAllAllocationFailures(std.testing.allocator, oomExercise, .{&ws});
+}
+
+test "jabr.api.nrm2/asum infer the real result type" {
+    var x = [_]f64{ 3, 4 };
+    try testing.expectEqual(@as(f64, 5), try jabr.api.nrm2(jabr.vector(&x)));
+    try testing.expectEqual(@as(f64, 7), try jabr.api.asum(jabr.vector(&x)));
+    var z = [_]jabr.ComplexF32{ .{ .re = 3, .im = 0 }, .{ .re = 0, .im = -4 } };
+    try testing.expectEqual(@as(f32, 5), try jabr.api.nrm2(jabr.vector(&z)));
+    try testing.expectEqual(@as(f32, 7), try jabr.api.asum(jabr.vector(&z)));
+}
+
+test "non-square symmetric views are rejected before they are read" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+    // 2x3: a symmetric view of it would mirror (0, 2) from (2, 0), past the
+    // parent's rows.
+    var buf = [_]f64{ 1, 2, 3, 4, 5, 6 };
+    const a = try jabr.rowMajor(&buf, 2, 3);
+    try testing.expectError(error.DimensionMismatch, ws.lu(al, a.symmetric(.upper), .{}));
+    try testing.expectError(error.DimensionMismatch, ws.qr(al, a.symmetric(.lower), .{}));
+    try testing.expectError(error.DimensionMismatch, ws.cholesky(al, a.symmetric(.upper).conj(), .{}));
+    var lbuf = [_]f64{ 1, 0, 1, 1 };
+    const l = try jabr.rowMajor(&lbuf, 2, 2);
+    var cbuf: [6]f64 = @splat(0);
+    const c = try jabr.rowMajor(&cbuf, 2, 3);
+    try testing.expectError(error.DimensionMismatch, ws.mul(c, l.lower(), a.symmetric(.upper), .{ .allocator = al }));
+}
+
+test "triangular mul/mulVec size errors leave the output unchanged" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+    var tbuf = [_]f64{ 1, 2, 3, 4, 5, 6 };
+    const t = try jabr.rowMajor(&tbuf, 2, 3); // not square
+    var bbuf = [_]f64{ 1, 2, 3, 4 };
+    const b = try jabr.rowMajor(&bbuf, 2, 2);
+    var cbuf = [_]f64{ 9, 9, 9, 9 };
+    const c = try jabr.rowMajor(&cbuf, 2, 2);
+    try testing.expectError(error.DimensionMismatch, ws.mul(c, t.lower(), b, .{}));
+    try testing.expectEqualSlices(f64, &.{ 9, 9, 9, 9 }, &cbuf);
+    try testing.expectError(error.DimensionMismatch, ws.mul(c, b, t.upper(), .{}));
+    try testing.expectEqualSlices(f64, &.{ 9, 9, 9, 9 }, &cbuf);
+    var pbuf = [_]f64{ 1, 2, 3, 4, 5, 6 }; // packed 3x3
+    const p = try jabr.PackedTriangular(f64, .col_major).init(&pbuf, 3, .upper);
+    try testing.expectError(error.DimensionMismatch, ws.mul(c, p, b, .{}));
+    try testing.expectEqualSlices(f64, &.{ 9, 9, 9, 9 }, &cbuf);
+    var x = [_]f64{ 1, 1 };
+    var y = [_]f64{ 9, 9 };
+    try testing.expectError(error.DimensionMismatch, ws.mulVec(jabr.vector(&y), t.lower(), jabr.vector(&x), .{}));
+    try testing.expectError(error.DimensionMismatch, ws.mulVec(jabr.vector(&y), p, jabr.vector(&x), .{}));
+    try testing.expectEqualSlices(f64, &.{ 9, 9 }, &y);
+}
+
+test "packed and strided shape arithmetic reports overflow" {
+    const big = std.math.maxInt(usize) / 2;
+    try testing.expectError(error.DimensionMismatch, jabr.packedLen(big));
+    try testing.expectEqual(@as(usize, 6), try jabr.packedLen(3));
+    var buf = [_]f64{ 1, 2, 3 };
+    try testing.expectError(error.DimensionMismatch, jabr.PackedSymmetric(f64, .col_major).init(&buf, big, .upper));
+    try testing.expectError(error.OutOfMemory, jabr.PackedSymmetric(f64, .col_major).alloc(testing.allocator, big, .upper));
+    // A one-element vector may carry any nonzero stride, minInt(isize) too.
+    const v = try jabr.Vector(f64).initStrided(buf[1..2], 1, std.math.minInt(isize));
+    try testing.expectEqual(@as(f64, 2), v.get(0));
+    // A band whose kl + ku + 1 wraps must not pass the size check.
+    var ab = [_]f64{ 1, 2, 3, 4 };
+    const V = jabr.Blas12(f64);
+    const abm = try jabr.colMajor(&ab, 2, 2);
+    const band = V.Storage.bandRef(.{ .ptr = abm.data.ptr, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major }, 2, std.math.maxInt(usize), 1);
+    var x = [_]f64{ 1, 1 };
+    var y = [_]f64{ 0, 0 };
+    try testing.expectError(error.DimensionMismatch, V.gemv(band, false, false, jabr.vector(@as([]const f64, &x)), 1, 0, jabr.vector(&y)));
 }

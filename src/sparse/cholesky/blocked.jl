@@ -368,9 +368,9 @@ struct BlockedAnalysis{T}
     b::Int
 end
 
-function _blocked_analyze(S::SparseMatrixCSC, b::Int; perm=nothing)
+function _blocked_analyze(S::SparseMatrixCSC, b::Int; perm=nothing, ordering::Symbol=:auto)
     if perm === nothing
-        tag = (:blocked_analyze, b)
+        tag = (:blocked_analyze, b, ordering)
         hit = _cache_get(_BLOCKED_ANALYSIS_CACHE, S, tag)
         if hit !== nothing
             cached = hit::Tuple{Vector{Int},SymbolicFactor}
@@ -379,14 +379,16 @@ function _blocked_analyze(S::SparseMatrixCSC, b::Int; perm=nothing)
             Ap = _permute_sym_cached(S, p, ip)
             return BlockedAnalysis(Ap, cached[2], p, b)
         end
-        an = _blocked_analyze_uncached(S, b; perm=perm)
+        an = _blocked_analyze_uncached(S, b; ordering=ordering)
         _cache_put!(_BLOCKED_ANALYSIS_CACHE, S, tag, (an.p, an.symn))
         return an
     end
     return _blocked_analyze_uncached(S, b; perm=perm)
 end
 
-function _blocked_analyze_uncached(S::SparseMatrixCSC, b::Int; perm=nothing)
+function _blocked_analyze_uncached(
+    S::SparseMatrixCSC, b::Int; perm=nothing, ordering::Symbol=:auto
+)
     G = _block_pattern(S, b)
     if perm !== nothing
         # Explicit custom ordering: honor it exactly when it is block-aligned
@@ -394,17 +396,7 @@ function _blocked_analyze_uncached(S::SparseMatrixCSC, b::Int; perm=nothing)
         p = _validate_perm(perm, size(S, 1), "perm")::Vector{Int}
         pbn = _block_node_perm(p, b)::Vector{Int}
     else
-        # Vector-valued grids (3D elasticity, …) get the geometric
-        # nested-dissection ordering of the *node* graph when the pattern is a
-        # detected regular grid with exactly `b` DOFs per node; it is O(nodes)
-        # and gives markedly less fill than node-level AMD on 3D elasticity.
-        # Non-grid block patterns keep AMD.
-        g = _detect_grid(S)
-        pbn = if (g !== nothing && g.dof == b)
-            geometric_nested_dissection(g.nx, g.ny, g.nz, 1)
-        else
-            amd(G)
-        end
+        pbn = _blocked_node_order(S, G, b, ordering)
         p = _expand_block_perm(pbn, b)
     end
     Ap = _permute_sym_cached(S, p, invperm(p))
@@ -415,6 +407,34 @@ function _blocked_analyze_uncached(S::SparseMatrixCSC, b::Int; perm=nothing)
     # symbolic expansion on the compressed (n/b) graph.
     symn = symbolic(Gp; supernode_min=32, relax=true, relax_fill=0.5)
     return BlockedAnalysis(Ap, symn, p, b)
+end
+
+# Ordering of the node graph `G` (`b` DOFs per node) for the `ordering` symbol
+# of `cholesky`. Under `:auto`, vector-valued grids (3D elasticity, …) get the
+# geometric nested-dissection ordering of the *node* graph when the pattern is
+# a detected regular grid with exactly `b` DOFs per node; it is O(nodes) and
+# gives markedly less fill than node-level AMD on 3D elasticity. Non-grid block
+# patterns, and an explicit `:amd`, use AMD.
+function _blocked_node_order(
+    S::SparseMatrixCSC, G::SparseMatrixCSC, b::Int, ordering::Symbol
+)
+    ordering === :natural && return collect(1:(G.n))
+    ordering === :amd && return amd(G)
+    (ordering === :nd || ordering === :nested_dissection) && return nested_dissection(G)
+    g = _detect_grid(S)
+    grid = g !== nothing && g.dof == b
+    if ordering === :geo || ordering === :geometric_nested_dissection
+        grid || throw(
+            ArgumentError(
+                "ordering = :$ordering with method = :blocked requires a detected " *
+                "regular grid with $b unknowns per node",
+            ),
+        )
+        return geometric_nested_dissection(g.nx, g.ny, g.nz, 1)
+    end
+    ordering === :auto ||
+        throw(ArgumentError("unknown ordering :$ordering for method = :blocked"))
+    return grid ? geometric_nested_dissection(g.nx, g.ny, g.nz, 1) : amd(G)
 end
 
 # Is the blocked backend worthwhile? The block-aligned dense supernodes only
@@ -439,9 +459,13 @@ function blocked_cholesky(
     enabled::Bool=false,
     blas::Symbol=:auto,
     perm=nothing,
+    ordering::Symbol=:auto,
 )
     return blocked_cholesky(
-        _blocked_analyze(S, b; perm=perm); check=check, enabled=enabled, blas=blas
+        _blocked_analyze(S, b; perm=perm, ordering=ordering);
+        check=check,
+        enabled=enabled,
+        blas=blas,
     )
 end
 

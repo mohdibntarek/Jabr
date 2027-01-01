@@ -13,7 +13,6 @@ const mat = @import("matrix.zig");
 const raw = @import("factorizations.zig");
 const FactorOps = @import("factor_ops.zig").FactorOps;
 
-const Layout = jabr.Layout;
 const Uplo = jabr.Uplo;
 const Error = jabr.Error;
 
@@ -81,11 +80,6 @@ pub fn SolveResult(comptime T: type, comptime B: type) type {
     return mat.ColMajorMatrix(T);
 }
 
-/// Whether `B` names a vector operand (used by `SolveResult`).
-pub fn isVectorRhs(comptime B: type) bool {
-    return isVectorLike(B);
-}
-
 fn checkScalar(comptime T: type, comptime X: type, comptime what: []const u8) void {
     if (X.Scalar != T)
         @compileError(what ++ " has scalar " ++ @typeName(X.Scalar) ++ ", expected " ++ @typeName(T));
@@ -106,14 +100,6 @@ fn validateMatrix(x: anytype) Error!void {
     if (x.data.len < need) return error.DimensionMismatch;
 }
 
-fn validateDense(comptime T: type, x: anytype, comptime what: []const u8) Error!void {
-    const X = @TypeOf(x);
-    checkScalar(T, X, what);
-    if (comptime mat.kindOf(X) != .dense)
-        @compileError(what ++ " must be a dense matrix, got " ++ @typeName(X));
-    try validateMatrix(x);
-}
-
 fn denseRef(comptime T: type, x: anytype) jabr.Blas3(T).MatRef {
     const X = @TypeOf(x);
     if (comptime !isMatrixLike(X))
@@ -128,13 +114,11 @@ fn denseMut(comptime T: type, x: anytype) jabr.Blas3(T).MatMut {
     return .{ .ptr = x.data.ptr, .rows = x.rows, .cols = x.cols, .ld = x.ld, .layout = X.layout };
 }
 
-fn matMutOf(comptime T: type, m: anytype) jabr.Blas3(T).MatMut {
-    return .{ .ptr = m.data.ptr, .rows = m.rows, .cols = m.cols, .ld = m.ld, .layout = @TypeOf(m).layout };
-}
-
 /// Materialize any jabr matrix/view/packed value (its logical `get(i, j)`
 /// values) into a new dense column-major matrix.
 fn materialize(comptime T: type, allocator: std.mem.Allocator, src: anytype) Error!mat.ColMajorMatrix(T) {
+    // A non-square symmetric view would read past its parent.
+    try mat.checkReadable(src);
     const d = dimsOf(src);
     const out = try mat.ColMajorMatrix(T).alloc(allocator, d[0], d[1]);
     errdefer out.free(allocator);
@@ -152,14 +136,6 @@ fn FactorInput(comptime T: type) type {
         ref: B.MatRef,
         upper: bool,
         herm: bool,
-    };
-}
-
-fn DenseInput(comptime T: type) type {
-    const B = jabr.Blas3(T);
-    return struct {
-        ref: B.MatRef,
-        temp: ?mat.ColMajorMatrix(T) = null,
     };
 }
 
@@ -189,7 +165,6 @@ fn normalizeSym(
             return .{ .ref = denseRef(T, a.parent), .upper = a.uplo == .upper, .herm = a.hermitian };
         },
         .packed_symmetric => {
-            if (a.data.len < mat.packedLen(a.n)) return error.DimensionMismatch;
             temp.* = try materialize(T, allocator, a);
             return .{
                 .ref = denseRef(T, temp.*.?),
@@ -198,7 +173,6 @@ fn normalizeSym(
             };
         },
         .conj => {
-            try validateMatrix(a.parent);
             temp.* = try materialize(T, allocator, a);
             return .{ .ref = denseRef(T, temp.*.?), .upper = uplo == .upper, .herm = true };
         },
@@ -336,6 +310,9 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
     const ops = FactorOps(T);
     switch (comptime F.kind) {
         .cholesky => {
+            // A failed factorization (`check = false`) holds garbage past the
+            // failed pivot; solving with it would return a wrong answer.
+            if (self.info != 0) return error.NotPositiveDefinite;
             const L = self.L();
             try solveTri(T, ws, L, rhs.mat, threads);
             try solveTri(T, ws, L.adjoint(), rhs.mat, threads);
@@ -571,7 +548,7 @@ fn solveAlloc(
             }
         }
     }
-    const wm = matMutOf(T, work);
+    const wm = denseMut(T, work);
     var rhs = Rhs(T){ .mat = wm };
     try solveCore(F, self, ws, &rhs, allocator, opts.threads);
 
@@ -626,7 +603,7 @@ fn ldivInPlace(
         defer work.free(allocator);
         var i: usize = 0;
         while (i < wr) : (i += 1) work.set(i, 0, x.get(i));
-        var rhs = Rhs(T){ .mat = matMutOf(T, work) };
+        var rhs = Rhs(T){ .mat = denseMut(T, work) };
         try solveCore(F, self, ws, &rhs, opts.allocator, opts.threads);
         i = 0;
         while (i < wr) : (i += 1) x.set(i, work.get(i, 0));
@@ -1131,7 +1108,7 @@ fn qrQ(comptime F: type, self: F, allocator: std.mem.Allocator, full: bool) Erro
     var step: usize = kdim;
     while (step > 0) {
         step -= 1;
-        applyReflector(T, self.data, step, self.tau[step], matMutOf(T, Q));
+        applyReflector(T, self.data, step, self.tau[step], denseMut(T, Q));
     }
     return Q;
 }
@@ -1285,6 +1262,7 @@ fn detFactor(comptime F: type, self: F) Error!F.Scalar {
     const ops = FactorOps(T);
     switch (comptime F.kind) {
         .cholesky => {
+            if (self.info != 0) return error.NotPositiveDefinite;
             var d = ops.one();
             var i: usize = 0;
             const n = self.data.rows;

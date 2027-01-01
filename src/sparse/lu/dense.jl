@@ -107,19 +107,20 @@ function _dense_lu_fast(
         R = fill!(Vector{T}(undef, n), one(T))
         Cs = fill!(Vector{T}(undef, n), one(T))
         rowsum = fill!(Vector{TR}(undef, n), zero(TR))
-        # Single traversal computes column sums and row sums together (same
-        # accumulation order as `_lu_scale`).
+        # Row sums, then the column sums of the row-scaled matrix (the same
+        # factors and accumulation order as `_lu_scale`).
+        @inbounds for j in 1:n, i in 1:n
+            rowsum[i] += abs(M[i, j])
+        end
+        @inbounds for i in 1:n
+            iszero(rowsum[i]) || (R[i] = _inv_scale(rowsum[i]))
+        end
         @inbounds for j in 1:n
             s = zero(TR)
             for i in 1:n
-                a = abs(M[i, j])
-                s += a
-                rowsum[i] += a
+                s += abs(M[i, j]) * real(R[i])
             end
-            iszero(s) || (Cs[j] = inv(s))
-        end
-        @inbounds for i in 1:n
-            iszero(rowsum[i]) || (R[i] = inv(rowsum[i]))
+            iszero(s) || (Cs[j] = _inv_scale(s))
         end
         ident = true
         @inbounds for k in 1:n

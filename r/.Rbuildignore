@@ -7,3 +7,9 @@
 ^src/.*\.o$
 ^src/.*\.so$
 ^src/.*\.dll$
+^src/jabr_static\.lib$
+^src/.*\.dylib$
+^src/.*\.dSYM$
+^src/symbols\.rds$
+^.*\.Rcheck$
+^jabr_.*\.tar\.gz$

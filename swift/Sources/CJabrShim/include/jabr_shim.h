@@ -68,6 +68,13 @@ int jabr_swift_library_loaded(void);
 /* Cross-process build lock (see jabr_shim.c): 0 and a handle in *out, or -1. */
 int jabr_swift_build_lock(const char *prefix, intptr_t *out);
 void jabr_swift_build_unlock(intptr_t handle);
+/* Whether a native/ tree found from the package's compile-time path may be
+   used (jabr_trust.c): 0 when it, its parent and every directory above are
+   this user's or root's (on Windows: this user's, SYSTEM's, Administrators'
+   or TrustedInstaller's, by SID) and not writable by others, with its
+   resolved path (UTF-8) in why, which is what the caller should use;
+   otherwise 1, with the reason in why. */
+int jabr_swift_untrusted(const char *path, char *why, size_t len);
 
 int jabr_swift_version(void);
 const char *jabr_swift_status_string(int status);

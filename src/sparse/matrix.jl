@@ -105,6 +105,11 @@ function _dense_csc(A::AbstractMatrix{T}) where {T}
     return SparseMatrixCSC{T}(:full, size(A, 1), size(A, 2), vec(collect(A)))
 end
 
+# A dense-backed matrix stores no CSC arrays (`colptr`/`rowval` are empty):
+# structural (pattern-walking) kernels run on its CSC copy, which costs O(mn)
+# like the dense data itself.
+_csc_form(A::SparseMatrixCSC) = A.dense ? SparseMatrixCSC(Matrix(A)) : A
+
 # Packed lower/upper-triangular column-major indices (LAPACK `tp` layout). The
 # lower-triangular pack is rectangular (m rows, n columns; column j has the m-j+1
 # rows j..m), so the offset formula needs both `m` and `n`; the upper pack is

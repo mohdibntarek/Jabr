@@ -774,6 +774,42 @@ end
 # Factorization inspection
 # ---------------------------------------------------------------------------
 
+# Run the checked factorization `f()` for `check = false`: a failure of type `E`
+# (the `check = true` exception) returns a `FailedSparseFactor` instead.
+function _unchecked(f, ::Type{E}, n::Int, ::Type{T}) where {E,T}
+    return try
+        f()
+    catch err
+        err isa E || rethrow()
+        FailedSparseFactor{T}(n, err)
+    end
+end
+
+Base.size(F::FailedSparseFactor) = (getfield(F, :n), getfield(F, :n))
+function Base.size(F::FailedSparseFactor, d::Integer)
+    return d == 1 || d == 2 ? getfield(F, :n) : 1
+end
+Base.eltype(::Type{<:FailedSparseFactor{T}}) where {T} = T
+_fail(F::FailedSparseFactor) = throw(getfield(F, :exception))
+function Base.getproperty(F::FailedSparseFactor, s::Symbol)
+    s === :info && return getfield(F, :exception).info
+    (s === :n || s === :exception) && return getfield(F, s)
+    return _fail(F)
+end
+Base.propertynames(::FailedSparseFactor, private::Bool=false) = (:info, :exception, :n)
+Base.adjoint(F::FailedSparseFactor) = F
+Base.transpose(F::FailedSparseFactor) = F
+ldiv!(F::FailedSparseFactor, B::AbstractVecOrMat; kwargs...) = _fail(F)
+Base.:\(F::FailedSparseFactor, B::AbstractVecOrMat; kwargs...) = _fail(F)
+function solve!(x::AbstractVecOrMat, F::FailedSparseFactor, b::AbstractVecOrMat; kwargs...)
+    return _fail(F)
+end
+solve!(F::FailedSparseFactor, b::AbstractVecOrMat; kwargs...) = _fail(F)
+Base.Matrix(F::FailedSparseFactor) = _fail(F)
+for f in (:det, :logdet, :logabsdet, :rank, :perm, :colperm, :factor_nnz, :inertia)
+    @eval $f(F::FailedSparseFactor) = _fail(F)
+end
+
 # `Matrix(F)` reconstructs the factored matrix `A` (as `LinearAlgebra` and the
 # dense Jabr factors), undoing permutations and scalings; the factors themselves
 # are the properties (`F.L`, `F.U`, `F.D`, `F.p`, ...).
@@ -1612,11 +1648,11 @@ factor_nnz(F::QrFactor) = nnz(F.V) + nnz(F.R)
 
 # `Matrix(F)` is the factored matrix `A` (as `LinearAlgebra`): `A[:, q]` is
 # `Q * [R; 0]` (the public `Q` already absorbs the internal row ordering).
-function Base.Matrix(F::QrFactor)
+function Base.Matrix(F::QrFactor{T}) where {T}
     m = getfield(F, :m)
     n = getfield(F, :n)
-    R = Matrix(getfield(F, :R))
-    X = zeros(promote_type(eltype(F), eltype(R)), m, n)
+    R = Matrix(getfield(F, :R))::Matrix{T}
+    X = fill!(Matrix{T}(undef, m, n), zero(T))
     copyto!(view(X, 1:size(R, 1), 1:size(R, 2)), R)
     lmul!(F.Q, X)
     return X[:, getfield(F, :iq)]
@@ -1971,10 +2007,41 @@ _solve_ldlt_core!(F::LdltSimplicialFactor, bp, enabled) = _solve_simplicial_ldl!
 _solve_ldlt_core!(F::LdltBunchKaufmanFactor, bp, enabled) = _solve_bk_ldlt!(F, bp)
 _solve_ldlt_core!(F::LdltFactor, bp, enabled) = _solve_supernodal_ldl!(F, bp, enabled)
 
+# The Bunch–Kaufman backends factor an exactly singular matrix (its zero
+# pivots show in `inertia(F)`/`rank(F)`); solving with it throws, instead of
+# dividing by the zero pivot. The unpivoted backends throw while factoring.
+# `issuccess(F)` is `false` for such a singular factor (as
+# `LinearAlgebra.BunchKaufman`).
+_check_ldlt_solvable(::AbstractLdlt) = nothing
+function _check_ldlt_solvable(F::LdltBunchKaufmanFactor)
+    k = _bk_singular_pivot(F)
+    k == 0 || throw(SingularException(k))
+    return nothing
+end
+
+# First zero (1×1) or singular (2×2) pivot block of a Bunch–Kaufman factor; 0
+# when it is nonsingular.
+function _bk_singular_pivot(F::LdltBunchKaufmanFactor)
+    F.inertia[3] == 0 && return 0
+    D = F.Ddiag
+    k = 1
+    @inbounds while k <= length(D)
+        if F.block2[k]
+            iszero(D[k] * D[k + 1] - abs2(F.Dsub[k])) && return k
+            k += 2
+        else
+            iszero(D[k]) && return k
+            k += 1
+        end
+    end
+    return 0
+end
+
 function ldiv!(F::AbstractLdlt, b::AbstractVector; parallel=:auto)
     enabled = _resolve_serial(parallel, "the sparse solve")
     p = _ldlt_p(F)
     _check_rhs_rows(length(p), b)
+    _check_ldlt_solvable(F)
     bp = _acquire_scratch(eltype(b), :solve_bp, length(p))
     try
         @inbounds for k in 1:length(p)
@@ -1996,6 +2063,7 @@ function Base.:\(F::AbstractLdlt{TF}, b::Vector{TB}; parallel=:auto) where {TF,T
     p = _ldlt_p(F)
     n = length(p)
     _check_rhs_rows(n, b)
+    _check_ldlt_solvable(F)
     x = Vector{T2}(undef, n)
     bp = _acquire_scratch(T2, :solve_bp, n)
     try
@@ -2014,6 +2082,7 @@ end
 
 function ldiv!(F::AbstractLdlt, B::AbstractMatrix; parallel=:auto)
     _check_rhs_rows(length(_ldlt_p(F)), B)
+    _check_ldlt_solvable(F)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
         return _ldlt_col!(F, view(B, :, c), enabled)

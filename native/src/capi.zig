@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
+const types_spec = @import("types_spec.zig");
 const jabr = @import("jabr.zig");
 const factorizations = @import("factorizations.zig");
 const spectral = @import("spectral.zig");
@@ -111,10 +112,22 @@ fn Api(comptime T: type) type {
             };
         }
 
+        /// Whether a `rows x cols` descriptor with leading dimension `ld`
+        /// spans an addressable byte range. A too-small `ld` is left to the
+        /// kernels, which report it as a dimension mismatch.
+        fn spanFits(comptime E: type, rows: usize, cols: usize, ld: usize, lay: jabr.Layout) bool {
+            const inner = if (lay == .row_major) cols else rows;
+            if (rows == 0 or cols == 0 or ld < inner) return true;
+            const len = jabr.matrix.requiredLen(rows, cols, ld, lay) catch return false;
+            const bytes = std.math.mul(usize, len, @sizeOf(E)) catch return false;
+            return bytes <= std.math.maxInt(isize);
+        }
+
         fn ref(m: ?*const Mat) ?B.MatRef {
             const d = m orelse return null;
             const lay = layoutOf(d.layout) orelse return null;
             if (d.data == null and d.rows != 0 and d.cols != 0) return null;
+            if (!spanFits(T, d.rows, d.cols, d.ld, lay)) return null;
             const p: [*]const T = if (d.data) |q| @ptrCast(@alignCast(q)) else @ptrFromInt(@alignOf(T));
             return .{ .ptr = p, .rows = d.rows, .cols = d.cols, .ld = d.ld, .layout = lay };
         }
@@ -242,7 +255,9 @@ fn Api(comptime T: type) type {
             return .{ .band = .{ .ab = mut(ab) orelse return null, .m = m, .kl = kl, .ku = ku } };
         }
         fn pack(ap: ?*anyopaque, n: usize, upper: c_int) ?V12.Storage {
-            const len = n * (n + 1) / 2;
+            const np1 = std.math.add(usize, n, 1) catch return null;
+            const len = (std.math.mul(usize, n, np1) catch return null) / 2;
+            _ = std.math.mul(usize, len, @sizeOf(T)) catch return null;
             if (len == 0) return .{ .pack = .{ .data = &.{}, .n = n, .upper = upper != 0 } };
             const p: [*]T = @ptrCast(@alignCast(ap orelse return null));
             return .{ .pack = .{ .data = p[0..len], .n = n, .upper = upper != 0 } };
@@ -534,6 +549,7 @@ fn Api(comptime T: type) type {
             if (vectors) |vp| {
                 const lay = layoutOf(vp.layout) orelse return bad;
                 if (vp.data == null and vp.rows != 0 and vp.cols != 0) return bad;
+                if (!spanFits(RealC, vp.rows, vp.cols, vp.ld, lay)) return bad;
                 const p: [*]RealC = if (vp.data) |q| @ptrCast(@alignCast(q)) else @ptrFromInt(@alignOf(RealC));
                 vmat = .{ .ptr = p, .rows = vp.rows, .cols = vp.cols, .ld = vp.ld, .layout = lay };
             }
@@ -1124,25 +1140,16 @@ pub const scalar_types = [_]Entry{
     .{ .T = jabr.Complex(f128), .name = "c128" },
 };
 
-const type_mask: u32 = blk: {
-    const spec = build_options.types;
-    if (spec.len == 0 or std.mem.eql(u8, spec, "all"))
-        break :blk (@as(u32, 1) << @intCast(scalar_types.len)) - 1;
-    var mask: u32 = 0;
-    var it = std.mem.tokenizeAny(u8, spec, ", \t");
-    while (it.next()) |name| {
-        var found = false;
-        for (scalar_types, 0..) |e, i| {
-            if (std.mem.eql(u8, name, e.name)) {
-                mask |= @as(u32, 1) << @intCast(i);
-                found = true;
-            }
-        }
-        if (!found) @compileError("build option -Dtypes contains unknown scalar type '" ++ name ++ "'; valid tags are f16, f32, f64, f80, f128, c16, c32, c64, c80, c128 or all");
+const type_mask: u32 = types_spec.parse(build_options.types) catch
+    @compileError("build option -Dtypes='" ++ build_options.types ++ "' names an unknown scalar type; valid tags are f16, f32, f64, f80, f128, c16, c32, c64, c80, c128 or all");
+
+comptime {
+    // Mask bit `i` selects `scalar_types[i]`.
+    if (scalar_types.len != types_spec.tags.len) @compileError("scalar_types and types_spec.tags differ");
+    for (scalar_types, types_spec.tags) |e, t| {
+        if (!std.mem.eql(u8, e.name, t)) @compileError("scalar_types and types_spec.tags differ at " ++ t);
     }
-    if (mask == 0) @compileError("build option -Dtypes must select at least one scalar type");
-    break :blk mask;
-};
+}
 
 fn typeSelected(comptime i: usize) bool {
     return (type_mask & (@as(u32, 1) << @intCast(i))) != 0;

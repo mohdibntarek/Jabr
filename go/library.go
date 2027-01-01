@@ -53,24 +53,27 @@ func findNativeDir() (string, error) {
 		// An explicit override is never silently replaced by another tree.
 		return "", fmt.Errorf("JABR_NATIVE_DIR=%q is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)", d)
 	}
-	var candidates []string
-	if _, file, _, ok := runtime.Caller(0); ok {
-		candidates = append(candidates, filepath.Join(filepath.Dir(file), "..", "native"))
+	// Exactly the repository layout: go/library.go -> native/, from this
+	// file's compile-time path. Never the working directory, an arbitrary
+	// ancestor or the executable's directory (a program under /tmp would find
+	// a planted /tmp/native), and never a relative path (-trimpath records
+	// "module/go/library.go", which would be resolved against the working
+	// directory): whoever controls them could plant a native/ tree whose
+	// library would be loaded, or whose build.zig `zig build` would run. Set
+	// JABR_NATIVE_DIR or JABR_LIB instead.
+	_, file, _, ok := runtime.Caller(0)
+	if !ok || !filepath.IsAbs(file) {
+		return "", nil
 	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "native"))
+	dir := filepath.Dir(filepath.Clean(file))
+	if filepath.Base(dir) != "go" {
+		return "", nil
 	}
-	if wd, err := os.Getwd(); err == nil {
-		candidates = append(candidates,
-			filepath.Join(wd, "native"),
-			filepath.Join(wd, "..", "native"),
-		)
-	}
-	for _, c := range candidates {
-		c = filepath.Clean(c)
-		if isNativeDir(c) {
-			return c, nil
-		}
+	if c := filepath.Join(filepath.Dir(dir), "native"); isNativeDir(c) {
+		// The compile-time path is the build machine's, so the tree there
+		// must be one no other user can replace (see requireTrusted).
+		// The resolved tree is used from then on.
+		return requireTrusted(c)
 	}
 	return "", nil
 }

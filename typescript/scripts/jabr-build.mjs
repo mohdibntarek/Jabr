@@ -72,11 +72,10 @@ function findNativeDir() {
       `JABR_NATIVE_DIR=${env} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)`,
     );
   }
-  const candidates = [path.join(pkgRoot, "native"), path.resolve(process.cwd(), "native")];
-  for (const p of candidates) {
-    if (isNativeDir(p)) return p;
-  }
-  return null;
+  // The package's own native/ only, never the working directory: whoever
+  // controls it could plant a native/ tree whose build.zig `zig build` runs.
+  const native = path.join(pkgRoot, "native");
+  return isNativeDir(native) ? native : null;
 }
 
 function libNames() {
@@ -125,8 +124,8 @@ async function main() {
   const nativeDir = findNativeDir();
   if (!nativeDir) {
     throw new Error(
-      "cannot build libjabr: no native/ directory with build.zig was found. " +
-        "Run from a source checkout, include native/ in the package, or point JABR_LIB at an existing shared library.",
+      `cannot build libjabr: the package's native/ directory (${path.join(pkgRoot, "native")}) was not found. ` +
+        "Set JABR_NATIVE_DIR to Jabr's native/ directory, or point JABR_LIB at an existing shared library.",
     );
   }
   const types = normalizeTypes(opts.types);

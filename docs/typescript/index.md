@@ -120,7 +120,10 @@ Backend mode searches for `libjabr` in this order:
 
 1. `options.library`
 2. the `JABR_LIB` environment variable
-3. `native/zig-out/lib/` beside the package (and `JABR_LIB_DIR`)
+3. `native/zig-out/lib/` of the package's own `native/` (next to
+   `typescript/dist`; never the working directory or other parent
+   directories, where anyone could plant a `native/` tree) or of
+   `JABR_NATIVE_DIR`, and `JABR_LIB_DIR`
 4. the system loader paths
 
 If the library is missing or older than its sources, `loadJabr` runs

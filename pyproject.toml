@@ -45,4 +45,7 @@ package-dir = { "" = "python" }
 packages = ["jabr"]
 
 [tool.setuptools.package-data]
-jabr = ["py.typed", "_lib/*"]
+# Not "_lib/*": build_py copies the one freshly found or built libjabr into
+# the wheel, and a pattern would also pack whatever a checkout has in
+# python/jabr/_lib (a stale or foreign library) into sdists and wheels.
+jabr = ["py.typed"]

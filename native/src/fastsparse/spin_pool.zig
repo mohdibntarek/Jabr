@@ -11,10 +11,13 @@
 //!
 //! Contract mirrors `thread_pool.Pool`: deterministic worker indices/effective
 //! count, process-lifetime slots, serial fallback for `nthreads <= 1` and when
-//! spawning workers fails. `run` is not re-entrant on the same pool.
+//! spawning workers fails. Nested regions never wait on a pool: `current()`
+//! is null inside a job callback and `begin()` returns null inside any spin-
+//! or thread-pool job, so callers fall back to their serial path.
 
 const std = @import("std");
 const builtin = @import("builtin");
+const thread_pool = @import("thread_pool.zig");
 
 pub const max_workers = 64;
 
@@ -144,11 +147,13 @@ threadlocal var current_pool: ?*Pool = null;
 threadlocal var job_depth: usize = 0;
 
 /// Start a low-latency parallel phase on the calling thread. Returns the pool
-/// that must be passed to `end`, or null when the request is serial or a
-/// phase is already active on this thread.
+/// that must be passed to `end`, or null when the request is serial, a phase
+/// is already active on this thread, or the caller is a pool job (acquiring a
+/// run lock there could deadlock on the pool the job runs on, or in a cycle
+/// with another caller's pool).
 pub fn begin(nthreads: usize) ?*Pool {
     if (nthreads <= 1) return null;
-    if (current_pool != null) return null;
+    if (current_pool != null or job_depth != 0 or thread_pool.inJob()) return null;
     const p = get(nthreads);
     if (p.nthreads <= 1) return null;
     p.acquire();
@@ -229,4 +234,63 @@ test "spin pool serial path is a plain call" {
     pool.run(.{ .ctx = @ptrCast(&hits), .runFn = Ctx.run });
     pool.release();
     try std.testing.expectEqual(@as(usize, 1), hits);
+}
+
+test "begin inside a pool job returns null instead of deadlocking" {
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
+    const Ctx = struct {
+        nested: [4]std.atomic.Value(usize) = @splat(.init(0)),
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ctx)));
+            // The same pool's run lock is held by this job's caller.
+            const p = begin(4);
+            defer end(p);
+            if (p == null and current() == null) _ = self.nested[worker].fetchAdd(1, .monotonic);
+        }
+    };
+    var c: Ctx = .{};
+    const pool = begin(4) orelse return error.SkipZigTest;
+    pool.run(.{ .ctx = @ptrCast(&c), .runFn = Ctx.run });
+    end(pool);
+    for (&c.nested) |*h| try std.testing.expectEqual(@as(usize, 1), h.load(.monotonic));
+
+    // Inside a thread-pool job too.
+    var d: Ctx = .{};
+    thread_pool.get(4).run(.{ .ctx = @ptrCast(&d), .runFn = Ctx.run });
+    for (&d.nested) |*h| try std.testing.expectEqual(@as(usize, 1), h.load(.monotonic));
+}
+
+test "phases from several user threads serialize on one spin pool" {
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
+    const Ctx = struct {
+        sums: [4]u64 = @splat(0),
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ctx)));
+            self.sums[worker] += worker + nworkers;
+        }
+
+        fn caller(bad: *std.atomic.Value(bool)) void {
+            for (0..100) |_| {
+                var c: @This() = .{};
+                const p = begin(4) orelse {
+                    bad.store(true, .monotonic);
+                    return;
+                };
+                p.run(.{ .ctx = @ptrCast(&c), .runFn = run });
+                p.run(.{ .ctx = @ptrCast(&c), .runFn = run });
+                end(p);
+                for (c.sums, 0..) |s, w| {
+                    if (s != 2 * (w + 4)) bad.store(true, .monotonic);
+                }
+            }
+        }
+    };
+    var bad = std.atomic.Value(bool).init(false);
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Ctx.caller, .{&bad});
+    for (threads) |t| t.join();
+    try std.testing.expect(!bad.load(.monotonic));
 }

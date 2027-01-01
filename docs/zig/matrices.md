@@ -122,7 +122,7 @@ const r = try a.row(0);                           // strided Vector view
 a.set(0, 0, 1.5);
 const x = a.get(0, 0);                            // unchecked (debug-asserted)
 const y = try a.at(0, 0);                         // checked
-try c.copyFrom(a.transpose().sub(0, 0, 3, 3));    // copy any matrix value
+try c.copyFrom(try a.transpose().sub(0, 0, 3, 3)); // copy any matrix value
 ```
 
 `transpose()` returns the same storage in the opposite layout, so it is
@@ -165,7 +165,9 @@ const ro = jabr.vector(@as([]const f64, &x));
 
 `jabr.PackedSymmetric(T, layout)`, `jabr.PackedHermitian(T, layout)` and
 `jabr.PackedTriangular(T, layout)`, plus their `Const…` variants, store one
-triangle of an `n × n` matrix in `jabr.packedLen(n) = n(n+1)/2` elements.
+triangle of an `n × n` matrix in `n(n+1)/2` elements (`try jabr.packedLen(n)`,
+which returns `error.DimensionMismatch` when that overflows `usize`, as it can
+on wasm32).
 `.col_major` packs column by column (BLAS order) and `.row_major` row by row.
 
 ```zig

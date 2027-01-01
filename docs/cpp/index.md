@@ -27,7 +27,7 @@ The header is `cpp/include/jabr/jabr.hpp`.
 The wrapper is header-only. From the repository root:
 
 ```sh
-g++ -std=c++17 -Icpp/include cpp/examples/usage.cpp -o usage -ldl
+g++ -std=c++17 -I"$PWD/cpp/include" cpp/examples/usage.cpp -o usage -ldl
 ./usage
 ```
 
@@ -53,9 +53,18 @@ The header dynamically loads `libjabr` (`dlopen`/`RTLD_NOW` on POSIX,
 flag is baked in. On first use:
 
 1. `JABR_LIB` (a shared library or a directory containing one) is used if set.
-2. Otherwise the header finds the repository's `native/` directory from the
-   header's compile-time path (or the working directory/`JABR_NATIVE_DIR`),
-   checks `native/zig-out/lib/libjabr.*`, and compares its mtime against
+2. Otherwise the header uses the repository's `native/` directory next to
+   `cpp/include/jabr/detail/abi.hpp`, from the header's compile-time path (or
+   `JABR_NATIVE_DIR`). That path must be absolute, so include the headers
+   through an absolute `-I` path. The header never searches the working
+   directory or other parent directories, where anyone could plant a
+   `native/` tree, and an installed copy of the header finds none. That path is the build machine's, so a discovered tree, its parent and the
+   directories above them must be owned by you (or root) and not writable by
+   other users (on Windows: owned by you, Administrators, SYSTEM or TrustedInstaller, and
+   not writable by anyone else under their access control lists, on a local
+   drive rather than a network share), or loading fails with an error naming `JABR_NATIVE_DIR` and
+   `JABR_LIB`. It then
+   checks `native/zig-out/lib/libjabr.*` and compares its mtime against
    `native/src/**/*.zig`, `build.zig` and `jabr.h`. An existing library is
    reused while it is not older than those sources and its types record
    (`native/zig-out/lib/libjabr.types`, written by `zig build lib`) lists

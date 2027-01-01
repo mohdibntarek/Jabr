@@ -40,7 +40,8 @@ replace github.com/mohdibntarek/Jabr/go => ../Jabr/go
 
 The package loads `libjabr` dynamically with `dlopen`/`LoadLibrary`, so it works
 on any architecture Zig supports without architecture-specific link flags. On
-first use it finds the repository's `native/` directory, reuses a fresh
+first use it finds the repository's `native/` directory (next to `go/`, from the
+source file's absolute compile-time path, or `JABR_NATIVE_DIR`), reuses a fresh
 `native/zig-out/lib/libjabr.*`, or runs `zig build lib` automatically. The
 default build uses all scalar types (`-Dtypes=all`); set `JABR_TYPES` to
 restrict it (for example `JABR_TYPES=f32,f64`). Environment controls mirror

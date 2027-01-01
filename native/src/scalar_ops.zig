@@ -13,8 +13,6 @@
 //! custom scalars can omit the conjugation helpers; their conjugation and
 //! real-part projections are then the identity.
 
-const std = @import("std");
-
 pub fn RealType(comptime T: type) type {
     switch (@typeInfo(T)) {
         .float => return T,

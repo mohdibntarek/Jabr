@@ -353,6 +353,19 @@ function joinsOut(dir) {
 function joinsIn(dir) {
   return dir === "in" || dir === "inout";
 }
+function checkSpan(data, needed, what) {
+  if (!Number.isSafeInteger(needed) || needed < 0 || data.length < needed) {
+    throw new JabrError(
+      `${what} buffer has ${data.length} components, need ${needed} (was it resized or transferred?)`
+    );
+  }
+}
+function nonNegInt(v, what) {
+  if (!Number.isSafeInteger(v) || v < 0) {
+    throw new JabrError(`internal: ${what} must be a non-negative integer, got ${v}`);
+  }
+  return v;
+}
 async function getKoffi() {
   if (koffiState) return koffiState;
   let imported;
@@ -1047,6 +1060,13 @@ var init_abi = __esm({
               const ref = arg.value;
               const tag = arg._tag;
               if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+              const comps = components(tag);
+              nonNegInt(ref.rows, "sparse rows");
+              nonNegInt(ref.cols, "sparse cols");
+              nonNegInt(ref.nnz, "sparse nnz");
+              checkSpan(ref.data, ref.nnz * comps, "sparse values");
+              checkSpan(ref.colptr, ref.cols + 1, "sparse colptr");
+              checkSpan(ref.rowval, ref.nnz, "sparse rowval");
               const Ctor = pointerSizeClass(this.state.koffi);
               const wide = Ctor === BigUint64Array;
               const cp = wide ? new BigUint64Array(ref.cols + 1) : new Uint32Array(ref.cols + 1);
@@ -1061,7 +1081,6 @@ var init_abi = __esm({
                 if (wide) rv[i] = BigInt(v);
                 else rv[i] = v >>> 0;
               }
-              const comps = components(tag);
               const data = ref.data.length === ref.nnz * comps ? ref.data : ref.data.subarray(0, ref.nnz * comps);
               callArgs.push({
                 data,
@@ -1084,7 +1103,13 @@ var init_abi = __esm({
               const ref = arg.value;
               const tag = arg._tag;
               if (!tag) throw new JabrError("internal: matrix argument missing dtype");
-              const view = ref.data.subarray(ref.offset * compsOf(tag));
+              const rows = nonNegInt(ref.rows, "matrix rows");
+              const cols = nonNegInt(ref.cols, "matrix cols");
+              const offset = nonNegInt(ref.offset, "matrix offset");
+              const ld = nonNegInt(ref.ld, "matrix ld");
+              const span = rows === 0 || cols === 0 ? 0 : ref.layout === 0 ? (rows - 1) * ld + cols : (cols - 1) * ld + rows;
+              checkSpan(ref.data, (offset + span) * compsOf(tag), "matrix");
+              const view = ref.data.subarray(offset * compsOf(tag));
               callArgs.push({
                 data: view,
                 rows: ref.rows,
@@ -1102,7 +1127,14 @@ var init_abi = __esm({
               const ref = arg.value;
               const tag = arg._tag;
               if (!tag) throw new JabrError("internal: vector argument missing dtype");
-              const view = ref.data.subarray(ref.offset * compsOf(tag));
+              const len = nonNegInt(ref.len, "vector length");
+              const offset = nonNegInt(ref.offset, "vector offset");
+              if (!Number.isSafeInteger(ref.inc)) {
+                throw new JabrError(`internal: vector increment must be an integer, got ${ref.inc}`);
+              }
+              const span = len === 0 ? 0 : (len - 1) * Math.abs(ref.inc) + 1;
+              checkSpan(ref.data, (offset + span) * compsOf(tag), "vector");
+              const view = ref.data.subarray(offset * compsOf(tag));
               callArgs.push({ data: view, len: ref.len, inc: ref.inc });
               break;
             }
@@ -1196,10 +1228,11 @@ var init_abi = __esm({
             }
             case "typedArray": {
               const dir = dirOf(arg.dir);
-              const countComps = arg.count * components(arg.tag);
+              const countComps = nonNegInt(arg.count, "array count") * components(arg.tag);
               let buf;
-              if (arg.value instanceof Float32Array || arg.value instanceof Float64Array) {
+              if (arg.value instanceof typedArrayFor(arg.tag)) {
                 buf = arg.value;
+                checkSpan(buf, countComps, "array");
               } else {
                 const Ctor = typedArrayFor(arg.tag);
                 buf = new Ctor(countComps);
@@ -1224,6 +1257,7 @@ var init_abi = __esm({
               const Ctor = realTypedArrayFor(arg.tag);
               if (arg.value instanceof Ctor) {
                 buf = arg.value;
+                checkSpan(buf, nonNegInt(arg.count, "array count"), "array");
               } else {
                 buf = new Ctor(arg.count);
                 if (arg.value) {
@@ -1244,8 +1278,10 @@ var init_abi = __esm({
             case "u8Array": {
               const dir = dirOf(arg.dir);
               let buf;
-              if (arg.value instanceof Uint8Array) buf = arg.value;
-              else {
+              if (arg.value instanceof Uint8Array) {
+                buf = arg.value;
+                checkSpan(buf, nonNegInt(arg.count, "array count"), "array");
+              } else {
                 buf = new Uint8Array(arg.count);
                 if (arg.value) {
                   for (let i = 0; i < buf.length && i < arg.value.length; i++)
@@ -1933,6 +1969,8 @@ function initMatrix(target, forcedLayout, args) {
     ld = opts.ld ?? (layout === 0 ? cols : rows);
     validateShape(rows, cols, ld, layout, target.constructor.name);
     offset = opts.offset ?? 0;
+    if (!Number.isInteger(offset) || offset < 0)
+      throw new RangeError("offset must be a non-negative integer");
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
     if (opts.copy === true) {
@@ -1957,6 +1995,8 @@ function initMatrix(target, forcedLayout, args) {
     ld = opts.ld ?? (layout === 0 ? cols : rows);
     validateShape(rows, cols, ld, layout, target.constructor.name);
     offset = opts.offset ?? 0;
+    if (!Number.isInteger(offset) || offset < 0)
+      throw new RangeError("offset must be a non-negative integer");
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
     data = new (typedArrayFor(dtype))(required);
@@ -9567,32 +9607,16 @@ function envValue(value) {
   return String(value ?? "").trim() || void 0;
 }
 async function defaultNativeTrees(fs, pathMod) {
-  const trees = [];
-  const add = (dir) => {
-    if (!trees.includes(dir) && isJabrNativeDir(fs, pathMod, dir)) trees.push(dir);
-  };
-  const join = (a, b) => pathMod?.join ? pathMod.join(a, b) : `${a}/${b}`;
   const base = moduleBaseUrl();
-  if (base) {
-    for (const rel of ["../../", "../", "./"]) {
-      try {
-        const rootUrl = new URL(rel, base);
-        if (rootUrl.protocol === "file:") {
-          const root = await fileUrlToPath(rootUrl);
-          add(join(root, "native"));
-          add(root);
-        }
-      } catch {
-      }
-    }
+  const layout = /\/typescript\/(dist|src)\/$/;
+  if (!base || base.protocol !== "file:" || !layout.test(base.pathname)) return [];
+  try {
+    const root = await fileUrlToPath(new URL("../../", base));
+    const native = pathMod?.join ? pathMod.join(root, "native") : `${root}/native`;
+    return isJabrNativeDir(fs, pathMod, native) ? [native] : [];
+  } catch {
+    return [];
   }
-  const proc = globalThis.process;
-  const cwd = proc?.cwd?.();
-  if (cwd) {
-    add(join(cwd, "native"));
-    add(cwd);
-  }
-  return trees;
 }
 async function autoBuildNative(options, force = false) {
   const g = globalThis;
