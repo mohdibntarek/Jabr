@@ -288,7 +288,7 @@ func pinnedZig(nativeDir string) (string, error) {
 		cmd = exec.Command(filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
 	} else {
 		script = filepath.Join(tools, "fetch-zig.sh")
-		cmd = exec.Command("sh", script)
+		cmd = exec.Command("/bin/sh", script)
 	}
 	if st, err := os.Stat(script); err != nil || st.IsDir() {
 		return "", fmt.Errorf("%s, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary", script)

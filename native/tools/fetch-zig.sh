@@ -158,14 +158,36 @@ check_trusted() { # path
   why=$(unsafe "$1")
   [ -z "$why" ] || fail "not using $1: $why, so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
 }
-# The cache's parent too, unless it is a sticky directory such as /tmp
-# (where other users cannot rename or replace the cache) owned by root or
-# this user: the owner of a sticky directory can still rename anything in it.
-parent=$(dirname -- "$cache")
-check_parent() {
-  if [ -e "$parent" ] && [ -z "$(matches "$parent" -perm -1000 \( -user "$me" -o -user 0 \))" ]; then
-    check_trusted "$parent"
+# Every directory above the cache too: whoever can write to one can rename
+# what is below it and put a different cache in its place. A sticky directory
+# such as /tmp (where other users cannot rename or replace what they do not
+# own) is exempt when owned by root or this user: the owner of a sticky
+# directory can still rename anything in it. Both the path as given and its
+# resolved form (through any symlinked directory) are walked, since running
+# the printed path traverses both.
+physical() { # path: its symlink-resolved form (missing parts kept as given)
+  if [ -d "$1" ]; then
+    (CDPATH= cd -P -- "$1" && pwd -P)
+  else
+    p_up=$(physical "$(dirname -- "$1")") || return 1
+    printf '%s/%s\n' "${p_up%/}" "$(basename -- "$1")"
   fi
+}
+check_ancestors_of() { # path
+  a=$1
+  while :; do
+    a_up=$(dirname -- "$a")
+    [ "$a_up" != "$a" ] || break
+    a=$a_up
+    if [ -e "$a" ] && [ -z "$(matches "$a" -perm -1000 \( -user "$me" -o -user 0 \))" ]; then
+      check_trusted "$a"
+    fi
+  done
+}
+check_parent() {
+  check_ancestors_of "$cache"
+  cache_phys=$(physical "$cache") || fail "cannot resolve $cache"
+  check_ancestors_of "$cache_phys"
 }
 check_parent
 
@@ -203,6 +225,9 @@ work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot create a temporary dire
 lock="$dest.lock"
 locked=0
 trap 'rm -rf "$work"; [ "$locked" = 0 ] || rmdir "$lock" 2>/dev/null' EXIT
+# Also on a hangup (a closed terminal): dash runs the EXIT trap only on exit,
+# and would otherwise leave the download and unpacked tree in the cache.
+trap 'exit 129' HUP
 trap 'exit 130' INT TERM
 
 download() { # url file
