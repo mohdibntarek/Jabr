@@ -1,0 +1,27 @@
+# Written by benchmark/compare/record.jl
+arch = "x86_64"
+commit = "856c4f9356ff480ad7a123a274768ae9a17d2e5bce2d1838d30c586a7c09b76b"
+commit_date = "2026-12-31T21:33:55+11:00"
+cpu = "12th Gen Intel(R) Core(TM) i9-12900K"
+cpu_target = "alderlake"
+dirty = false
+hardware_threads = 24
+julia = "1.12.6"
+label = "12th Gen Intel(R) Core(TM) i9-12900K"
+machine = "intel-core-i9-12900k"
+max_mhz = 3200.0
+notes = "Measured on commit 856c4f9 of the original dense-factorization PR branch (#86), before it was combined with the Octavian-matching GEMM changes (#88) and later review fixes; max_mhz is the base clock Windows reports."
+memory_gb = 31.7
+os = "NT"
+os_version = "Microsoft Windows 11 Home"
+physical_cores = 16
+quick = false
+run_date = "2026-12-31"
+threads = [1, 4]
+word_size = 64
+zig = "0.17.0"
+
+[files]
+blas = "blas.tsv"
+fact = "factorizations.tsv"
+tables = "tables.md"

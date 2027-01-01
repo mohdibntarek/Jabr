@@ -355,6 +355,52 @@ end
     end
 end
 
+@testset "Factor storage is tight ($fam)" for fam in FAMILIES
+    # Kernels run on storage padded by one cache line when a column is a
+    # multiple of 1 KiB (power-of-two cache-set aliasing), but returned
+    # factors are compacted in place, so `unbox` works at every size.
+    for (T, n) in ((Float64, 128), (Float32, 256), (ComplexF64, 64), (ComplexF32, 128))
+        @test Jabr._factor_ld_pad(T, n) > 0
+        for nn in (n - 1, n)
+            A = fact_data(T, nn, nn, 3.0) + T(2nn) * eye_like(T, nn)
+            r = fact_tol(T) * 400
+            F = Jabr.lu(wrap(fam, A))
+            @test F.data.ld == nn
+            @test unbox(F.data) isa Matrix{T}
+            @test isapprox(Matrix(F.L) * Matrix(F.U), A[F.p, :]; rtol=r, atol=r)
+            Q = Jabr.qr(wrap(fam, A); pivot=true)
+            @test Q.data.ld == nn
+            @test isapprox(Matrix(Q), A; rtol=r, atol=r)
+            Lq = Jabr.lq(wrap(fam, A))
+            @test Lq.qr.data.ld == nn
+            @test unbox(Lq.qr.data) isa Matrix{T}
+            @test isapprox(Matrix(Lq), A; rtol=r, atol=r)
+            H = A + A'
+            L = Jabr.ldlt(wrap(fam, H); pivot=true)
+            @test L.Lmat.ld == nn
+            @test isapprox(Matrix(L), H; rtol=r, atol=r)
+            C = Jabr.cholesky(wrap(fam, H))
+            @test unbox(C.data) isa Matrix{T}
+            @test isapprox(Matrix(C), H; rtol=r, atol=r)
+        end
+    end
+    # Padding is bounded: short columns are never padded.
+    @test Jabr._factor_ld_pad(Float32, 1) == 0
+    E = Jabr.eigen(wrap(fam, fact_data(Float64, 128, 128) |> M -> M + M'); hermitian=true)
+    @test unbox(E.vectors) isa Matrix{Float64}
+    S = Jabr.svd(wrap(fam, fact_data(Float64, 128, 64)))
+    @test unbox(S.U) isa Matrix{Float64}
+end
+
+@testset "Factorizations accept abstract element types" begin
+    # Padding only applies to fixed-size scalars; abstract element types
+    # must not hit `sizeof`.
+    A = Real[4 1; 1 3]
+    @test Matrix(Jabr.lu(A)) ≈ A rtol = 1e-12
+    @test Matrix(Jabr.qr(A)) ≈ A rtol = 1e-12
+    @test Matrix(Jabr.cholesky(A)) ≈ A rtol = 1e-12
+end
+
 @testset "dense solves and helpers" begin
     # Determinants: diagonal/permutation references for each factorization.
     for fam in FAMILIES

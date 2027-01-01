@@ -151,9 +151,11 @@ Dense factorizations (workspace, multi-threaded):
 | `eigen_sym(ws, a, values, vectors, upper, herm, threads, info)` | dense symmetric/Hermitian eigenpairs; `values` gets a real `n`-vector, `vectors` is an optional column-major `n×n` output |
 | `eigen_general(ws, a, values, vectors, threads, info)` | dense general eigenpairs (complex scalar types, and real `f32`/`f64` with complex `jabr_c32`/`jabr_c64` outputs); `vectors` may be NULL for eigenvalues only |
 | `svd_factor(ws, a, u, s, vt, full, threads, info)` | dense SVD; `s` gets real `min(rows, cols)` singular values, `u`/`vt` are optional column-major outputs (`full` selects full or thin factors) |
+| `ldlt_factor_compact_0b` / `_1b(ws, a, l, ddiag, dsub, perm, block2, upper, herm, check, threads, info)` | pivoted LDLᵀ returning `D` as `ddiag` (diagonal) and `dsub` (lower off-diagonal `D[i+1,i]` of each 2×2 block, zero elsewhere) instead of a dense `d`; `f32`/`f64`/`c32`/`c64` never form an n×n D, other types use an n×n scratch internally (the Julia package uses it; the other language bindings still call the dense `ldlt_factor`) |
 
 Factor inputs may be row- or column-major; factor outputs `l`, `d` and `out`
-must be column-major and must not overlap `a`. Spectral outputs (`vectors`,
+must be column-major and must not overlap `a` (nor may the compact LDLT
+`ddiag`/`dsub` arrays, which are zeroed before `a` is read). Spectral outputs (`vectors`,
 `u`, `vt`) are column-major; passing NULL for `vectors` (or both `u` and
 `vt`) computes only eigenvalues/singular values. `piv`/`perm` are 1-based in the
 `_1b` entry points and 0-based in `_0b`; `info` is a `size_t *` receiving the

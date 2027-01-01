@@ -323,6 +323,67 @@ end
     end
 end
 
+@testset "Workspace sizes do not depend on the runtime AVX-512 flag" begin
+    # A Workspace can be built before `__init__` sets `_HAS_AVX512` (e.g. at
+    # precompile time) and then used on an AVX-512 host, so its sizes must
+    # already fit the widest packed panels.
+    old = JB._HAS_AVX512[]
+    sizes(flag) =
+        try
+            JB._HAS_AVX512[] = flag
+            [
+                JB._b_need(T, mt) for T in (Float64, Float32, ComplexF64, ComplexF32) for
+                mt in (1, 3, 8)
+            ]
+        finally
+            JB._HAS_AVX512[] = old
+        end
+    @test sizes(false) == sizes(true)
+    for T in (Float64, Float32), mt in (1, 8)
+        @test JB._b_need(T, mt) >= JB._kc_bpack(T) * (JB._nc_bpack(T) + mt * JB._bpnr(T))
+        @test JB._b_need(T, mt) >= JB._kcp(T) * mt * JB._tri_segcols(T)
+    end
+end
+
+@testset "Direct NN GEMM stages B with a power-of-two leading dimension" begin
+    # A 4 KiB row stride hits L1 set conflicts; the direct path copies B to
+    # the workspace with a padded stride and must agree with the reference
+    # for serial and threaded calls. The shape is large enough to skip the
+    # small-matrix fast path and to make threaded calls split B into staged
+    # column panels per worker (`_direct_gemm_threaded_staged!`); m and n
+    # leave row and column tails after the 9-row / full-panel tiles.
+    for T in (Float64, Float32)
+        ldb = T === Float64 ? 512 : 1024
+        m, n, k = 200, 232, 64
+        A = rand_vec(T, m * k, 272)
+        B = rand_vec(T, k * ldb, 273)
+        C0 = rand_vec(T, m * n, 274)
+        Cs = map((1, 2, 4)) do nt
+            C = copy(C0)
+            JB.gemm!(
+                JB.Workspace(T, nt),
+                C,
+                n,
+                A,
+                k,
+                B,
+                ldb,
+                m,
+                n,
+                k,
+                T(1.25),
+                T(-0.5);
+                threads=nt,
+            )
+            C
+        end
+        @test all(==(Cs[1]), Cs)
+        Cref = copy(C0)
+        ref_gemm!(Cref, n, A, k, B, ldb, m, n, k, T(1.25), T(-0.5))
+        @test isapprox(Cs[1], Cref; rtol=sqrt(eps(T)))
+    end
+end
+
 @testset "Packed-B direct-A GEMM is bitwise identical across thread counts" begin
     # Above the direct-kernel work limit, the real GEMM path packs B and reads
     # A directly. Its rounding must not depend on the worker partition or
@@ -345,8 +406,8 @@ end
         (Float32, 512, 505, 1100),
         (Float64, 128, 2101, 600),
         (Float32, 128, 2063, 1100),
-        (Float64, 6007, 4 * JB._nr(Float64) + 3, 1100),
-        (Float32, 6007, 4 * JB._nr(Float32) + 5, 1100),
+        (Float64, 6007, 4 * JB._bpnr(Float64) + 3, 1100),
+        (Float32, 6007, 4 * JB._bpnr(Float32) + 5, 1100),
     )
         @test m * n * k > JB._direct_work_limit(T)
         # One workspace per thread count (they differ in size; the result must
@@ -409,7 +470,7 @@ end
     # as panels and enough rows must split rows (less work per worker than
     # one full-height column group per panel).
     for T in (Float64, Float32)
-        npmax = JB._nc_bpack(T) ÷ JB._nr(T)
+        npmax = JB._nc_bpack(T) ÷ JB._bpnr(T)
         @test npmax >= 4
         nfail = 0
         for nw in 1:64, panels in 1:npmax, rowtiles in (1, 3, 1000)

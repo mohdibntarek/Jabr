@@ -599,7 +599,7 @@ function _s_general_eigen_real(
     C = Complex{R}
     wC = _dense_factor_workspace(A, C, nothing, threads)
     if n == 0
-        return EigenFactor(C[], _factor_alloc_like(A, C, 0, 0), false, 0)
+        return EigenFactor(C[], _tight_alloc_like(A, C, 0, 0), false, 0)
     end
     scale = zero(R)
     @inbounds for j in 1:n, i in 1:n
@@ -611,7 +611,7 @@ function _s_general_eigen_real(
     end
     if iszero(scale)
         vals = zeros(C, n)
-        vecs = _factor_alloc_like(A, C, n, n)
+        vecs = _tight_alloc_like(A, C, n, n)
         @inbounds for j in 1:n, i in 1:n
             vecs[i, j] = i == j ? one(C) : zero(C)
         end
