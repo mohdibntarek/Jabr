@@ -43,4 +43,30 @@ function __init__()
     return nothing
 end
 
+# Precompile workload: the real direct/packed GEMM kernels (unrolled register
+# tiles per transpose flag, alpha mode and ISA) take 10-40 s to compile, so a
+# first GEMM would otherwise stall for that long. Every branch of the GEMM core
+# is compiled statically, so one small serial product per real type caches all
+# of them in the package image (native code is shared by every entry point).
+# The `precompile_workload = false` preference skips it (faster precompiles
+# while developing, slow first GEMM).
+const _PREF_PRECOMPILE_WORKLOAD = let
+    v = @load_preference("precompile_workload", true)
+    v isa Bool || push!(
+        _PREF_ERRORS,
+        "Jabr preference `precompile_workload` must be a Bool; got $(repr(v)) (treated as true)",
+    )
+    v !== false
+end
+if _PREF_PRECOMPILE_WORKLOAD && ccall(:jl_generating_output, Cint, ()) == 1
+    let
+        for T in (Float64, Float32)
+            A = ones(T, 8, 4)
+            B = ones(T, 4, 8)
+            C = zeros(T, 8, 8)
+            gemm!(C, A, B, one(T), zero(T); threads=1)
+        end
+    end
+end
+
 end # module Jabr

@@ -90,6 +90,7 @@ zig_types = ["f32", "f64"]
 |---|---|---|---|
 | `compile_zig` | `Bool` | `false` | Run `zig build lib -Dtypes=<zig_types>` in `native/` automatically when `libjabr` is missing, stale, or built for a different type list. Each type set is built into its own directory, `native/zig-out/prefs/<types>/`. |
 | `zig_types` | array of strings | `["f32", "f64"]` | Scalar types compiled into `libjabr`: `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `"all"`. |
+| `precompile_workload` | `Bool` | `true` | Compile the Float32/Float64 GEMM kernels while `Jabr` precompiles (about a minute longer precompile and a larger package image), so the first GEMM does not spend 10-40 s compiling them. Set `false` for faster precompiles while developing Jabr. |
 
 Preferences are compile-time settings read when `Jabr` is precompiled, so
 write the file before `using Jabr` / `Pkg.precompile()`. Changing them after

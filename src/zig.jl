@@ -196,7 +196,7 @@ _sources_stamp() = (_sources_checksum(), _sources_manifest())
 function _lib_is_fresh(prefix::AbstractString, types::Vector{String})
     isfile(_lib_in(prefix)) || return false
     built = try
-        Jabr._normalize_zig_types(read(_types_record(prefix), String))
+        Jabr._normalize_zig_types(read(_types_record(prefix), String); empty_all=true)
     catch
         return false
     end

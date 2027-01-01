@@ -46,6 +46,12 @@ end
     @test Cp == [1 6; 2 7; 3 8]
     @test_throws DimensionMismatch fam.RowMajorMatrix(buf, 4, 4)
     @test_throws DimensionMismatch fam.RowMajorMatrix(buf, 2, 3; ld=2)
+    # The span must fit in the vector itself, not just in its backing
+    # Memory (#123): a short view would read/write past its end.
+    @test_throws DimensionMismatch fam.ColMajorMatrix(view(buf, 1:4), 3, 2)
+    @test_throws DimensionMismatch fam.RowMajorMatrix(view(buf, 3:6), 2, 3)
+    @test_throws DimensionMismatch fam.ColMajorMatrix(view(buf, 1:6), 3, 2; ld=4)
+    @test fam.ColMajorMatrix(view(buf, 2:7), 3, 2) == [2 5; 3 6; 4 7]
     # Uninitialized and similar.
     U = fam.RowMajorMatrix{Float32}(undef, 3, 2)
     @test size(U) == (3, 2) && eltype(U) == Float32 && layout(U) === RowMajor()

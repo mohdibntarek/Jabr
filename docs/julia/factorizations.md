@@ -43,14 +43,27 @@ clash with Julia `LinearAlgebra`):
 
 In-place variants `Jabr.cholesky!`, `Jabr.ldlt!`, `Jabr.lu!`, `Jabr.qr!` and
 `Jabr.lq!` write the compact factor back into the input matrix and return the
-factorization. `uplo` selects the triangle read from a dense matrix
-(`:U` default, or `:L`); wrapping `A` in `Jabr.symmetric`, `Jabr.hermitian`,
-or their Julia `LinearAlgebra` counterparts (or using a packed symmetric/Hermitian
-matrix) uses the wrapper's triangle and symmetry. A plain dense matrix is read
-as Hermitian by `cholesky`; for `eigen`/`eigvals` a plain matrix uses the
-general (non-Hermitian) solver unless `hermitian=true` is passed or it is
-wrapped in `symmetric`/`hermitian`. Cholesky needs a Hermitian matrix: a
+factorization. Wrapping `A` in `Jabr.symmetric`, `Jabr.hermitian`, or their
+Julia `LinearAlgebra` counterparts (or using a packed symmetric/Hermitian
+matrix) uses the wrapper's triangle and symmetry; a triangular view
+(`Jabr.upper`/`lower`, `UpperTriangular`, ...) uses its stored triangle (read
+as Hermitian; `ldlt` of a complex triangular view throws, since a triangle
+does not say whether it is symmetric or Hermitian). A plain dense matrix is
+never reinterpreted from one triangle: `cholesky` requires it to be Hermitian
+(real symmetric) by value, and `ldlt`/`bunchkaufman` Hermitian or complex
+symmetric by value (as `LinearAlgebra.bunchkaufman`), otherwise they throw an
+`ArgumentError` suggesting a `hermitian`/`symmetric` wrapper (`uplo` then has
+no effect, since both triangles agree). Cholesky needs a Hermitian matrix: a
 complex *symmetric* wrapper throws `ArgumentError` (use `Jabr.ldlt` instead).
+For `eigen`/`eigvals` a plain matrix uses the general (non-Hermitian) solver
+unless `hermitian=true` is passed (then `uplo` picks the triangle read) or it
+is wrapped in `symmetric`/`hermitian`.
+
+The dense factorizations divide by pivots, so an integer (or `Bool`) element
+type throws an `ArgumentError`: convert explicitly (`float.(A)`); rational and
+other field types are factored exactly. (`A \ b` and triangular solves on
+integer matrices compute in the division type, `Float64`, as in
+`LinearAlgebra`.)
 
 The `threads` keyword controls the trailing BLAS-3 updates and solves. Passing
 a `Jabr.JuliaBlas3.Workspace` or `Jabr.Zig.Workspace` via `ws` reuses an
@@ -142,13 +155,19 @@ the row/column permutation sign and the sign of each nontrivial Householder
 reflection. `logabsdet`/`logdet` sum the logarithms of the pivot terms, so
 they stay finite when the determinant itself over- or underflows.
 
-With `check=true` (the default), a non-positive (or NaN) Cholesky pivot
-throws `Jabr.PosDefException(info)`, and a zero LU pivot or a zero/NaN LDLT
+With `check=true` (the default), a non-positive, NaN or infinite Cholesky
+pivot throws `Jabr.PosDefException(info)`, and a zero LU pivot or a zero/NaN LDLT
 pivot throws `Jabr.SingularException(info)`. These exception types are not
 exported (they would clash with Julia `LinearAlgebra`'s), so refer to them
 qualified. With `check=false` the factorization returns
 the partial factor and records the first bad 1-based pivot in `F.info`;
-`Jabr.issuccess(F)` is `info == 0`.
+`Jabr.issuccess(F)` is `info == 0`. Solving with such a failed factor
+(`F \ b`, `Jabr.ldiv!`, `Jabr.solve!`) throws the same exception instead of
+returning a meaningless solution. `det`/`logabsdet`/`logdet` of a failed
+Cholesky factor throw `PosDefException`, and of a failed unpivoted LDLᵀ factor
+an `ArgumentError` (their pivots are those of a partial factorization of a
+possibly nonsingular matrix); a failed LU or Bunch–Kaufman factor has an
+exactly zero pivot column, so its determinant is available and zero.
 
 ## Solving dense matrices with `\`
 
@@ -180,10 +199,11 @@ x = colmajor(A) \ [1.0, 4.0]
   1×1/2×2 `D` blocks directly (no dense n×n `D`), other scalars through a
   dense scratch `D`.
 - **LU**: partial pivoting. For `Float32`/`Float64`/`ComplexF32`/
-  `ComplexF64` with `m >= n`, a fully recursive column split (TRSM/GEMM
-  updates, threaded row interchanges) over the whole matrix; wide and
-  generic-scalar inputs use blocked right-looking panels with GEMM trailing
-  updates.
+  `ComplexF64`, a fully recursive column split (TRSM/GEMM updates, threaded
+  row interchanges) over the whole matrix; a wide matrix factors its leading
+  square block that way and solves the remaining columns against its unit
+  lower factor. Generic-scalar inputs use blocked right-looking panels with
+  GEMM trailing updates.
 - **QR**: blocked compact-WY Householder with GEMM trailing updates; column
   pivoting uses a blocked Businger–Golub panel (downdated norms plus a
   compact trailing GEMM update), matching the pivoted-product surface.
@@ -268,8 +288,14 @@ integer or rational (real or complex) element type throws an `ArgumentError`
 instead of failing mid-factorization; unlike `LinearAlgebra`, such a matrix is
 not promoted implicitly, so convert it with `float.(A)`. A finite matrix whose
 factorization still overflows (entries near `floatmax`, or an unpivoted
-LDLᵀ/subnormal pivot whose multipliers overflow) throws an `OverflowError`
-rather than returning a factor that solves to `NaN`.
+LDLᵀ/subnormal pivot or Bunch–Kaufman 2×2 block whose multipliers overflow)
+throws an `OverflowError` rather than returning a factor that solves to
+`NaN`. The Bunch–Kaufman 2×2
+pivot blocks are scaled before their determinant is formed (as LAPACK's
+`sytf2`), so a well-conditioned indefinite matrix with entries of any finite
+magnitude factors correctly. The `shift` keyword must be finite and
+nonnegative on every path, and it is converted to the matrix's element type:
+a `Float32` matrix keeps a `Float32` factor.
 
 `Jabr.issuccess(F)` (and `LinearAlgebra.issuccess`) is `true` for every
 returned sparse factor except a Bunch–Kaufman LDLᵀ factor of an exactly

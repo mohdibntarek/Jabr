@@ -123,6 +123,14 @@ function LA.mul!(C::StridedVector, A::_Ours, x::StridedVector, α::Number, β::N
     return Jabr.mul!(C, A, x, α, β)
 end
 
+# A view of a Zig matrix as the destination (e.g. with a permuted index, which
+# is not a `StridedMatrix`) runs on Jabr too: the Zig kernels or an error.
+function LA.mul!(
+    C::Jabr._ZigSub, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number
+)
+    return Jabr.mul!(C, A, B, α, β)
+end
+
 # A Zig vector result (`A * x` through LinearAlgebra's generic `*`) runs on
 # Jabr (the Zig kernels, or an error) rather than LinearAlgebra's loops.
 function LA.mul!(

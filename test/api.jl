@@ -980,3 +980,24 @@ end
         @test take!(ok)
     end
 end
+
+@testset "Review round 5: aliasing and Zig-view destinations" begin
+    # `conjview` shares its parent's storage: `mul!` must see the alias (#124).
+    C = ComplexF64[1 + im 2; 3 4 - im]
+    @test Base.mightalias(C, Jabr.conjview(C))
+    @test_throws ArgumentError Jabr.mul!(C, Jabr.conjview(C), ones(ComplexF64, 2, 2))
+    @test C == ComplexF64[1 + im 2; 3 4 - im]
+    if Jabr.Zig.isavailable(Float64)
+        # A non-strided view of a Zig matrix as `mul!` destination runs on
+        # Jabr (which throws: no Zig kernel takes it), not LinearAlgebra's
+        # generic code (#67); a contiguous view still takes the Zig kernel.
+        A = Jabr.Zig.ColMajorMatrix([1.0 2; 3 4])
+        B = Jabr.Zig.ColMajorMatrix([5.0 6; 7 8])
+        Z = Jabr.Zig.ColMajorMatrix(zeros(2, 2))
+        @test_throws ArgumentError mul!(view(Z, [2, 1], :), A, B)
+        @test_throws ArgumentError mul!(view(Z, [2, 1], :), A, B, 1.0, 0.0)
+        @test iszero(Matrix(Z))
+        mul!(view(Z, 1:2, :), A, B)
+        @test Matrix(Z) == [1.0 2; 3 4] * [5.0 6; 7 8]
+    end
+end
