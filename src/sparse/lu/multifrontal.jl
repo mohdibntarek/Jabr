@@ -461,6 +461,28 @@ function multifrontal_lu(
         max_width=max_width,
         enabled=_resolve_parallel(parallel),
     )
+    # Row-permute so the diagonal blocks hold the diagonal of `A₀[:, q]`
+    # (see `_within_rowperm_lu`).
+    return _within_rowperm_lu(A, q) do Ar
+        return _multifrontal_lu_within(
+            Ar, tol, q; supernode_min=supernode_min, parallel=parallel, max_width=max_width
+        )
+    end
+end
+
+# Legacy dense-front multifrontal LU with pivoting confined to each supernode's
+# diagonal block (`pivot = :within`).
+function _multifrontal_lu_within(
+    A::SparseMatrixCSC,
+    tol::Real,
+    q::Vector{Int};
+    supernode_min::Int=16,
+    parallel=false,
+    max_width::Int=_lu_supernode_cap(size(A, 1)),
+)
+    n = size(A, 1)
+    T = eltype(A)
+    full = false
 
     parent = etree_ata(A)          # column etree of AᴴA
     pos, subsize = _etree_pos(parent)
@@ -615,45 +637,48 @@ function multifrontal_lu(
                 lwork += ws * ws * ws
             end
             nt = lwork >= (1 << 18) ? min(Threads.nthreads(), nlev) : 1
+            # Too little work to thread: run *every* supernode of the level
+            # serially (processing only `level[1]` silently dropped the rest).
             if nt <= 1
-                s = level[1]
-                empty!(piv_rows)
-                empty!(piv_cols)
-                _mf_lu_supernode!(
-                    s,
-                    A,
-                    At,
-                    parent,
-                    pos,
-                    subsize,
-                    leftmost,
-                    rows_by_pos,
-                    sup_first,
-                    sup_last,
-                    childrensup,
-                    contrib,
-                    extrows,
-                    ccols,
-                    p,
-                    pinv,
-                    piv_rows,
-                    piv_cols,
-                    cpos_s[1],
-                    rpos_s[1],
-                    cmark_s[1],
-                    rmark_s[1],
-                    Lr,
-                    Lc,
-                    Lv,
-                    Ur,
-                    Uc,
-                    Uv,
-                    full,
-                    tol,
-                    true,
-                )
-                @inbounds for q in eachindex(piv_rows)
-                    pinv[piv_rows[q]] = piv_cols[q]
+                for s in level
+                    empty!(piv_rows)
+                    empty!(piv_cols)
+                    _mf_lu_supernode!(
+                        s,
+                        A,
+                        At,
+                        parent,
+                        pos,
+                        subsize,
+                        leftmost,
+                        rows_by_pos,
+                        sup_first,
+                        sup_last,
+                        childrensup,
+                        contrib,
+                        extrows,
+                        ccols,
+                        p,
+                        pinv,
+                        piv_rows,
+                        piv_cols,
+                        cpos_s[1],
+                        rpos_s[1],
+                        cmark_s[1],
+                        rmark_s[1],
+                        Lr,
+                        Lc,
+                        Lv,
+                        Ur,
+                        Uc,
+                        Uv,
+                        full,
+                        tol,
+                        true,
+                    )
+                    @inbounds for q in eachindex(piv_rows)
+                        pinv[piv_rows[q]] = piv_cols[q]
+                    end
                 end
             else
                 pinv_read = copy(pinv)
@@ -791,7 +816,7 @@ end
 # Symmetric scaling R·A·R preserving exact equality of mirrored entries.
 function _scale_matrix_symmetric(A::SparseMatrixCSC, R)
     nzval = similar(A.nzval)
-    @inbounds for j in 1:A.n
+    @inbounds for j in 1:(A.n)
         rj = R[j]
         for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             nzval[p] = A.nzval[p] * (R[A.rowval[p]] * rj)

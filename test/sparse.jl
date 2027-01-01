@@ -42,6 +42,63 @@ end
     @test istril(A) == false && istriu(A) == false
     @test issymmetric(A) && ishermitian(A)
     @test_throws DimensionMismatch Jabr.SparseMatrixCSC([1], [1], [1.0], 2, 3) * ones(2)
+    # structural validation: duplicates/out-of-range indices throw
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(2, 2, [1, 3, 3], [1, 1], [1.0, 2.0])
+    # unsorted rows are sorted (values permuted with them); duplicates found
+    # after sorting throw
+    U = Jabr.SparseMatrixCSC(3, 1, [1, 3], [3, 1], [30.0, 10.0])
+    @test U.rowval == [1, 3] && U.nzval == [10.0, 30.0]
+    @test Matrix(U) == reshape([10.0, 0.0, 30.0], 3, 1)
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(
+        3, 1, [1, 4], [2, 1, 2], [1.0, 2.0, 3.0]
+    )
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(2, 2, [1, 2, 3], [1, 3], [1.0, 2.0])
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(2, 2, [1, 3, 2], [1, 2], [1.0, 2.0])
+    @test_throws ArgumentError Jabr.SparseMatrixCSC([1, 3], [1, 1], [1.0, 2.0], 2, 2)
+    @test_throws ArgumentError Jabr.SparseMatrixCSC([1, 1], [1, 3], [1.0, 2.0], 2, 2)
+    @test Matrix(Jabr.SparseMatrixCSC([1, 1], [1, 1], [1.0, 2.0], 2, 2)) == [3.0 0; 0 0]
+    # factorize forwards keywords; invalid LU pivot strategies throw everywhere
+    b = collect(1.0:9.0)
+    @test Matrix(A) * (Jabr.factorize(A; ordering=:natural) \ b) ≈ b
+    @test Matrix(A) * (LinearAlgebra.factorize(A; ordering=:natural) \ b) ≈ b
+    G = Jabr.SparseMatrixCSC(
+        Matrix(A) + [i == 1 && j == 9 ? 0.5 : 0.0 for i in 1:9, j in 1:9]
+    )
+    @test Matrix(G) * (Jabr.factorize(G; method=:klu) \ b) ≈ b
+    @test_throws ArgumentError Jabr.factorize(
+        Jabr.SparseMatrixCSC([1.0 0; 1 1]); method=:klu
+    )
+    @test_throws ArgumentError Jabr.lu(G; pivot=:partial)
+end
+
+@testset "sparse frontal regressions" begin
+    # `pivot = :within` with a fill-reducing column order: the diagonal blocks
+    # must hold the diagonal of A[:, q] (used to throw SingularException).
+    A = _sparse_lap2(8)
+    M = Matrix(A)
+    M[1, 2] -= 0.3
+    M[2, 1] += 0.3
+    S = Jabr.SparseMatrixCSC(M)
+    b = collect(1.0:size(M, 1))
+    nn = size(M, 1)
+    shuffled = [mod(7k, nn) + 1 for k in 0:(nn - 1)]  # 7 is coprime with 64
+    for m in (:multifrontal, :supernodal), pq in (reverse(1:nn), shuffled)
+        F = Jabr.lu(S; method=m, pivot=:within, perm=collect(pq))
+        @test M * (F \ b) ≈ b
+        @test Matrix(F.L) * Matrix(F.U) ≈ (F.R .* M .* F.C')[F.p, F.q]
+    end
+    # non-isbits scalars: no reads of uninitialized front/product entries
+    n = 40
+    Bm = [BigFloat(sin(3i + j) * (mod(i * j, 5) == 0)) for i in 1:n, j in 1:n]
+    H = Bm + Bm'
+    for i in 1:n
+        H[i, i] += isodd(i) ? 3 : -3
+    end
+    bb = BigFloat.(1:n)
+    @test H * (Jabr.ldlt(Jabr.SparseMatrixCSC(H); method=:bunch_kaufman_supernodal) \ bb) ≈
+        bb
+    G = Jabr.SparseMatrixCSC(Bm + 2I)
+    @test (Bm + 2I) * (Jabr.qr(G; method=:dense) \ bb) ≈ bb
 end
 
 @testset "sparse Cholesky methods" begin

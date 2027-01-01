@@ -1668,6 +1668,10 @@ function lu_factorize(
     ordering=nothing,
     perm=nothing,
 )
+    # Validate `pivot` for every method (only the frontal backends consume it)
+    # so a misspelled strategy is never silently ignored.
+    (pivot === :full || pivot === :within) ||
+        throw(ArgumentError("unknown pivoting strategy :$pivot (use :full or :within)"))
     blas = _resolve_blas(blas)
     if method == :dense
         n = size(A, 1)

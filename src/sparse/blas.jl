@@ -407,8 +407,14 @@ function _generic_mul!(C, A, B, α, β)
                 b = B isa AbstractVector ? B[l] : B[l, j]
                 s += a * b
             end
-            old = C isa AbstractVector ? C[i] : C[i, j]
-            v = iszero(β) ? α * s : α * s + β * old
+            # β == 0 must not read `C` (BLAS semantics): it may be
+            # uninitialized, which for non-isbits scalars (`BigFloat`) is an
+            # undefined reference.
+            v = if iszero(β)
+                α * s
+            else
+                α * s + β * (C isa AbstractVector ? C[i] : C[i, j])
+            end
             if C isa AbstractVector
                 C[i] = v
             else

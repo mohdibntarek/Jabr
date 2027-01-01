@@ -292,7 +292,8 @@ function _kkt_paired_perm_uncached(S::SparseMatrixCSC)
             fillp[gi] += 1
         end
     end
-    G = SparseMatrixCSC(nv, nv, gptr, grow, fill(1.0, nnzg))
+    # Parallel original edges may map to the same group pair: deduplicate.
+    G = _csc_pattern_dedup(nv, nv, gptr, grow)
     pg = amd(G)
     perm = Vector{Int}(undef, n)
     pos = 0
@@ -431,9 +432,8 @@ function _lu_order(S::SparseMatrixCSC, nfill::Int=_lu_natfill(S))
     return _fill_of(n, G.colptr, G.rowval, p) < nfill ? p : nat
 end
 
-# Pattern of `A ∪ A'` as a CSC whose columns may contain duplicated rows
-# (O(nnz), no per-column sort). Only valid as input to routines that deduplicate
-# via a stamp array (`symbolic`).
+# Pattern of `A ∪ A'` as a CSC (O(nnz): mirrored entries are deduplicated with
+# a stamp array, since a CSC never stores duplicate rows).
 function _sympattern_dirty(A::SparseMatrixCSC)
     n = A.n
     rowcnt = zeros(Int, n)
@@ -462,5 +462,5 @@ function _sympattern_dirty(A::SparseMatrixCSC)
             fillptr[i] += 1
         end
     end
-    return SparseMatrixCSC(n, n, colptr, rowval, ones(Float64, colptr[n + 1] - 1))
+    return _csc_pattern_dedup(n, n, colptr, rowval)
 end

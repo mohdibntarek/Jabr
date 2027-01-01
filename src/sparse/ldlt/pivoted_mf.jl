@@ -416,8 +416,14 @@ function _pivoted_mf_core!(
             # avoids a nested SubArray layer on every scalar front access while
             # preserving the strided leading dimension (`size(Fbuf, 1)`).
             F = Fbuf
+            # Only the lower triangle is meaningful, but the blocked trailing
+            # update (`_pivoted_tri_block!`) multiplies into full square
+            # diagonal blocks, reading their upper triangle: for non-isbits
+            # scalars (e.g. `BigFloat`) an unset entry is an undefined
+            # reference (segfault under `@inbounds`), so zero the whole front.
+            full_front = !isbitstype(T)
             @inbounds for jj in 1:P
-                @simd for ii in jj:P
+                @simd for ii in (full_front ? 1 : jj):P
                     F[ii, jj] = zero(T)
                 end
             end

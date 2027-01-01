@@ -105,11 +105,10 @@ end
 function _load_external_selector(path::String)
     lock(_EXTERNAL_SELECTOR_LOCK) do
         if _EXTERNAL_SELECTOR_PATH[] != path
-            _EXTERNAL_SELECTOR_MODEL[] = try
-                isfile(path) ? load_selector_model(path) : nothing
-            catch
-                nothing
-            end
+            isfile(path) ||
+                throw(ArgumentError("JABR_CHOLESKY_SELECTOR: model file not found: $path"))
+            # A corrupt artifact throws here instead of silently falling back.
+            _EXTERNAL_SELECTOR_MODEL[] = load_selector_model(path)
             _EXTERNAL_SELECTOR_PATH[] = path
         end
         return _EXTERNAL_SELECTOR_MODEL[]
