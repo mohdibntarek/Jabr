@@ -621,7 +621,10 @@ end
 
 # Every solve entry point gathers the RHS with `@inbounds`, so the row count
 # must be validated first.
+# The solves index the right-hand side with 1-based indices under `@inbounds`:
+# offset axes are rejected (as `LinearAlgebra`'s `require_one_based_indexing`).
 @inline function _check_rhs_rows(n::Int, b::AbstractVecOrMat)
+    Base.require_one_based_indexing(b)
     size(b, 1) == n || throw(DimensionMismatch("RHS has $(size(b, 1)) rows; expected $n"))
     return nothing
 end
@@ -1583,6 +1586,7 @@ function _qr_rthresh(F::QrFactor, rtol::Real)
 end
 
 function _qr_solve_alloc(F::QrFactor, b::AbstractVector)
+    Base.require_one_based_indexing(b)
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the QR factor"
@@ -1613,6 +1617,7 @@ function ldiv!(F::QrFactor, B::AbstractMatrix; parallel=:auto)
 end
 
 function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
+    Base.require_one_based_indexing(B)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B,1)) rows; expected $(F.m)"))
     T2 = promote_type(eltype(F), eltype(B))
@@ -2027,7 +2032,7 @@ function _bk_singular_pivot(F::LdltBunchKaufmanFactor)
     k = 1
     @inbounds while k <= length(D)
         if F.block2[k]
-            iszero(D[k] * D[k + 1] - abs2(F.Dsub[k])) && return k
+            iszero(_bk2_scaled(D[k], F.Dsub[k], D[k + 1])[5]) && return k
             k += 2
         else
             iszero(D[k]) && return k
@@ -2146,15 +2151,12 @@ function _solve_bk_ldlt!(F::LdltBunchKaufmanFactor, bp::AbstractVector)
                 bp[k] /= F.Ddiag[k]
                 k += 1
             else
-                a = F.Ddiag[k]
-                b = F.Dsub[k]
-                c = F.Ddiag[k + 1]
-                det = a * c - abs2(b)
-                detinv = inv(det)
+                # Scaled, overflow-safe 2×2 solve (see `_bk2_scaled`).
+                s2, a_s, b_s, c_s, dets = _bk2_scaled(F.Ddiag[k], F.Dsub[k], F.Ddiag[k + 1])
                 yk = bp[k]
                 yk1 = bp[k + 1]
-                bp[k] = (c * yk - conj(b) * yk1) * detinv
-                bp[k + 1] = (a * yk1 - b * yk) * detinv
+                bp[k] = ((c_s * yk - conj(b_s) * yk1) / s2) / dets
+                bp[k + 1] = ((a_s * yk1 - b_s * yk) / s2) / dets
                 k += 2
             end
         end

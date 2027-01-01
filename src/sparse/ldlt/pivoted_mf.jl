@@ -480,7 +480,9 @@ function _pivoted_mf_core!(
                     rmax = ifelse(t > rmax, t, rmax)
                 end
                 thr = convert(RT, _PIVOTED_PIVOT_THRESHOLD)
-                one_by_one = abs(a) >= thr * rmax
+                # A zero pivot only for a zero column: `thr·rmax` underflows to
+                # zero for a tiny (subnormal) `rmax`.
+                one_by_one = abs(a) >= thr * rmax && (!iszero(a) || iszero(rmax))
                 r = 0
                 if !one_by_one
                     @inbounds for i in (k + 1):P
@@ -519,7 +521,8 @@ function _pivoted_mf_core!(
                             t = abs(ycol[i])
                             t > σ && (σ = t)
                         end
-                        if abs(ucol[k]) * σ >= thr * rmax * rmax
+                        # `!iszero`: `thr·rmax²/σ` can underflow to zero.
+                        if !iszero(ucol[k]) && abs(ucol[k]) >= thr * rmax * (rmax / σ)
                             one_by_one = true
                         elseif abs(ycol[k + 1]) >= thr * σ
                             # 1×1 pivot on the partner: move it to position k.
@@ -589,9 +592,10 @@ function _pivoted_mf_core!(
                         a = T(real(ucol[k]))
                         b = ucol[k + 1]
                         c = T(real(ycol[k + 1]))
-                        det = a * c - abs2(b)
-                        iszero(det) && throw(SingularException(next_pos))
-                        detinv = inv(det)
+                        # Scaled, overflow-safe block inverse (`_bk2_scaled`).
+                        s2, a_s, b_s, c_s, dets = _bk2_scaled(a, b, c)
+                        iszero(dets) && throw(SingularException(next_pos))
+                        w2 = _bk2_detinv(s2, dets)
                         pos = next_pos
                         next_pos += 2
                         v1 = vars[k]
@@ -617,8 +621,7 @@ function _pivoted_mf_core!(
                         @inbounds for i in (k + 2):P
                             xi = ucol[i]
                             yi = ycol[i]
-                            l1 = (c * xi - b * yi) * detinv
-                            l2 = (a * yi - conj(b) * xi) * detinv
+                            l1, l2 = _bk2_mult(xi, yi, s2, a_s, b_s, c_s, dets, w2)
                             Lp[i, t1] = l1
                             Lp[i, t2] = l2
                             Wp[i, t1] = l1 * a + l2 * b

@@ -45,6 +45,22 @@ function _solve_lower!(L::SparseMatrixCSC, b::AbstractVector)
     return b
 end
 
+# In-place triangular solves throw `SingularException` before the right-hand
+# side is modified (the substitutions detect a zero pivot only on reaching it,
+# leaving `b`, or the earlier columns of `B`, overwritten).
+function _check_tri_nonsingular(C::SparseMatrixCSC, lower::Bool)
+    cp = C.colptr
+    rv = C.rowval
+    nz = C.nzval
+    @inbounds for j in 1:(C.n)
+        lo = cp[j]
+        hi = cp[j + 1] - 1
+        q = lower ? lo : hi
+        (lo <= hi && rv[q] == j && !iszero(nz[q])) || throw(SingularException(j))
+    end
+    return nothing
+end
+
 # Backward substitution U x = b (U upper-triangular, non-unit diagonal).
 function _solve_upper!(U::SparseMatrixCSC, b::AbstractVector)
     U = _csc_form(U)
@@ -248,22 +264,52 @@ function ldiv!(A::SparseMatrixCSC, b::AbstractVector)
     m, n = size(A)
     if m == n
         if istril(A)
+            # `b` is indexed under `@inbounds`; a singular `A` throws before
+            # `b` is modified.
+            _check_rhs_rows(n, b)
             if istriu(A)
                 d = _sparse_diagonal(A)
+                k = findfirst(iszero, d)
+                k === nothing || throw(SingularException(k))
                 @inbounds for j in 1:n
-                    iszero(d[j]) && throw(SingularException(j))
                     b[j] /= d[j]
                 end
                 return b
             end
-            return _solve_lower!(A, b)
+            C = _csc_form(A)
+            _check_tri_nonsingular(C, true)
+            return _solve_lower!(C, b)
         end
         if istriu(A)
-            return _solve_upper!(A, b)
+            _check_rhs_rows(n, b)
+            C = _csc_form(A)
+            _check_tri_nonsingular(C, false)
+            return _solve_upper!(C, b)
         end
         return ldiv!(factorize(A), b)
     end
     return ldiv!(qr(A), b)
+end
+
+# Matrix RHS: without this method the generic dense `ldiv!(::AbstractMatrix, B)`
+# would densify `A` (an O(n³) solve ignoring its sparse structure).
+function ldiv!(A::SparseMatrixCSC, B::AbstractMatrix)
+    m, n = size(A)
+    if m == n
+        if istril(A) || istriu(A)
+            istril(A) && istriu(A) && return ldiv!(Diagonal(_sparse_diagonal(A)), B)
+            _check_rhs_rows(n, B)
+            C = _csc_form(A)
+            lower = istril(C)
+            _check_tri_nonsingular(C, lower)
+            for c in axes(B, 2)
+                lower ? _solve_lower!(C, view(B, :, c)) : _solve_upper!(C, view(B, :, c))
+            end
+            return B
+        end
+        return ldiv!(factorize(A), B)
+    end
+    return ldiv!(qr(A), B)
 end
 
 # Triangular matrix RHS helpers (solve each column).

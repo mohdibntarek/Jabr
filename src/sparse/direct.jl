@@ -202,7 +202,29 @@ function _normalize_sym(A, upper::Bool, herm::Bool)
     # `_symmetricize`), unless the storage is already the full Hermitian matrix.
     _is_hermitian_full(S) || (S = _tril(S, 0))
     _check_entries(S)
-    return _symmetricize(S)
+    R = _symmetricize(S)
+    return herm ? _real_diagonal(R) : R
+end
+
+# A Hermitian view references only the real part of its diagonal (as
+# `Matrix(hermitian(A))` and `LinearAlgebra.Hermitian`): every backend must
+# see that matrix, not the stored imaginary parts. Copies (never mutates the
+# caller's parent) only when an imaginary part is present.
+_real_diagonal(S::SparseMatrixCSC) = S
+function _real_diagonal(S::SparseMatrixCSC{<:Complex})
+    cp = S.colptr
+    rv = S.rowval
+    nzv = S.nzval
+    found = false
+    @inbounds for j in 1:(S.n), p in cp[j]:(cp[j + 1] - 1)
+        found |= rv[p] == j && !iszero(imag(nzv[p]))
+    end
+    found || return S
+    nz = copy(nzv)
+    @inbounds for j in 1:(S.n), p in cp[j]:(cp[j + 1] - 1)
+        rv[p] == j && (nz[p] = real(nzv[p]))
+    end
+    return SparseMatrixCSC(S.m, S.n, cp, rv, nz)
 end
 _normalize(A::SymmetricView) = _normalize_sym(parent(A), A.upper, false)
 _normalize(A::HermitianView) = _normalize_sym(parent(A), A.upper, true)
@@ -404,15 +426,27 @@ function _symmetricize(S::SparseMatrixCSC)
     return _csc_sort_rows!(n, n, fcp, frow, fval)
 end
 
+# Every `shift` keyword (sparse, dense-backed and `method = :dense` paths
+# alike) must be a finite nonnegative real.
+function _check_shift(ε::Real)
+    (isfinite(ε) && ε >= 0) ||
+        throw(ArgumentError("shift must be finite and nonnegative; got $ε"))
+    return nothing
+end
+
 # Return a copy of `S` with `ε` added to every diagonal entry (inserting a
 # diagonal entry where one is structurally absent). Used to factor the
 # regularized matrix `A + ε*I` without materializing `I`.
+# The shift is a parameter, not data: it is converted to the matrix's real
+# type (a `Float64` shift keeps a `Float32` matrix `Float32`, as the dense
+# paths do) instead of promoting the factorization.
 function _shift_diag(S::SparseMatrixCSC, ε::Real)
-    ε >= 0 || throw(ArgumentError("shift must be nonnegative"))
+    _check_shift(ε)
     iszero(ε) && return S
     S.dense && return _shift_diag(SparseMatrixCSC(Matrix(S)), ε)
     n = S.n
-    Tv = promote_type(eltype(S), typeof(ε))
+    Tv = eltype(S)
+    e = convert(real(Tv), ε)
     # Direct CSC copy that updates existing diagonal slots and inserts missing
     # ones in O(nnz + n) without a COO round-trip/sort.
     cp = S.colptr
@@ -437,13 +471,13 @@ function _shift_diag(S::SparseMatrixCSC, ε::Real)
             r = rv[p]
             if !inserted && r > j
                 orow[pos] = j
-                oval[pos] = Tv(ε)
+                oval[pos] = Tv(e)
                 pos += 1
                 inserted = true
             end
             orow[pos] = r
             if r == j
-                oval[pos] = Tv(nzv[p]) + Tv(ε)
+                oval[pos] = Tv(nzv[p]) + Tv(e)
                 inserted = true
             else
                 oval[pos] = Tv(nzv[p])
@@ -452,7 +486,7 @@ function _shift_diag(S::SparseMatrixCSC, ε::Real)
         end
         if !inserted
             orow[pos] = j
-            oval[pos] = Tv(ε)
+            oval[pos] = Tv(e)
         end
     end
     return _csc_sort_rows!(n, n, outcp, orow, oval)
@@ -825,7 +859,8 @@ triangle or an unsymmetric matrix throws `ArgumentError` (use
 # `shift`
 - `ε ≥ 0` — factor `A + εI` instead of `A` (diagonal regularization). This makes
   the factorization well-posed for singular or nearly singular (semidefinite)
-  matrices; `0` (default) means no shift.
+  matrices; `0` (default) means no shift. A negative or non-finite `ε` throws
+  `ArgumentError`; `ε` is converted to the matrix's (real) element type.
 
 # `ordering`
 - `:auto` (default) — the fill-reducing heuristic: the natural order for a
@@ -925,22 +960,26 @@ function cholesky(
 )
     # `check = false` (as `LinearAlgebra`): a failure returns a
     # `FailedSparseFactor` (`issuccess(F) == false`) instead of throwing.
-    check || return _unchecked(PosDefException, size(A, 1), eltype(A)) do
-        return cholesky(
-            A;
-            check=true,
-            method=method,
-            ordering=ordering,
-            perm=perm,
-            supernode_min=supernode_min,
-            parallel=parallel,
-            tol=tol,
-            shift=shift,
-            relax=relax,
-            relax_fill=relax_fill,
-            blas=blas,
-            _fast=_fast,
-        )
+    # `let`: the closure must not capture variables reassigned below
+    # (they would be boxed, making the function type-unstable).
+    check || return let blas = blas
+        _unchecked(PosDefException, size(A, 1), eltype(A)) do
+            return cholesky(
+                A;
+                check=true,
+                method=method,
+                ordering=ordering,
+                perm=perm,
+                supernode_min=supernode_min,
+                parallel=parallel,
+                tol=tol,
+                shift=shift,
+                relax=relax,
+                relax_fill=relax_fill,
+                blas=blas,
+                _fast=_fast,
+            )
+        end
     end
     A isa SymmetricView && _normalize_sym_check(eltype(A), false)
     mth = _canonical_method(method)
@@ -955,6 +994,7 @@ function cholesky(
         mth == :auto && (mth = :simplicial)
     end
     _check_parallel_method(parallel, mth, _CHOL_PARALLEL, "Cholesky")
+    _check_shift(shift)
     if _fast &&
         mth == :auto &&
         _ZIG_CHOLESKY[] !== nothing &&
@@ -1059,8 +1099,10 @@ function cholesky(
                     Fz === nothing || return Fz
                 end
             end
+            # Capture a single-assignment copy (a captured `M` would be boxed).
+            Md = M
             _with_blas(
-                () -> _blocked_chol_lower!(M, _NB_CHOL, check), _dense_blas_single(blas)
+                () -> _blocked_chol_lower!(Md, _NB_CHOL, check), _dense_blas_single(blas)
             )
             nzval = Vector{eltype(M)}(undef, n * (n + 1) ÷ 2)
             _dense_pack_lower!(nzval, M, n)
@@ -1329,17 +1371,21 @@ function factorize(
     shift::Real=0.0,
     blas=:auto,
 )
-    check || return _unchecked(PosDefException, size(A, 1), eltype(A)) do
-        return factorize(
-            an,
-            A;
-            check=true,
-            method=method,
-            parallel=parallel,
-            tol=tol,
-            shift=shift,
-            blas=blas,
-        )
+    # `let`: the closure must not capture variables reassigned below
+    # (they would be boxed, making the function type-unstable).
+    check || return let blas = blas
+        _unchecked(PosDefException, size(A, 1), eltype(A)) do
+            return factorize(
+                an,
+                A;
+                check=true,
+                method=method,
+                parallel=parallel,
+                tol=tol,
+                shift=shift,
+                blas=blas,
+            )
+        end
     end
     blas = _resolve_blas(blas)
     tol < 0 && throw(ArgumentError("tol must be nonnegative"))
@@ -1474,7 +1520,9 @@ factor an exactly singular matrix (the zero pivots are counted by
 
 # `shift`
 - `ε ≥ 0` — factor `A + εI` instead of `A` (diagonal regularization), e.g. to
-  make a semidefinite matrix well-posed; `0` (default) means no shift.
+  make a semidefinite matrix well-posed; `0` (default) means no shift. A
+  negative or non-finite `ε` throws `ArgumentError`; `ε` is converted to the
+  matrix's (real) element type.
 """
 function ldlt(
     A::Union{
@@ -1493,19 +1541,23 @@ function ldlt(
     relax_fill::Real=0.3,
     blas=:auto,
 )
-    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
-        return ldlt(
-            A;
-            method=method,
-            ordering=ordering,
-            perm=perm,
-            supernode_min=supernode_min,
-            parallel=parallel,
-            shift=shift,
-            relax=relax,
-            relax_fill=relax_fill,
-            blas=blas,
-        )
+    # `let`: the closure must not capture variables reassigned below
+    # (they would be boxed, making the function type-unstable).
+    check || return let blas = blas
+        _unchecked(SingularException, size(A, 1), eltype(A)) do
+            return ldlt(
+                A;
+                method=method,
+                ordering=ordering,
+                perm=perm,
+                supernode_min=supernode_min,
+                parallel=parallel,
+                shift=shift,
+                relax=relax,
+                relax_fill=relax_fill,
+                blas=blas,
+            )
+        end
     end
     _check_parallel_method(parallel, _canonical_method(method), _LDLT_PARALLEL, "LDLᵀ")
     blas = _resolve_blas(blas)
@@ -1530,8 +1582,12 @@ function ldlt(
     shift::Real=0.0,
     blas=:auto,
 )
-    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
-        return ldlt(an, A; method=method, parallel=parallel, shift=shift, blas=blas)
+    # `let`: the closure must not capture variables reassigned below
+    # (they would be boxed, making the function type-unstable).
+    check || return let blas = blas
+        _unchecked(SingularException, size(A, 1), eltype(A)) do
+            return ldlt(an, A; method=method, parallel=parallel, shift=shift, blas=blas)
+        end
     end
     _check_parallel_method(parallel, _canonical_method(method), _LDLT_PARALLEL, "LDLᵀ")
     blas = _resolve_blas(blas)
@@ -1622,8 +1678,14 @@ end
 # multiplier always reaches a later pivot (`d_i -= |l_ik|²·d_k`, `d_k ≠ 0`),
 # so checking the O(n) pivots detects it; the factor would otherwise be
 # returned as a success and solve to NaN.
+# A Bunch–Kaufman multiplier, though, need not reach a pivot: the 2×2 block
+# `[0 s; s 0]` with a subnormal `s` has multipliers `1/s = Inf` whose update
+# is skipped (multiplied by a zero entry), leaving finite pivots and an `Inf`
+# in `L` (a NaN solve reported as a success). Its `L` is checked too (O(nnz)).
 function _ldlt_pivots_finite(F::LdltBunchKaufmanFactor)
-    return all(isfinite, F.Ddiag) && all(isfinite, F.Dsub)
+    return all(isfinite, F.Ddiag) &&
+           all(isfinite, F.Dsub) &&
+           all(isfinite, getfield(F, :L).nzval)
 end
 function _ldlt_pivots_finite(F::Union{LdltSimplicialFactor,LdltFactor})
     return all(isfinite, _ldlt_pivots(F))
@@ -1801,7 +1863,8 @@ Magnitude threshold (relative to the pivot) for dropping entries of `L`
 
 # `shift`
 - `ε ≥ 0` — factor `A + εI` instead of `A` (diagonal regularization); `0`
-  (default) means no shift.
+  (default) means no shift. A negative or non-finite `ε` throws
+  `ArgumentError`; `ε` is converted to the matrix's element type.
 
 # `ordering` / custom order
 For `:gilbert_peierls`, `:right_looking`, `:multifrontal`, `:supernodal`,
@@ -1862,20 +1925,24 @@ function lu(
     supernode_min::Int=16,
     blas=:auto,
 )
-    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
-        return lu(
-            A;
-            method=method,
-            tol=tol,
-            pivot=pivot,
-            parallel=parallel,
-            shift=shift,
-            ordering=ordering,
-            perm=perm,
-            scale=scale,
-            supernode_min=supernode_min,
-            blas=blas,
-        )
+    # `let`: the closure must not capture variables reassigned below
+    # (they would be boxed, making the function type-unstable).
+    check || return let A = A
+        _unchecked(SingularException, size(A, 1), eltype(A)) do
+            return lu(
+                A;
+                method=method,
+                tol=tol,
+                pivot=pivot,
+                parallel=parallel,
+                shift=shift,
+                ordering=ordering,
+                perm=perm,
+                scale=scale,
+                supernode_min=supernode_min,
+                blas=blas,
+            )
+        end
     end
     # A symmetric/Hermitian view is materialized in O(nnz) up front (the
     # generic `SparseMatrixCSC(view)` conversion is O(n²)).
@@ -2063,24 +2130,29 @@ function lu_factorize(
     perm=nothing,
     check::Bool=true,
 )
-    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
-        return lu_factorize(
-            an,
-            A;
-            method=method,
-            tol=tol,
-            pivot=pivot,
-            parallel=parallel,
-            shift=shift,
-            scale=scale,
-            supernode_min=supernode_min,
-            blas=blas,
-            ordering=ordering,
-            perm=perm,
-        )
+    # `let`: the closure must not capture variables reassigned below
+    # (they would be boxed, making the function type-unstable).
+    check || return let A = A, blas = blas, method = method
+        _unchecked(SingularException, size(A, 1), eltype(A)) do
+            return lu_factorize(
+                an,
+                A;
+                method=method,
+                tol=tol,
+                pivot=pivot,
+                parallel=parallel,
+                shift=shift,
+                scale=scale,
+                supernode_min=supernode_min,
+                blas=blas,
+                ordering=ordering,
+                perm=perm,
+            )
+        end
     end
     A = _full_sparse(A)
     _check_entries(A)
+    _check_shift(shift)
     # Validate `pivot` for every method (only the frontal backends consume it)
     # so a misspelled strategy is never silently ignored.
     (pivot === :full || pivot === :within) ||
@@ -2495,8 +2567,11 @@ function qr(
     elseif mth == :simplicial
         # Large square sparse patterns (2-D/3-D grids, dense square) benefit
         # from the compact-WY supernodal engine; tall/rectangular, banded and
-        # small patterns keep the simplicial kernel.
+        # small patterns keep the simplicial kernel. Only an `:auto` choice
+        # is rerouted: an explicit `method = :simplicial` runs the simplicial
+        # kernel (and `parallel = true` with it throws, as documented).
         can_route =
+            method === :auto &&
             (eltype(C) === Float32 || eltype(C) === Float64) &&
             C.m == C.n &&
             ((C.n >= 128 && nnz(C) >= 4 * C.n) || (C.n >= 96 && nnz(C) * 2 >= C.m * C.n))

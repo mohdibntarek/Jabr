@@ -77,6 +77,7 @@ function solve!(
     x::AbstractVector, F::QrFactor, b::AbstractVector; work=nothing, parallel=:auto
 )
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(x, b)
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the QR factor"
@@ -107,6 +108,7 @@ function solve!(
     X::AbstractMatrix, F::QrFactor, B::AbstractMatrix; work=nothing, parallel=:auto
 )
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(X, B)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     size(X, 1) == F.n ||
@@ -165,6 +167,7 @@ end
 # --- LQ (wide): input m rows, output n rows ---------------------------------
 function solve!(x::AbstractVector, F::LqFactor, b::AbstractVector; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(x, b)
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the LQ factor"
@@ -203,6 +206,7 @@ function solve!(x::AbstractVector, F::LqFactor, b::AbstractVector; parallel=:aut
 end
 
 function solve!(X::AbstractMatrix, F::LqFactor, B::AbstractMatrix; parallel=:auto)
+    Base.require_one_based_indexing(X, B)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     size(X, 1) == F.n ||
@@ -283,6 +287,7 @@ function solve!(
     X::AbstractMatrix, F::WideQrFactor, B::AbstractMatrix; work=nothing, parallel=:auto
 )
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(X, B)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     size(X, 1) == F.n ||
