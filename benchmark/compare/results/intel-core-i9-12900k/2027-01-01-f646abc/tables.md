@@ -231,6 +231,11 @@ MKL geometric-mean time ratio to LAPACK at 1 thread(s): 1.05x (120 cases)
 RecursiveFactorization geometric-mean time ratio to LAPACK at 1 thread(s): 0.98x (10 cases)
 faer geometric-mean time ratio to LAPACK at 1 thread(s): 1.61x (100 cases)
 
+Jabr (Julia) geometric-mean time ratio to LAPACK at 1 thread(s), shared cases: 0.90x (100 cases)
+Jabr (Zig) geometric-mean time ratio to LAPACK at 1 thread(s), shared cases: 0.86x (100 cases)
+MKL geometric-mean time ratio to LAPACK at 1 thread(s), shared cases: 1.04x (100 cases)
+faer geometric-mean time ratio to LAPACK at 1 thread(s), shared cases: 1.61x (100 cases)
+
 ### 4 thread(s), milliseconds (lower is better)
 
 | Type | Kernel | Size | Jabr (Julia) | Jabr (Zig) | LAPACK | MKL | RecursiveFactorization | faer |
@@ -361,4 +366,9 @@ Jabr (Zig) geometric-mean time ratio to LAPACK at 4 thread(s): 0.46x (120 cases)
 MKL geometric-mean time ratio to LAPACK at 4 thread(s): 0.84x (120 cases)
 RecursiveFactorization geometric-mean time ratio to LAPACK at 4 thread(s): 0.66x (10 cases)
 faer geometric-mean time ratio to LAPACK at 4 thread(s): 1.20x (100 cases)
+
+Jabr (Julia) geometric-mean time ratio to LAPACK at 4 thread(s), shared cases: 0.46x (100 cases)
+Jabr (Zig) geometric-mean time ratio to LAPACK at 4 thread(s), shared cases: 0.50x (100 cases)
+MKL geometric-mean time ratio to LAPACK at 4 thread(s), shared cases: 0.69x (100 cases)
+faer geometric-mean time ratio to LAPACK at 4 thread(s), shared cases: 1.20x (100 cases)
 

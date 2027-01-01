@@ -4,4 +4,4 @@
 machine = "intel-core-i9-12900k"
 # Jabr commit of the Jabr (Julia) and Jabr (Zig) timings.
 commit = "f646abc0ab23df70d2fb616a71e35ef900efc159fbe253aca593cec99f8c8b5c"
-notes = "Sparse suite: single thread, Float64, WSL2 Linux on the same host; Jabr timings refreshed at commit f646abc, external engines recorded earlier on the same case list."
+notes = "Sparse suite: single thread, Float64, WSL2 Linux on the same host; Jabr timings refreshed at commit f646abc, external engines recorded earlier the same day (#97) on the same case list; SuiteSparse used Julia's bundled OpenBLAS, single-threaded."
