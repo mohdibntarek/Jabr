@@ -77,7 +77,7 @@ submitted as a pull request.
    optionally build the docs (`julia --startup-file=no scripts/build_docs.jl`)
    to see your machine in the chart.
 6. Commit the new run directory together with `results/index.json`,
-   `results/summary.json`, `results/summary-*.svg` and `results/cholesky-*.svg`, and open a pull request.
+   `results/summary.json`, `results/summary-*.svg`, `results/cholesky-*.svg` and `results/sparse-cholesky-*.svg`, and open a pull request.
    Mention anything unusual about the machine (e.g. a laptop on battery, or a
    cloud VM).
 
@@ -120,10 +120,12 @@ rejects the run if either remains or the host name appears.
 `summarize.jl` then regenerates three things from every recorded run:
 `results/index.json` (every run on every machine, with its files),
 `results/summary.json` (this page's chart: the latest full run of each machine)
-and the README figures (`Float64` only, 4 threads where recorded, from the
-latest run overall):
-`summary-*.svg` for GEMM against OpenBLAS and `cholesky-*.svg` for dense
-Cholesky against LAPACK and sparse Cholesky against SuiteSparse. Sparse results
+and the README figures, one per operation (`Float64` only), each showing the
+latest runs of the two most recently recorded machines side by side on a shared
+log scale: `summary-*.svg` for GEMM against OpenBLAS and `cholesky-*.svg` for
+dense Cholesky against LAPACK (both at 4 threads), and `sparse-cholesky-*.svg`
+for sparse Cholesky against SuiteSparse (single-threaded, for the machine with
+sparse results). Sparse results
 in `benchmark/sparse_factorizations/results/` are folded in as the sparse suite
 of the machine named in that directory's `run.toml` (which also gives the
 Jabr `commit` of the sparse timings). Re-running on a machine at a

@@ -10,20 +10,22 @@
 #                       every library relative to the reference (OpenBLAS for
 #                       BLAS-3, LAPACK for factorizations), per case
 #                       (consumed by the widget on the docs Benchmarking page)
-#   summary-light.svg,  the README figure for the latest run: per-library
-#   summary-dark.svg    geometric-mean Float64 GEMM speed relative to OpenBLAS
-#                       at 4 threads
-#   cholesky-light.svg, the README Cholesky figure: Float64 dense Cholesky
-#   cholesky-dark.svg   relative to LAPACK (4 threads) and sparse
-#                       Cholesky relative to SuiteSparse (CHOLMOD, 1 thread)
+#   README figures, one per operation (light and dark), each showing the
+#   latest runs of the two most recently recorded machines side by side on a
+#   shared log scale (per-library geometric-mean speed):
+#   summary-*.svg          Float64 GEMM relative to OpenBLAS, 4 threads
+#   cholesky-*.svg         Float64 dense Cholesky relative to LAPACK, 4 threads
+#   sparse-cholesky-*.svg  Float64 sparse Cholesky relative to SuiteSparse
+#                          (CHOLMOD), 1 thread, for the machine with sparse
+#                          results
 #
 # Sparse factorization results (../sparse_factorizations/results) are folded
 # in as the "sparse" suite of the machine named in their run.toml.
 #
 # Usage (stdlib only):
 #   julia --startup-file=no benchmark/compare/summarize.jl
-# The latest run (by run date, then commit date) is the README figure and the
-# widget's default machine. Runs recorded with --quick are listed in
+# The latest run (by run date, then commit date) is the widget's default
+# machine. Runs recorded with --quick are listed in
 # index.json but never summarized.
 
 using Printf
@@ -329,10 +331,20 @@ function panel_axis(hs)
     return lo, hi, ticks
 end
 
-# `panels` are (title, suite, headline) tuples; each bar is relative to that
-# suite's reference library. `what` names the cases counted ("GEMM").
+# `panels` are (title, suite, headline, caption) tuples; each bar is relative
+# to that suite's reference library and `caption` (machine, commit, date) is
+# printed under the panel title. `what` names the cases counted ("GEMM"). With
+# `shared_axis`, every panel uses one log scale so machines compare directly.
 function svg(
-    panels, theme, metas; title, heading, subtitle, what, figscope=Dict{String,String}()
+    panels,
+    theme,
+    metas;
+    title,
+    heading,
+    subtitle,
+    what,
+    figscope=Dict{String,String}(),
+    shared_axis=true,
 )
     c = THEMES[theme]
     W = 880
@@ -348,16 +360,20 @@ function svg(
     prow(i) = maximum(
         length(panels[j][3]) for j in (ncol * (i - 1) + 1):min(ncol * i, length(panels))
     )
-    ph(i) = 34 + rowh * prow(i) + 26
-    top = 70 + 18 * length(metas)
+    capw = maximum(length(split(panels[j][4], '\n')) for j in eachindex(panels))
+    caph = 15 * capw
+    ph(i) = 34 + caph + rowh * prow(i) + 26
+    top = 66 + 18 * length(metas)
     npanel_rows = cld(length(panels), ncol)
-    H = top + sum(ph(i) for i in 1:npanel_rows) + 60
+    shown = Set(lib for (_, _, hs, _) in panels for (lib, _, _) in hs)
+    notes = ["$(lib): $(v)" for (lib, v) in sort(collect(figscope)) if lib in shown]
+    H = top + sum(ph(i) for i in 1:npanel_rows) + (isempty(notes) ? 30 : 60)
     font = "system-ui,-apple-system,'Segoe UI',sans-serif"
     print(
         io,
         """<svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H" font-family="$font" role="img" aria-labelledby="t d">
 <title id="t">$(xml(title))</title>
-<desc id="d">$(xml(heading)) (1× = same speed as the reference, right = faster), each panel on its own log scale. $(xml(join(metas, " ")))</desc>
+<desc id="d">$(xml(heading)) (1× = same speed as the reference, right = faster), $(shared_axis ? "all panels on one log scale" : "each panel on its own log scale"). $(xml(join(vcat(metas, [replace(p[4], '\n' => " ") for p in panels]), " ")))</desc>
 <rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
 <text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">$(xml(heading))</text>
 <text x="$pad" y="50" font-size="12" fill="$(c.ink2)">$(xml(subtitle))</text>
@@ -369,20 +385,27 @@ function svg(
             """<text x="$pad" y="$(50 + 18i)" font-size="12" fill="$(c.ink2)">$(xml(m))</text>\n""",
         )
     end
+    shared = panel_axis(reduce(vcat, [p[3] for p in panels]))
     y = top
     for row in 1:npanel_rows
         for col in 1:ncol
             idx = ncol * (row - 1) + col
             idx > length(panels) && break
-            ptitle, suite, hs = panels[idx]
+            ptitle, suite, hs, caption = panels[idx]
             base = BASELINE[suite]
-            lo, hi, ticks = panel_axis(hs)
+            lo, hi, ticks = shared_axis ? shared : panel_axis(hs)
             x0 = pad + (col - 1) * (colw + pad)
             print(
                 io,
                 """<text x="$x0" y="$(y + 14)" font-size="13" font-weight="600" fill="$(c.ink)">$(xml(ptitle))</text>\n""",
             )
-            gy0 = y + 26
+            for (k, line) in enumerate(split(caption, '\n'))
+                print(
+                    io,
+                    """<text x="$x0" y="$(y + 14 + 15k)" font-size="11" fill="$(c.ink2)">$(xml(line))</text>\n""",
+                )
+            end
+            gy0 = y + 26 + caph
             gy1 = gy0 + rowh * prow(row)
             for e in ticks
                 gx = xof(2.0^e, x0, lo, hi)
@@ -426,8 +449,6 @@ function svg(
         end
         y += ph(row)
     end
-    shown = Set(lib for (_, _, hs) in panels for (lib, _, _) in hs)
-    notes = ["$(lib): $(v)" for (lib, v) in sort(collect(figscope)) if lib in shown]
     if !isempty(notes)
         print(
             io,
@@ -579,69 +600,105 @@ function main()
         "}\n"
     write(joinpath(RESULTS, "summary.json"), json)
 
-    r = only(x for x in latest if x["machine"] == readme)
-    bp, fp = points[readme]
-    meta = "$(r["label"]); commit $(short(r["commit"])) of $(first(r["commit_date"], 10))$(get(r, "dirty", false) ? " (+ local changes)" : ""), run $(r["run_date"])."
+    # README figures: one per operation, with the latest runs of the two most
+    # recently recorded machines side by side on a shared log scale.
+    shown = latest[1:min(2, length(latest))]
+    caption(r) = "commit $(short(r["commit"])) of $(first(r["commit_date"], 10))$(get(r, "dirty", false) ? " (+ local changes)" : ""), run $(r["run_date"])"
     f64(pts) = [p for p in pts if p.type == "Float64"]
-    gemm_bp = [p for p in f64(bp) if p.op in ("gemm_nn", "gemm_nt")]
-    panels = [("GEMM vs OpenBLAS, 4 threads", "blas", headline(gemm_bp, 4)),]
-    for theme in ("light", "dark")
-        write(
-            joinpath(RESULTS, "summary-$(theme).svg"),
-            svg(
-                panels,
-                theme,
-                [meta];
-                title="Jabr Float64 GEMM benchmark summary: speed relative to OpenBLAS",
-                heading="Float64 GEMM speed relative to OpenBLAS (geometric mean over sizes)",
-                subtitle="GEMM NN/NT, Float64, 4 threads. Right of 1× = faster.",
-                what="GEMM",
-                figscope=FIGURE_SCOPE,
-            ),
-        )
+    function machine_panels(select, suite, threads)
+        out = Any[]
+        for r in shown
+            pts = select(r)
+            hs = headline(pts, threads)
+            isempty(hs) || push!(out, (r["label"], suite, hs, caption(r)))
+        end
+        return out
     end
-    chol_fp = [p for p in f64(fp) if p.op == "cholesky"]
-    chol_panels = Any[("Dense Cholesky vs LAPACK, 4 threads", "fact", headline(chol_fp, 4)),]
-    chol_metas = ["Dense: $(meta)"]
+    gemm_panels = machine_panels(
+        r -> [p for p in f64(points[r["machine"]][1]) if p.op in ("gemm_nn", "gemm_nt")],
+        "blas",
+        4,
+    )
+    chol_panels = machine_panels(
+        r -> [p for p in f64(points[r["machine"]][2]) if p.op == "cholesky"], "fact", 4
+    )
+    # Sparse results exist for one machine (../sparse_factorizations/results).
     chol_sp = [p for p in sparse_pts if p.op == "cholesky"]
+    sparse_panels = Any[]
     if !isempty(chol_sp)
-        push!(
-            chol_panels,
-            (
-                "Sparse Cholesky vs SuiteSparse (CHOLMOD), 1 thread",
-                "sparse",
-                headline(chol_sp, 1),
-            ),
-        )
         sm = only(x for x in latest if x["machine"] == sparse_meta["machine"])
         push!(
-            chol_metas,
-            "Sparse: $(sm["label"]); single thread; Jabr commit $(short(sparse_meta["commit"])); external engines recorded on the same host.",
-        )
-    end
-    for theme in ("light", "dark")
-        write(
-            joinpath(RESULTS, "cholesky-$(theme).svg"),
-            svg(
-                chol_panels,
-                theme,
-                chol_metas;
-                title="Jabr Float64 Cholesky benchmark summary: dense vs LAPACK, sparse vs SuiteSparse",
-                heading="Float64 Cholesky speed: dense vs LAPACK, sparse vs SuiteSparse (geometric mean)",
-                subtitle="Float64; dense at 4 threads; sparse single-threaded (the only recorded setting). Each panel has its own log scale; right of 1× = faster.",
-                what="Cholesky",
+            sparse_panels,
+            (
+                sm["label"],
+                "sparse",
+                headline(chol_sp, 1),
+                "single thread; Jabr commit $(short(sparse_meta["commit"])); external engines on the same host",
             ),
         )
     end
-    println("latest run (README figures, widget default): ", first(latest)["dir"])
-    for (title, _, hs) in vcat(panels, chol_panels)
-        println(title)
+    figures = (
+        (
+            "summary",
+            gemm_panels,
+            "Jabr Float64 GEMM benchmark summary: speed relative to OpenBLAS",
+            "Float64 GEMM speed relative to OpenBLAS (geometric mean over sizes)",
+            "GEMM NN/NT, Float64, 4 threads, latest run per machine. Right of 1× = faster.",
+            "GEMM",
+            FIGURE_SCOPE,
+        ),
+        (
+            "cholesky",
+            chol_panels,
+            "Jabr Float64 dense Cholesky benchmark summary: speed relative to LAPACK",
+            "Float64 dense Cholesky speed relative to LAPACK (geometric mean over sizes)",
+            "Dense Cholesky, Float64, 4 threads, latest run per machine. Right of 1× = faster.",
+            "Cholesky",
+            Dict{String,String}(),
+        ),
+        (
+            "sparse-cholesky",
+            sparse_panels,
+            "Jabr Float64 sparse Cholesky benchmark summary: speed relative to SuiteSparse CHOLMOD",
+            "Float64 sparse Cholesky speed relative to SuiteSparse CHOLMOD (geometric mean over matrices)",
+            "Sparse Cholesky, Float64, single thread (the only recorded setting). Right of 1× = faster.",
+            "sparse Cholesky",
+            Dict{String,String}(),
+        ),
+    )
+    for (name, panels, title, heading, subtitle, what, figscope) in figures
+        isempty(panels) && continue
+        for theme in ("light", "dark")
+            write(
+                joinpath(RESULTS, "$(name)-$(theme).svg"),
+                svg(
+                    panels,
+                    theme,
+                    String[];
+                    title=title,
+                    heading=heading,
+                    subtitle=subtitle,
+                    what=what,
+                    figscope=figscope,
+                ),
+            )
+        end
+    end
+    println("README figures: ", join([r["dir"] for r in shown], ", "))
+    for (name, panels) in (
+            ("GEMM", gemm_panels),
+            ("Dense Cholesky", chol_panels),
+            ("Sparse Cholesky", sparse_panels),
+        ),
+        (title, _, hs, _) in panels
+
+        println(name, " — ", title)
         for (lib, s, n) in hs
             @printf("  %-24s %6.2f×  (%d cases)\n", lib, s, n)
         end
     end
     println(
-        "$(length(runs)) run(s) on $(length(machines)) machine(s), $(length(sparse_pts)) sparse case(s); wrote index.json, summary.json, summary-*.svg, cholesky-*.svg in ",
+        "$(length(runs)) run(s) on $(length(machines)) machine(s), $(length(sparse_pts)) sparse case(s); wrote index.json, summary.json, summary-*.svg, cholesky-*.svg, sparse-cholesky-*.svg in ",
         RESULTS,
     )
     return nothing
