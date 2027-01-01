@@ -84,7 +84,7 @@ non-converging eigen or SVD iteration throws with `isNoConvergence()`
 once into an opaque native handle and then solve any number of right-hand
 sides.
 
-**Input.** `SparseMatrix.canonicalize(rows, cols, colptr, rowval, values)` wraps native
+**Input.** `new SparseMatrix(rows, cols, colptr, rowval, values)` wraps native
 `MemorySegment`s in the C ABI layout (`size_t`/`long` indices, doubles) that
 libjabr reads in place; keep them alive and unmodified while the matrix is
 used. `colptr` has `cols + 1` entries starting at 0 and ending at `nnz`, and

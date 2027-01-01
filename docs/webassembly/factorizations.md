@@ -183,8 +183,10 @@ Copies are the documented exceptions to zero-copy here:
 | `jabr.sparseLU(S)` | `A = P L U` | square, partial pivoting |
 | `jabr.sparseQR(S)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
 
-`F.solve(b)` takes a vector (array, typed array or `JabrVector`) or a matrix
-(solved column by column). `F.free()` (aliases `delete()`, `dispose()`,
+`F.solve(b)` (alias `F.ldiv(b)`) takes a vector (array, typed array or
+`JabrVector`) or a matrix (solved column by column); `F.ldivInto(b)` (alias
+`solveInto`) writes the solution into a `JabrVector` or matrix `b` in place (a
+tall QR fills its first `cols` rows). `F.free()` (aliases `delete()`, `dispose()`,
 `Symbol.dispose`) releases the handle; closing the owning `Jabr` instance
 releases all its factors, and solving a freed factor throws `InvalidArgument`.
 Failures throw `PosDefError` (checked Cholesky), `SingularError`,
