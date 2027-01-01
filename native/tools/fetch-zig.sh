@@ -15,6 +15,22 @@ set -u
 # No pathname expansion: mirror URLs from the network are word-split below.
 set -f
 
+# Tools (dirname, awk, find, curl, tar, ...) only from absolute PATH entries:
+# a relative or empty entry (e.g. PATH=":/usr/bin" from an unset prefix)
+# means the current directory, which for a loader run at load time may be
+# any directory and hold a planted `awk` or `tar`.
+abs_path=""
+old_ifs=$IFS
+IFS=:
+for d in $PATH; do
+  case "$d" in
+    /*) abs_path="${abs_path:+$abs_path:}$d" ;;
+  esac
+done
+IFS=$old_ifs
+PATH=$abs_path
+export PATH
+
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 pins="$here/zig-pins.txt"
 
@@ -138,10 +154,11 @@ check_trusted() { # path
   [ -z "$why" ] || fail "not using $1: $why, so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
 }
 # The cache's parent too, unless it is a sticky directory such as /tmp
-# (where other users cannot rename or replace the cache).
+# (where other users cannot rename or replace the cache) owned by root or
+# this user: the owner of a sticky directory can still rename anything in it.
 parent=$(dirname -- "$cache")
 check_parent() {
-  if [ -e "$parent" ] && [ -z "$(matches "$parent" -perm -1000)" ]; then
+  if [ -e "$parent" ] && [ -z "$(matches "$parent" -perm -1000 \( -user "$me" -o -user 0 \))" ]; then
     check_trusted "$parent"
   fi
 }
