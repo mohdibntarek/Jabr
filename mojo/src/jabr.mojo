@@ -1200,6 +1200,19 @@ def sparse_canonicalize(a: SparseCSC) raises -> SparseCSC:
     return SparseCSC(a.rows, a.cols, colptr^, out_rows^, out_data^)
 
 
+def _check_sparse_factor(op: String, status: c_int, info: Int) raises:
+    # The CSC structure was validated above, so status 4 means libjabr
+    # rejected the values or (Cholesky/LDLT) upper-triangle-only storage.
+    if status == c_int(4):
+        raise Error(
+            "jabr.",
+            op,
+            ": status 4 (the values contain NaN or Inf, or a Cholesky/LDLT",
+            " input stores only its strict upper triangle) [jabr status 4]",
+        )
+    _check(op, status, info)
+
+
 def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
     _validate_sparse_structure("sparse_cholesky", a, True)
     var desc = _sparse_desc(a)
@@ -1214,7 +1227,7 @@ def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFact
     _ = len(a.data)
     _ = len(a.colptr)
     _ = len(a.rowval)
-    _check("sparse_cholesky", status, Int(info))
+    _check_sparse_factor("sparse_cholesky", status, Int(info))
     if handle:
         return SparseFactor(handle^, a.rows, a.cols, Int(info))^
     raise Error("sparse_cholesky: library returned a null factor")
@@ -1239,7 +1252,7 @@ def _sparse_ldlt_impl(a: SparseCSC) raises -> SparseFactor:
     _ = len(a.data)
     _ = len(a.colptr)
     _ = len(a.rowval)
-    _check("sparse_ldlt", status, Int(info))
+    _check_sparse_factor("sparse_ldlt", status, Int(info))
     if handle:
         return SparseFactor(handle^, a.rows, a.cols, Int(info))^
     raise Error("sparse_ldlt: library returned a null factor")
@@ -1264,7 +1277,7 @@ def _sparse_lu_impl(a: SparseCSC) raises -> SparseFactor:
     _ = len(a.data)
     _ = len(a.colptr)
     _ = len(a.rowval)
-    _check("sparse_lu", status, Int(info))
+    _check_sparse_factor("sparse_lu", status, Int(info))
     if handle:
         return SparseFactor(handle^, a.rows, a.cols, Int(info))^
     raise Error("sparse_lu: library returned a null factor")
@@ -1288,7 +1301,7 @@ def _sparse_qr_impl(a: SparseCSC) raises -> SparseFactor:
     _ = len(a.data)
     _ = len(a.colptr)
     _ = len(a.rowval)
-    _check("sparse_qr", status, Int(info))
+    _check_sparse_factor("sparse_qr", status, Int(info))
     if handle:
         return SparseFactor(handle^, a.rows, a.cols, Int(info))^
     raise Error("sparse_qr: library returned a null factor")

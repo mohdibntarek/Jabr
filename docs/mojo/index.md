@@ -69,7 +69,7 @@ def main() raises:
   conversions, transformations and library helpers.
 - [Operations and BLAS](operations.md): `Workspace`, BLAS routines,
   LinearAlgebra-style helpers, threads and errors.
-- [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+- [Dense and sparse factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
   symmetric/general eigen and SVD factor structs, solves, reconstruction and
   determinants.
 - [NumPy-style API](numpy.md): creation, products, norms, factorizations,

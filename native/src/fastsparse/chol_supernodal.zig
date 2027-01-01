@@ -44,7 +44,6 @@ const builtin = @import("builtin");
 const symbolic = @import("symbolic.zig");
 const supernodal = @import("supernodal.zig");
 const matrices = @import("matrices.zig");
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 const dense_core = @import("dense_core.zig");
 const cpuconfig = @import("cpuconfig.zig");
@@ -83,9 +82,9 @@ fn blasFactorGate(w: usize) bool {
 }
 
 /// Minimum `m·w²` multiply-add work before routing an off-diagonal solve
-/// through host BLAS `trsm`. Width alone (`> _BLAS_MIN`) is not enough: on
-/// small/medium panels the host dispatch and mutex overhead exceeds the SIMD
-/// scalar triangular solve, while large fronts still get BLAS-3 `trsm`.
+/// through the packed BLAS-3 `trsm`. Width alone (`> _BLAS_MIN`) is not
+/// enough: on small/medium panels the packing and mutex overhead exceeds the
+/// SIMD scalar triangular solve, while large fronts still get BLAS-3 `trsm`.
 pub const blas_solve_min_work: u128 = 4096;
 
 /// Shape/work gate for the packed off-diagonal solve (`m·w²` work).
@@ -457,30 +456,6 @@ fn rankkOffSub(M: []Real, n: usize, r0: usize, lenR: usize, c0: usize, lenC: usi
     }
 }
 
-/// Pack rows `[row0, row0+rows)` (0-based) of the column-major `ld × k` block
-/// `src`, scaled column `kk` by the diagonal entry `D[kk, kk]` of the
-/// descendant LDLᵀ diagonal block, into the `rows × k` column-major buffer
-/// `dst`. This forms `S·diag(D)` for the weighted BLAS-3 update
-/// `C -= T·diag(D)·Sᵀ` (or `S·diag(D)·Sᵀ` for the diagonal block).
-fn packWeightedRows(
-    src: []const Real,
-    ld: usize,
-    row0: usize,
-    rows: usize,
-    k: usize,
-    D: []const Real,
-    dst: []Real,
-) void {
-    var kk: usize = 0;
-    while (kk < k) : (kk += 1) {
-        const d = D[kk * k + kk];
-        const out_col = dst[kk * rows ..][0..rows];
-        const in_col = src[row0 + kk * ld ..];
-        var r: usize = 0;
-        while (r < rows) : (r += 1) out_col[r] = in_col[r] * d;
-    }
-}
-
 /// Non-contiguous diagonal update: scatter each `(Ed[r1], Ed[r2])` pair
 /// (scalar fallback, as `ngpeyton.jl` does).
 fn scatterLower(comptime style: Style, Dd: []Real, w: usize, f: usize, Ud: []const Real, ld: usize, wd: usize, Ed: []const Idx, a: usize, b: usize, Dd_d: []const Real) void {
@@ -840,8 +815,7 @@ fn scatterOffMt(
 
 /// Process-lifetime pool of packed BLAS workspaces. A fresh
 /// `Front.Workspace` is multi-MB; eager init/free per factorization penalized
-/// small/medium cases even when host LAPACK/BLAS handled every front and the
-/// packed workspace was never touched. Pooled workspaces use the stable page
+/// small/medium cases whose fronts never touched the packed workspace. Pooled workspaces use the stable page
 /// allocator (never the caller/test allocator), are acquired lazily on first
 /// factorization, and are reused across calls.
 const WorkspacePool = struct {
@@ -1038,29 +1012,6 @@ fn stepSupernode(
                     break :blk true;
                 };
                 if (ok) did_diag = true;
-            } else if (style == .ldlt and in.blas_threads <= 1 and dense_core.hostGemmAvailable() and
-                len * wd >= 1024 and scratch.len >= len * wd)
-            {
-                // Julia's `_ngpeyton_ldlt_supernode!` forms `US·diag(D)` and
-                // applies the weighted rank-k update with a BLAS-3 gemm once
-                // `len·wd >= 1024`; match that path (lower triangle only is
-                // consumed by the diagonal factor, the upper part of Dd is
-                // never read).
-                packWeightedRows(Ud, md, a - 1, len, wd, Dd_d, scratch);
-                const c_off = (pos_first - 1) * w + (pos_first - 1);
-                if (dense_core.tryGemmNtUpdate(
-                    Ud[a - 1 ..],
-                    md,
-                    scratch[0 .. len * wd],
-                    len,
-                    Dd[c_off..],
-                    w,
-                    len,
-                    len,
-                    wd,
-                    -1,
-                    1,
-                )) did_diag = true;
             }
             if (!did_diag) rankkLowerSubMt(Dd, w, pos_first, len, Ud, md, wd, a - 1, if (style == .ldlt) Dd_d else null, in.blas_threads);
         } else {
@@ -1091,26 +1042,6 @@ fn stepSupernode(
                     break :blk true;
                 };
                 if (ok) did_off = true;
-            } else if (style == .ldlt and in.blas_threads <= 1 and dense_core.hostGemmAvailable() and
-                rows * wd >= 1024 and scratch.len >= len * wd)
-            {
-                // `Doff -= UT · diag(D) · USᵀ`: A = UT (rows × wd),
-                // B = US·diag(D) (len × wd), C = Doff[p_off.., pos_first..].
-                packWeightedRows(Ud, md, a - 1, len, wd, Dd_d, scratch);
-                const c_off = (pos_first - 1) * m + p_off0;
-                if (dense_core.tryGemmNtUpdate(
-                    Ud[b..],
-                    md,
-                    scratch[0 .. len * wd],
-                    len,
-                    Doff[c_off..],
-                    m,
-                    rows,
-                    len,
-                    wd,
-                    -1,
-                    1,
-                )) did_off = true;
             }
             if (!did_off) rankkOffSubMt(Doff, m, p_off0 + 1, rows, pos_first, len, Ud, md, wd, b, a - 1, if (style == .ldlt) Dd_d else null, in.blas_threads);
         } else {
@@ -1124,12 +1055,10 @@ fn stepSupernode(
     {
         const fc = in.front.?;
         const lp = scratch[0 .. w * w];
-        var pivot_local: usize = 0;
-        var inplace_fail = false;
         frontLock(fc);
         var ok = false;
         var factored_ok = false;
-        if (Front.potrfC(fc.ws, lp, Dd, w, w, in.blas_threads, in.blas_min_panel, &pivot_local)) |_| {
+        if (Front.potrfC(fc.ws, lp, Dd, w, w, in.blas_threads, in.blas_min_panel)) |_| {
             factored_ok = true;
             if (m == 0) {
                 ok = true;
@@ -1138,55 +1067,19 @@ fn stepSupernode(
                     ok = true;
                 } else |_| {}
             }
-        } else |err| {
-            if (err == error.NotPositiveDefinite and pivot_local != 0) inplace_fail = true;
-        }
+        } else |_| {}
         frontUnlock(fc);
-        if (inplace_fail) {
-            pivot.* = @intCast(f + pivot_local - 1);
-            return error.NotPositiveDefinite;
-        }
         if (ok) return;
         if (factored_ok) {
             if (m > 0) offdiagSolve(Doff, m, w, Dd);
             return;
         }
-        // Non-PD via the scratch-only fallback (or an allocation failure):
-        // `Dd` is untouched on that path, so the scalar kernel below reports
-        // the failing column.
+        // Not positive definite (or an allocation failure): `potrfC` leaves
+        // `Dd` untouched, so the scalar kernel below reports the failing
+        // column.
     }
     if (style == .ldlt) {
-        // Dense diagonal block: Julia's `ldl_lower!` switches to the blocked
-        // BLAS-3 LDLᵀ for width > 32 (panels of 32 with gemm/trsm updates);
-        // port that through the shared front kernel.
-        var blocked_ldlt = false;
-        if (in.front != null and w > 32 and dense_core.hostGemmAvailable() and
-            scratch.len >= @max(@as(usize, 32 * 32), (w - 32) * 32))
-        {
-            var piv_local: usize = 0;
-            var spd_done = false;
-            if (scratch.len >= w * w and dense_core.lowerDiagPositive(Dd, w)) {
-                spd_done = dense_core.tryPotrfToLdltLower(scratch[0 .. w * w], Dd, w);
-            }
-            if (spd_done) {
-                blocked_ldlt = true;
-            } else {
-                const fc = in.front.?;
-                frontLock(fc);
-                const res = Front.ldlBlocked(fc.ws, scratch, Dd, w, &piv_local);
-                frontUnlock(fc);
-                if (res) |_| {
-                    blocked_ldlt = true;
-                } else |err| {
-                    if (err == error.SingularPivot and piv_local != 0) {
-                        pivot.* = @intCast(f + piv_local - 1);
-                        return error.SingularPivot;
-                    }
-                    return err;
-                }
-            }
-        }
-        if (!blocked_ldlt) try ldlLower(Dd, w, f, pivot);
+        try ldlLower(Dd, w, f, pivot);
         if (m > 0) {
             // Route the unit-lower solve through `trsm`:
             // `Doff <- Doff (D Lᵀ)⁻¹ = (Doff L⁻ᵀ) diag(1/D)`, matching
@@ -1209,7 +1102,7 @@ fn stepSupernode(
     } else {
         try cholLower(Dd, w, f, in.check, pivot);
         if (m > 0) {
-            // Use the packed host `trsm` for large enough off-diagonal solves
+            // Use the packed `trsm` for large enough off-diagonal solves
             // (width > 4 and work clearing the dispatch gate); tiny/narrow
             // panels keep the SIMD scalar kernel.
             var solved = false;
@@ -1376,7 +1269,7 @@ fn runThreaded(
     const scratch_all = try g_super_scratch_pool.acquire(allocator, nthreads * @max(input.scratch_len, 1), use_pool);
     defer g_super_scratch_pool.release(allocator, scratch_all, use_pool);
     // One private packed-BLAS workspace per level worker; the old shared
-    // workspace + mutex serialized every host/front call across workers.
+    // workspace + mutex serialized every front call across workers.
     const WorkerFront = struct {
         lease: ?FrontWorkspaceLease = null,
         lock: std.Io.Mutex = .init,
@@ -1466,16 +1359,6 @@ fn runThreaded(
 // ---------------------------------------------------------------------------
 // Factorization
 // ---------------------------------------------------------------------------
-
-fn clonePacked(allocator: std.mem.Allocator, src: *const supernodal.Packed) !supernodal.Packed {
-    const data = try allocator.alloc(Idx, src.data.len);
-    errdefer allocator.free(data);
-    @memcpy(data, src.data);
-    const ptr = try allocator.alloc(Idx, src.ptr.len);
-    errdefer allocator.free(ptr);
-    @memcpy(ptr, src.ptr);
-    return .{ .data = data, .ptr = ptr };
-}
 
 /// Factor `mat` (already permuted to the ordering `p_in`) using the
 /// supernode partition and external rows/contributions from `setup`
@@ -1759,53 +1642,6 @@ pub fn diagonalEntries(f: *const SupernodalFactor, out: []Real) void {
         var k: usize = 1;
         while (k <= w) : (k += 1) out[fcol + k - 2] = at(Dd, w, k, k);
     }
-}
-
-/// Convert a `w×w` column-major lower Cholesky diagonal block and its `m×w`
-/// column-major off-diagonal block (both packed in place) into the unit-lower
-/// LDLᵀ representation: diagonal `D_j = L_jj²`, strict lower and off-diagonal
-/// column `j` scaled by `1/L_jj`.
-pub fn convertCholBlockToLdlt(diag: []Real, offdiag: []Real, m: usize, w: usize) void {
-    var j: usize = 0;
-    while (j < w) : (j += 1) {
-        const d = diag[j * w + j];
-        const dinv = 1.0 / d;
-        if (m > 0) {
-            const oc = offdiag[j * m .. (j + 1) * m];
-            for (oc) |*v| v.* *= dinv;
-        }
-        if (j + 1 < w) {
-            const dc = diag[j * w + j + 1 .. j * w + w];
-            for (dc) |*v| v.* *= dinv;
-        }
-        diag[j * w + j] = d * d;
-    }
-}
-
-/// Convert every packed supernode block of a Cholesky factor in place to the
-/// LDLᵀ packed convention (shared by supernodal and multifrontal factors).
-pub fn convertCholPackedToLdlt(
-    ns: usize,
-    firstcol: []const Idx,
-    lastcol: []const Idx,
-    diagptr: []const Idx,
-    offptr: []const Idx,
-    diag: []Real,
-    offdiag: []Real,
-) void {
-    var j: usize = 1;
-    while (j <= ns) : (j += 1) {
-        const w: usize = @intCast(lastcol[j] - firstcol[j] + 1);
-        if (w == 0) continue;
-        const Dd = diag[@intCast(diagptr[j])..@intCast(diagptr[j + 1])];
-        const Doff = offdiag[@intCast(offptr[j])..@intCast(offptr[j + 1])];
-        convertCholBlockToLdlt(Dd, Doff, Doff.len / w, w);
-    }
-}
-
-pub fn convertCholFactorToLdlt(f: *SupernodalFactor) void {
-    convertCholPackedToLdlt(f.ns, f.firstcol, f.lastcol, f.diagptr, f.offptr, f.diag, f.offdiag);
-    f.style = .ldlt;
 }
 
 // ---------------------------------------------------------------------------
@@ -2542,42 +2378,6 @@ pub fn solvePackedManyInto(
     }
 }
 
-/// `solvePackedInto` after the caller has already validated `v` (the factor
-/// is immutable, so C-ABI handles cache a successful pivot/geometry check).
-/// Dimensions, workspace and RHS validation are still performed every call.
-pub fn solvePackedIntoValidated(
-    v: PackedView,
-    b: []const Real,
-    x: []Real,
-    work: []Real,
-) !void {
-    const n: usize = @intCast(v.n);
-    if (b.len != n or x.len != n) return error.DimensionMismatch;
-    if (work.len < n) return error.BadWorkspace;
-    try chol.checkRhs(b);
-    solvePackedCore(v, b, x, work[0..n]);
-}
-
-/// `solvePackedManyInto` after the caller has already validated `v`.
-pub fn solvePackedManyIntoValidated(
-    v: PackedView,
-    b: []const Real,
-    ncols: usize,
-    x: []Real,
-    work: []Real,
-) !void {
-    if (ncols == 0) return error.EmptyRhs;
-    const n: usize = @intCast(v.n);
-    if (b.len != n * ncols or x.len != n * ncols) return error.DimensionMismatch;
-    if (work.len < n) return error.BadWorkspace;
-    var c: usize = 0;
-    while (c < ncols) : (c += 1) {
-        const bc = b[c * n .. (c + 1) * n];
-        try chol.checkRhs(bc);
-        solvePackedCore(v, bc, x[c * n .. (c + 1) * n], work[0..n]);
-    }
-}
-
 const SolveWorker = struct {
     v: PackedView,
     b: [*]const Real,
@@ -2741,60 +2541,6 @@ pub fn solveMany(
     ncols: usize,
 ) ![]Real {
     return solvePackedMany(packedView(f), allocator, b, ncols);
-}
-
-// ---------------------------------------------------------------------------
-// Block dump
-// ---------------------------------------------------------------------------
-
-fn writeShifted(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir, path: []const u8, src: []const Idx) !void {
-    const tmp = try allocator.alloc(Idx, src.len);
-    defer allocator.free(tmp);
-    for (src, 0..) |v, i| tmp[i] = v - 1;
-    try io_helpers.writeInts(Idx, io, dir, path, tmp);
-}
-
-/// Write the packed supernodal blocks to `<prefix>.diag.<rsuf>`,
-/// `<prefix>.offdiag.<rsuf>`, `<prefix>.diagptr.<isuf>`,
-/// `<prefix>.offptr.<isuf>`, `<prefix>.firstcol.<isuf>`,
-/// `<prefix>.lastcol.<isuf>`, `<prefix>.extrows.ptr.<isuf>`,
-/// `<prefix>.extrows.data.<isuf>`, `<prefix>.perm.<isuf>`, plus
-/// `<prefix>.d.<rsuf>` for LDLᵀ (`isuf`/`rsuf` = configured index/real width
-/// suffixes, so the default build keeps the historical `.u64`/`.f64` names).
-/// All indices/offsets are 0-based; `diag`/`offdiag`/`d` are raw little-endian
-/// arrays.
-pub fn dumpSupernodal(
-    f: *const SupernodalFactor,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-) !void {
-    const n = try toUsize(f.n);
-    const ns = f.ns;
-    const isuf = types.index_suffix;
-    const rsuf = types.real_suffix;
-    var pb: [1024]u8 = undefined;
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(prefix)) |dir| {
-        if (dir.len > 0) try cwd.createDirPath(io, dir);
-    }
-
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.diag.{s}", .{ prefix, rsuf }), f.diag[1..]);
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.offdiag.{s}", .{ prefix, rsuf }), f.offdiag[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.diagptr.{s}", .{ prefix, isuf }), f.diagptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.offptr.{s}", .{ prefix, isuf }), f.offptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.firstcol.{s}", .{ prefix, isuf }), f.firstcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.lastcol.{s}", .{ prefix, isuf }), f.lastcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.ptr.{s}", .{ prefix, isuf }), f.extrows.ptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.data.{s}", .{ prefix, isuf }), f.extrows.data[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.perm.{s}", .{ prefix, isuf }), f.p[1 .. n + 1]);
-
-    if (f.style == .ldlt) {
-        const d = try allocator.alloc(Real, n);
-        defer allocator.free(d);
-        diagonalEntries(f, d);
-        try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.d.{s}", .{ prefix, rsuf }), d);
-    }
 }
 
 // ---------------------------------------------------------------------------

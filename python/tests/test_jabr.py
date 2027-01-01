@@ -1823,6 +1823,59 @@ def test_sparse_builtin_csc_and_dtypes():
         gc.collect()
 
 
+def test_sparse_empty_and_structural_errors():
+    def csc(rows, cols, ptr, idx=(), vals=()):
+        return jabr.SparseCSC(
+            np.array(vals, dtype=np.float64),
+            np.array(idx, dtype=np.intp),
+            np.array(ptr, dtype=np.intp),
+            (rows, cols),
+        )
+
+    kinds = (
+        jabr.SparseCholeskyFactor,
+        jabr.SparseLDLTFactor,
+        jabr.SparseLUFactor,
+        jabr.SparseQRFactor,
+    )
+    for kind in kinds:
+        # 0x0: factors, and solves empty vector and 0xk right-hand sides.
+        with kind(csc(0, 0, [0])) as F:
+            assert F.solve(np.zeros(0)).shape == (0,)
+            assert F.solve(np.zeros((0, 3))).shape == (0, 3)
+        # nnz == 0 with n > 0 is singular (not positive definite), not a crash.
+        err = (
+            jabr.PosDefError
+            if kind is jabr.SparseCholeskyFactor
+            else jabr.SingularError
+        )
+        with pytest.raises(err):
+            kind(csc(2, 2, [0, 0, 0]))
+        # A right-hand side with zero columns gives a 2x0 solution.
+        with kind(csc(2, 2, [0, 1, 2], [0, 1], [2.0, 3.0])) as F:
+            assert F.solve(np.zeros((2, 0))).shape == (2, 0)
+    with jabr.SparseQRFactor(csc(3, 0, [0])) as Q:
+        assert Q.solve(np.ones(3)).shape == (0,)
+    # intp index arrays reach libjabr without a copy.
+    from jabr import _capi
+
+    A = csc(2, 2, [0, 1, 2], [0, 1], [2.0, 3.0])
+    arg = _capi._SparseArg(A, A.dtype)
+    assert np.shares_memory(arg._colptr, A.indptr)
+    assert np.shares_memory(arg._rowval, A.indices)
+    # NaN/Inf values are rejected by libjabr with InvalidArgument.
+    for bad in (np.nan, np.inf, -np.inf):
+        for kind in kinds:
+            with pytest.raises(jabr.InvalidArgument, match="NaN or Inf"):
+                kind(csc(2, 2, [0, 1, 2], [0, 1], [2.0, bad]))
+    # Wrong array lengths raise DimensionMismatch (a ValueError subclass).
+    with pytest.raises(jabr.DimensionMismatch, match="colptr"):
+        csc(2, 2, [0, 1], [0], [1.0])
+    with pytest.raises(jabr.DimensionMismatch, match="same length"):
+        csc(2, 2, [0, 1, 2], [0, 1], [1.0])
+    assert issubclass(jabr.DimensionMismatch, ValueError)
+
+
 @pytest.mark.skipif(not jabr.has_type(np.complex128), reason="c64 is not built")
 def test_sparse_complex_factorizations():
     H = np.array(

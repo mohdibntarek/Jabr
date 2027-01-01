@@ -132,7 +132,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="julia/factorizations",
-        label="Dense factorizations",
+        label="Dense and sparse factorizations",
         source="docs/julia/factorizations.md",
         lang=:julia,
         section=:core,
@@ -188,7 +188,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="zig/factorizations",
-        label="Dense factorizations",
+        label="Dense and sparse factorizations",
         source="docs/zig/factorizations.md",
         lang=:zig,
         section=:core,
@@ -237,7 +237,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="python/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/python/factorizations.md",
         lang=:python,
         section=:core,
@@ -286,7 +286,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="typescript/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/typescript/factorizations.md",
         lang=:typescript,
         section=:core,
@@ -328,7 +328,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="javascript/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/javascript/factorizations.md",
         lang=:javascript,
         section=:core,
@@ -377,7 +377,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="webassembly/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/webassembly/factorizations.md",
         lang=:webassembly,
         section=:core,
@@ -426,7 +426,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="r/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/r/factorizations.md",
         lang=:r,
         section=:core,
@@ -475,7 +475,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="go/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/go/factorizations.md",
         lang=:go,
         section=:core,
@@ -517,7 +517,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="rust/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/rust/factorizations.md",
         lang=:rust,
         section=:core,
@@ -559,7 +559,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="cpp/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/cpp/factorizations.md",
         lang=:cpp,
         section=:core,
@@ -601,7 +601,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="csharp/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/csharp/factorizations.md",
         lang=:csharp,
         section=:core,
@@ -643,7 +643,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="java/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/java/factorizations.md",
         lang=:java,
         section=:core,
@@ -685,7 +685,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="kotlin/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/kotlin/factorizations.md",
         lang=:kotlin,
         section=:core,
@@ -727,7 +727,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="swift/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/swift/factorizations.md",
         lang=:swift,
         section=:core,
@@ -769,7 +769,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="fortran/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/fortran/factorizations.md",
         lang=:fortran,
         section=:core,
@@ -811,7 +811,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="fsharp/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/fsharp/factorizations.md",
         lang=:fsharp,
         section=:core,
@@ -853,7 +853,7 @@ const GUIDE_PAGES = [
     ),
     (
         slug="mojo/factorizations",
-        label="Factorizations",
+        label="Dense and sparse factorizations",
         source="docs/mojo/factorizations.md",
         lang=:mojo,
         section=:core,

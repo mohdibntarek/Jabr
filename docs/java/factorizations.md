@@ -1,4 +1,4 @@
-# Factorizations (Java)
+# Dense and sparse factorizations (Java)
 
 ## Entry points
 
@@ -109,7 +109,8 @@ Factors are `AutoCloseable`: `close()` (alias `destroy()`) frees the handle, a
 `solve(double[])`, `solve(Matrix)` and `solve(double[][])` (column by column)
 support repeated solves; `success()`, `info()`, `rows()` and `cols()` describe
 the factor. Failures throw `JabrException` (`isNotPositiveDefinite()`,
-`isSingular()`, status 2 for dimension errors, 4 for invalid input). With
+`isSingular()`, status 2 for dimension errors, 4 for invalid input, including
+NaN or Inf values). With
 `check = false`, Cholesky replaces non-positive pivots instead of failing:
 `info()` is the 1-based column of the first such pivot and `success()` is
 `false`; such a factor does not represent `A` and its solves are meaningless.

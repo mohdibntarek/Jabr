@@ -280,6 +280,27 @@ Base.eltype(::LuFactor{T}) where {T} = T
 Base.eltype(::KluFactor{T}) where {T} = T
 Base.eltype(::QrFactor{T}) where {T} = T
 
+# Lazy adjoint / transpose of a factor: `F'` and `transpose(F)`. `F \ b` with
+# these wrappers solves `Aᴴ x = b` / `Aᵀ x = b` from the stored factors of `A`
+# (sparse LU and KLU; the LQ adjoint is a least-squares solve, see `lq`).
+struct SparseAdjointFactor{T,F}
+    parent::F
+end
+struct SparseTransposeFactor{T,F}
+    parent::F
+end
+SparseAdjointFactor(F) = SparseAdjointFactor{eltype(F),typeof(F)}(F)
+SparseTransposeFactor(F) = SparseTransposeFactor{eltype(F),typeof(F)}(F)
+const _SparseAdjOrTrans{T,F} = Union{SparseAdjointFactor{T,F},SparseTransposeFactor{T,F}}
+Base.parent(A::_SparseAdjOrTrans) = A.parent
+Base.eltype(::_SparseAdjOrTrans{T}) where {T} = T
+Base.size(A::_SparseAdjOrTrans) = reverse(size(A.parent))
+function Base.size(A::_SparseAdjOrTrans, d::Integer)
+    return d <= 2 ? size(A.parent, 3 - d) : 1
+end
+Base.adjoint(A::SparseAdjointFactor) = A.parent
+Base.transpose(A::SparseTransposeFactor) = A.parent
+
 # --- Packed-storage block accessors -----------------------------------------
 #
 # The four packed supernodal factor types (NgPeyton, Baspacho, Mtl5, Ldlt)

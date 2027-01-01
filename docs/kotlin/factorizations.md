@@ -1,4 +1,4 @@
-# Factorizations (Kotlin)
+# Dense and sparse factorizations (Kotlin)
 
 `Workspace` constructors return factor objects with Julia-style accessors,
 solves, reconstruction and determinants. Pivots and permutations are
@@ -105,7 +105,8 @@ duplicate rows. `SparseMatrix.fromDense(a)` keeps the nonzeros of a `Matrix`.
 Factors are `AutoCloseable` (use `use { }`); a `Cleaner` frees unclosed
 handles, and solving a closed factor throws. `solve(DoubleArray)` and
 `solve(Matrix)` (column by column) support repeated solves; `success()` and
-`info()` describe the factor. Failures throw `JabrException`. With
+`info()` describe the factor. Failures throw `JabrException` (status 4 for
+invalid input, including NaN or Inf values). With
 `check = false`, Cholesky replaces non-positive pivots instead of failing:
 `info()` is the 1-based column of the first such pivot and `success()` is
 `false`; such a factor does not represent `A` and its solves are meaningless.

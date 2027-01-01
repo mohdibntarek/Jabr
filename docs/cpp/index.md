@@ -133,7 +133,7 @@ bool has_complex = has_type("c64");
    initializer lists, factories, element access, layout and operators.
 2. [Operations and BLAS](operations.md): workspaces, BLAS levels 1–3,
    default workspaces, threads and errors.
-3. [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+3. [Dense and sparse factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
    eigen and SVD factor classes, solves, reconstruction, determinants and
    inverse.
 4. [NumPy-style API](numpy.md): `jabr::zeros`/`array`/`matmul`/`dot`, norms,

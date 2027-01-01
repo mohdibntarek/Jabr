@@ -928,10 +928,12 @@ function _lu_solve_triangular!(F::LuFactor{TF}, bp::AbstractVector) where {TF}
         end
     elseif F.L.dense
         # Non-packed dense-backed factors: unpack and use BLAS triangular solves
+        # (`bp` is pooled scratch and may be longer than `n`.)
         ML = Matrix(F.L)
         MU = Matrix(F.U)
-        ldiv!(lower(ML), bp)
-        ldiv!(upper(MU), bp)
+        bpn = view(bp, 1:n)
+        ldiv!(unitlower(ML), bpn)
+        ldiv!(upper(MU), bpn)
     else
         Lp = F.L.colptr
         Li = F.L.rowval
@@ -1072,6 +1074,126 @@ Base.size(F::LuFactor) = size(F.L)
 Base.size(F::LuFactor, d::Integer) = size(F.L, d)
 
 factor_nnz(F::LuFactor) = nnz(F.L) + nnz(F.U)
+
+# --- Adjoint / transpose solves (`F' \ b`, `transpose(F) \ b`) ---------------
+#
+# With `Â = R·A·C` and `Â[p, q] = M` (`M = L·U`, or KLU's block upper-triangular
+# matrix), `A⁻¹ = C·Qᵀ·M⁻¹·P·R` where `P`/`Q` gather rows `p`/`q`. Hence
+# `A⁻ᴴ = R̄·Pᵀ·M⁻ᴴ·Q·C̄` (and `A⁻ᵀ` without the conjugation): scale by `C` and
+# gather by `q`, solve with `Mᴴ` (`Mᵀ`), scatter by `p` and scale by `R`. The
+# scalings are real, and `cj` selects the adjoint (conjugating) solve.
+@inline _cj(x, cj::Bool) = cj ? conj(x) : x
+
+# `Mᴴ y = y` (or `Mᵀ`) in place for `M = L·U` (`L` unit lower, `U` upper):
+# forward substitution with `Uᴴ`, then backward substitution with `Lᴴ`.
+function _lu_adj_triangular!(L::SparseMatrixCSC, U::SparseMatrixCSC, y, cj::Bool)
+    n = size(L, 1)
+    if L.dense || U.dense
+        # Dense-backed (packed or full) factors: read the entries in place
+        # rather than unpacking two n×n matrices for every right-hand side.
+        @inbounds for j in 1:n
+            s = y[j]
+            for i in 1:(j - 1)
+                s -= _cj(_getindex(U, i, j), cj) * y[i]
+            end
+            d = _getindex(U, j, j)
+            iszero(d) && throw(SingularException(j))
+            y[j] = s / _cj(d, cj)
+        end
+        @inbounds for j in n:-1:1
+            s = y[j]
+            for i in (j + 1):n
+                s -= _cj(_getindex(L, i, j), cj) * y[i]
+            end
+            y[j] = s
+        end
+        return y
+    end
+    Up = U.colptr
+    Ui = U.rowval
+    Ux = U.nzval
+    @inbounds for j in 1:n
+        s = y[j]
+        d = zero(eltype(U))
+        for t in Up[j]:(Up[j + 1] - 1)
+            i = Ui[t]
+            if i < j
+                s -= _cj(Ux[t], cj) * y[i]
+            elseif i == j
+                d = Ux[t]
+            end
+        end
+        iszero(d) && throw(SingularException(j))
+        y[j] = s / _cj(d, cj)
+    end
+    Lp = L.colptr
+    Li = L.rowval
+    Lx = L.nzval
+    @inbounds for j in n:-1:1
+        s = y[j]
+        for t in Lp[j]:(Lp[j + 1] - 1)
+            i = Li[t]
+            i > j && (s -= _cj(Lx[t], cj) * y[i])
+        end
+        y[j] = s
+    end
+    return y
+end
+
+# `Aᴴ x = b` (or `Aᵀ`) in place for a `LuFactor` of `A`.
+function _lu_adj_ldiv!(F::LuFactor, b::AbstractVector, cj::Bool)
+    n = size(F.L, 1)
+    _check_rhs_rows(n, b)
+    R = F.R
+    C = F.C
+    p = F.p
+    q = F.q
+    y = Vector{eltype(b)}(undef, n)
+    @inbounds for k in 1:n
+        col = q[k]
+        y[k] = b[col] * _cj(C[col], cj)
+    end
+    _lu_adj_triangular!(F.L, F.U, y, cj)
+    @inbounds for k in 1:n
+        row = p[k]
+        b[row] = y[k] * _cj(R[row], cj)
+    end
+    return b
+end
+
+Base.adjoint(F::LuFactor) = SparseAdjointFactor(F)
+Base.transpose(F::LuFactor) = SparseTransposeFactor(F)
+
+# Hermitian factors (Cholesky and LDLᵀ of a Hermitian matrix: `Aᴴ = A`, and
+# `Aᵀ = conj(A)`): `F' === F`; a real factor's transpose is itself, a complex
+# one solves `Aᵀ x = b` as `x = conj(A \ conj(b))`.
+Base.adjoint(F::AbstractNativeLinearAlgebra) = F
+Base.transpose(F::AbstractNativeLinearAlgebra{<:Real}) = F
+Base.transpose(F::AbstractNativeLinearAlgebra) = SparseTransposeFactor(F)
+function ldiv!(
+    A::SparseTransposeFactor{<:Any,<:AbstractNativeLinearAlgebra},
+    B::AbstractVecOrMat;
+    parallel=:auto,
+)
+    _check_rhs_rows(size(A.parent, 1), B)
+    conj!(B)
+    try
+        ldiv!(A.parent, B; parallel=parallel)
+    catch
+        # Argument errors (e.g. `parallel = true` on a vector) throw before the
+        # solve touches `B`: hand the caller's right-hand side back unchanged.
+        conj!(B)
+        rethrow()
+    end
+    return conj!(B)
+end
+function Base.:\(
+    A::SparseTransposeFactor{<:Any,<:AbstractNativeLinearAlgebra},
+    B::AbstractVecOrMat;
+    parallel=:auto,
+)
+    return ldiv!(A, _promote_rhs(A.parent, B); parallel=parallel)
+end
 
 # ---------------------------------------------------------------------------
 # QR (least-squares) solves

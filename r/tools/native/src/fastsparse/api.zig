@@ -109,37 +109,6 @@ inline fn geoNeighborOk(full_stencil: bool, dx: isize, dy: isize, dz: isize) boo
     return @abs(dx) + @abs(dy) + @abs(dz) <= 1;
 }
 
-fn geoExpectedColCount(
-    full_stencil: bool,
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    x: usize,
-    y: usize,
-    z: usize,
-    dof: usize,
-) usize {
-    var cnt: usize = 0;
-    var dz: isize = -1;
-    while (dz <= 1) : (dz += 1) {
-        var dy: isize = -1;
-        while (dy <= 1) : (dy += 1) {
-            var dx: isize = -1;
-            while (dx <= 1) : (dx += 1) {
-                if (!geoNeighborOk(full_stencil, dx, dy, dz)) continue;
-                const ix = @as(isize, @intCast(x)) + dx;
-                const iy = @as(isize, @intCast(y)) + dy;
-                const iz = @as(isize, @intCast(z)) + dz;
-                if (ix < 0 or ix >= @as(isize, @intCast(nx))) continue;
-                if (iy < 0 or iy >= @as(isize, @intCast(ny))) continue;
-                if (iz < 0 or iz >= @as(isize, @intCast(nz))) continue;
-                cnt += 1;
-            }
-        }
-    }
-    return cnt * dof;
-}
-
 /// Exact structural verification (port of Julia `_geo_validate_grid`): every
 /// column's stored rows must be exactly the DOFs of the in-bounds stencil
 /// neighbours under the natural lexicographic node numbering. O(nnz) with no
@@ -467,7 +436,6 @@ fn inversePerm(allocator: std.mem.Allocator, p: []const Index, n: usize) ![]Inde
 fn luMethodCode(method: lu_structured.Method) u8 {
     return switch (method) {
         .gilbert_peierls => 1,
-        .multifrontal => 2,
         .supernodal => 3,
         .klu => 4,
     };
@@ -476,7 +444,6 @@ fn luMethodCode(method: lu_structured.Method) u8 {
 fn luMethodFromCode(code: u8) ?lu_structured.Method {
     return switch (code) {
         1 => .gilbert_peierls,
-        2 => .multifrontal,
         3 => .supernodal,
         4 => .klu,
         else => null,
@@ -725,8 +692,7 @@ fn tryDenseSpdLu(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]Rea
         allocator.free(m);
         return null;
     }
-    var piv: usize = 0;
-    dense_core.potrfBlockedNative(m, n, &piv) catch |e| {
+    dense_core.potrfBlockedNative(m, n) catch |e| {
         // Other errors (out of memory) propagate; the errdefer frees `m`.
         if (e == error.NotPositiveDefinite or e == error.InvalidArgument) {
             allocator.free(m);
@@ -734,10 +700,6 @@ fn tryDenseSpdLu(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]Rea
         }
         return e;
     };
-    if (piv != 0) {
-        allocator.free(m);
-        return null;
-    }
     return m;
 }
 
@@ -858,7 +820,9 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
     var prep_ptr: ?*const cache_mod.PreparedColumns = null;
     var klu_ref: ?*const cache_mod.KluAnalysis = null;
     if (perm_entry) |e| {
-        method = luMethodFromCode(e.method) orelse .supernodal;
+        // Entries are written only by `luMethodCode`; an unknown code is a
+        // corrupted cache entry, not a reason to pick another method.
+        method = luMethodFromCode(e.method) orelse return error.BadFactor;
         q_slice = e.q;
         iq_slice = e.iq;
         natfill = e.natfill;
@@ -882,7 +846,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
     if (!use_pool) {
         const f = try lu_structured.factorize(allocator, &mat, .{
             .method = method,
-            .pivot = .full,
             .ordering = .amd,
             .supernode_min = 16,
             .scale = true,
@@ -906,7 +869,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
         }
         const f = try lu_structured.factorize(allocator, &mat, .{
             .method = .klu,
-            .pivot = .full,
             .ordering = .amd,
             .supernode_min = 16,
             .scale = true,
@@ -988,7 +950,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
 
     const fopts = lu_structured.Options{
         .method = method,
-        .pivot = .full,
         .max_width_override = if (n < 1024 and zero_diag) 32 else 0,
         .ordering = .natural,
         .supernode_min = 16,
@@ -999,7 +960,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
         .q_override = null,
     };
     var f: lu_structured.LuFactor = switch (method) {
-        .multifrontal => try lu_structured.multifrontalLu(allocator, aq, fopts),
         .supernodal => try lu_structured.supernodalLu(allocator, aq, fopts),
         .gilbert_peierls => try lu_structured.gilbertPeierlsLuEx(allocator, aq, 0.0, false, true, natfill),
         .klu => unreachable,
@@ -1026,6 +986,12 @@ pub const QrHandle = struct {
     pub fn solve(self: *const QrHandle, b: []const Real, x: []Real) !void {
         if (b.len != self.m or x.len != self.n) return error.DimensionMismatch;
         if (self.n == 0) return;
+        // A wide system with no rows (no factor): the minimum-norm solution
+        // is zero.
+        if (self.f == null and self.lq == null) {
+            @memset(x, 0);
+            return;
+        }
         // Per-call scratch keeps concurrent solves on one handle race-free.
         const work = try self.allocator.alloc(Real, self.work.len);
         defer self.allocator.free(work);
@@ -1033,7 +999,7 @@ pub const QrHandle = struct {
             try qr_core.lqSolveInto(lq, b, x, work);
             return;
         }
-        try qr_core.solveInto(self.allocator, &self.f.?, b, x, work);
+        try qr_core.solveInto(&self.f.?, b, x, work);
     }
 
     pub fn deinit(self: *@This()) void {
@@ -1048,6 +1014,13 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
     if (v.cols == 0) {
         const empty = try allocator.alloc(Real, 0);
         return .{ .allocator = allocator, .work = empty, .m = v.rows, .n = 0 };
+    }
+    if (v.rows == 0) {
+        // 0×n: no entries to factor; solves return the zero minimum-norm
+        // solution.
+        if (v.nzval.len != 0) return error.InvalidArgument;
+        const empty = try allocator.alloc(Real, 0);
+        return .{ .allocator = allocator, .work = empty, .m = 0, .n = v.cols };
     }
     if (v.colptr.len != v.cols + 1) return error.DimensionMismatch;
     if (v.rowval.len != v.nzval.len) return error.DimensionMismatch;
@@ -1075,7 +1048,6 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
         const f = try qr_core.qr(allocator, csc, .{
             .method = .auto,
             .ordering = .colamd,
-            .rtol = 0,
             .full = false,
             .threads = 1,
         });
@@ -1083,8 +1055,8 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
             var ff = f;
             ff.deinit();
         }
-        // rtol = 0 solves zero the component of an exactly zero R pivot and
-        // would silently return a basic solution; report it as singular.
+        // Solves zero the component of an exactly zero R pivot and would
+        // silently return a basic solution; report it as singular.
         for (0..v.cols) |j| {
             if (f.diagonal(j) == 0) return error.SingularMatrix;
         }
@@ -1094,7 +1066,6 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
     const lq = try qr_core.qrWide(allocator, csc, .{
         .method = .auto,
         .ordering = .colamd,
-        .rtol = 0,
         .full = false,
         .threads = 1,
     });

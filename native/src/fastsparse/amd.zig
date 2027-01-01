@@ -22,7 +22,6 @@
 const std = @import("std");
 const matrices = @import("matrices.zig");
 const symbolic = @import("symbolic.zig"); // used by the fill-reduction test
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 
 /// `dense` threshold factor from `amd.jl` (alpha = 10.0).
@@ -774,64 +773,6 @@ pub fn permuteSym(
         .rowval = rowval,
         .nzval = nzval,
     };
-}
-
-// ---------------------------------------------------------------------------
-// Permutation I/O
-// ---------------------------------------------------------------------------
-
-/// Write `perm` (0-based, n index words) to
-/// `dir/case/perm_<tag>.<isuf>` with `<isuf> = types.fileSuffix(types.Index)`
-/// (`u64` for the default `i64`, `i32` otherwise).
-pub fn dumpPerm(
-    perm: *const Perm,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    case: []const u8,
-    tag: []const u8,
-) !void {
-    const I = types.Index;
-    const isuf = types.fileSuffix(I);
-    const n = try toUsize(perm.n);
-    var pathbuf: [512]u8 = undefined;
-    try dir.createDirPath(io, case);
-    const tmp = try allocator.alloc(I, n);
-    defer allocator.free(tmp);
-    var j: usize = 1;
-    while (j <= n) : (j += 1) tmp[j - 1] = perm.p[j] - 1;
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/perm_{s}.{s}", .{ case, tag, isuf }), tmp);
-}
-
-/// Read a 0-based index-word permutation of length n from `path` (the word
-/// width is the configured `types.Index`), validate it, and return the 1-based
-/// form.
-pub fn loadPerm(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    path: []const u8,
-    n: u64,
-) !Perm {
-    const I = types.Index;
-    const nu = try toUsize(n);
-    const raw = try io_helpers.readIntsAlloc(I, io, allocator, std.Io.Dir.cwd(), path, nu);
-    defer allocator.free(raw);
-
-    const p = try allocator.alloc(I, nu + 1);
-    errdefer allocator.free(p);
-    p[0] = 0;
-    const seen = try allocator.alloc(u8, nu);
-    defer allocator.free(seen);
-    @memset(seen, 0);
-
-    const nidx: I = std.math.cast(I, n) orelse return error.BadPermutation;
-    for (raw) |v| {
-        if (v < 0 or v >= nidx) return error.BadPermutation;
-        if (seen[@intCast(v)] != 0) return error.BadPermutation;
-        seen[@intCast(v)] = 1;
-    }
-    for (raw, 0..) |v, idx| p[idx + 1] = v + 1;
-    return .{ .n = n, .p = p };
 }
 
 // ---------------------------------------------------------------------------

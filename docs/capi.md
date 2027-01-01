@@ -210,7 +210,8 @@ reference to them and never modify the values. Indices are 0-based `size_t`:
 - `data` holds `nnz` values of the scalar type `T`.
 - `rowval` and `data` may be NULL when `nnz == 0`; `colptr` may not.
 
-Any violation returns `JABR_INVALID_ARGUMENT` before factorization starts.
+Any violation, or a NaN/Inf value in `data`, returns `JABR_INVALID_ARGUMENT`
+before factorization starts.
 Explicitly stored zeros are allowed, but duplicate entries must be summed by
 the caller.
 
@@ -254,7 +255,8 @@ language bindings expose only tall or square sparse QR (`rows >= cols`).
 
 **Solves.** `b` has `rows` entries and `x` has `cols` entries of `T` (both
 `n` for the square factors). Square solves may pass `b == x` to solve in
-place; otherwise `b` and `x` must not overlap.
+place; otherwise `b` and `x` must not overlap. Either pointer may be NULL
+when its length is zero.
 
 **Threads.** The sparse functions take no workspace or thread count and run
 single-threaded. Different matrices may be factored concurrently from

@@ -1,4 +1,4 @@
-# Factorizations and eigen/SVD
+# Dense and sparse factorizations, eigen/SVD
 
 Factor objects mirror the Zig/Julia API while exposing row-major NumPy arrays
 and 0-based permutations/pivots. Each constructor validates its input, copies
@@ -201,7 +201,8 @@ All constructors also take `workspace=None`, `threads=None` and `dtype=None`.
 garbage collected, and solving a closed factor raises `InvalidArgument`.
 
 Failures raise `PosDefError` (checked Cholesky), `SingularError`,
-`DimensionMismatch` or `InvalidArgument`. With `check=False`, Cholesky replaces
+`DimensionMismatch` or `InvalidArgument`; NaN or Inf values raise `InvalidArgument`.
+With `check=False`, Cholesky replaces
 non-positive pivots instead of failing: the factor is returned, `F.info` is the
 1-based column of the first such pivot and `F.issuccess()` is false. Such a
 factor does not represent `a` and its solves are meaningless.
