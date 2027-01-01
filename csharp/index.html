@@ -299,7 +299,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <ul>
 <li><p><strong>.NET SDK 8.0&#43;</strong></p>
 </li>
-<li><p><strong>Zig 0.17&#43;</strong> for automatic native builds &#40;or a prebuilt <code>libjabr</code>&#41;</p>
+<li><p><strong>Nothing else</strong>: the first use builds <code>libjabr</code> with the Zig release Jabr pins &#40;about 55 MB, or 100 MB on Windows; downloaded once into the user cache &#40;or <code>JABR_CACHE_DIR</code>, a directory only you can write to&#41; and checked against its SHA-256 in <code>native/tools/zig-pins.txt</code>&#41;; set <code>JABR_ZIG</code> to use your own Zig 0.17&#43;, or <code>JABR_ZIG_DOWNLOAD&#61;0</code> to use the <code>zig</code> on <code>PATH</code>. A prebuilt library can be selected with <code>JABR_LIB</code>.</p>
 </li>
 <li><p><strong>Git 2.29&#43;</strong> to clone the repository &#40;it uses Git&#39;s SHA-256 object format&#41;</p>
 </li>
@@ -317,7 +317,7 @@ dotnet pack csharp/Jabr.csproj        <span class="hl-comment"># produce a NuGet
 </li>
 <li><p>Otherwise <code>native/zig-out/lib/libjabr.&#123;so,dylib&#125;</code> &#40;<code>native/zig-out/bin/jabr.dll</code> on Windows&#41; is reused when it is current relative to <code>native/build.zig</code>, <code>native/include/jabr.h</code> and <code>native/src/**/*.zig</code>; when <code>JABR_TYPES</code> is explicit, Zig&#39;s <code>libjabr.types</code> record must match.</p>
 </li>
-<li><p>Missing or stale libraries are built with <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> using <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41;. <code>JABR_TYPES</code> defaults to <code>all</code>.</p>
+<li><p>Missing or stale libraries are built with <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> using <code>JABR_ZIG</code> &#40;default: the pinned Zig, downloaded once; <code>zig</code> on <code>PATH</code> with <code>JABR_ZIG_DOWNLOAD&#61;0</code>&#41;. <code>JABR_TYPES</code> defaults to <code>all</code>.</p>
 </li>
 </ol>
 <p>Environment controls: <code>JABR_LIB</code>, <code>JABR_TYPES</code>, <code>JABR_ZIG</code>, <code>JABR_NATIVE_DIR</code>, <code>JABR_AUTO_BUILD</code> &#40;<code>0</code>/<code>false</code> disables automatic compilation&#41;, and <code>JABR_REBUILD</code> &#40;<code>1</code>/<code>true</code> forces a rebuild&#41;. If a needed rebuild fails &#40;including when Zig is missing&#41;, loading stops with an error rather than using the existing, older library; with automatic builds disabled an existing library is used as is, unless it lacks a scalar type that an explicit <code>JABR_TYPES</code> requests. Platform filenames and Zig&#39;s host/os selection handle x86-64, aarch64, RISC-V and other architectures.</p>

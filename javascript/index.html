@@ -335,7 +335,7 @@ npm install ./jabr-0.1.0.tgz</code></pre>
 <span class="hl-keyword">import</span> { loadJabr } <span class="hl-keyword">from</span> <span class="hl-string">&quot;jabr&quot;</span>;
 
 <span class="hl-keyword">const</span> jabr = <span class="hl-keyword">await</span> <span class="hl-fn">loadJabr</span>({ target: <span class="hl-string">&quot;frontend&quot;</span>, wasm: wasmUrl });</code></pre>
-<p>The backend loads the native library through Koffi and can build <code>libjabr</code> automatically with Zig 0.17&#43; when it is missing. Disable that with <code>autoBuild: false</code>, point to a library with <code>library</code>/<code>JABR_LIB</code>, or choose scalar types with <code>types</code>/<code>JABR_TYPES</code>.</p>
+<p>The backend loads the native library through Koffi. Installing the package builds <code>libjabr</code> &#40;when Koffi is installed&#41; with the Zig release Jabr pins, downloaded once into the user cache, and a backend load rebuilds it when it is missing or stale. Disable that with <code>autoBuild: false</code>, point to a library with <code>library</code>/<code>JABR_LIB</code>, or choose scalar types with <code>types</code>/<code>JABR_TYPES</code>.</p>
 <h2 id="api-styles">API styles</h2>
 <p>Every loaded <code>Jabr</code> instance exposes both styles over the same kernels:</p>
 <ul>
