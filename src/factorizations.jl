@@ -1614,13 +1614,17 @@ function _jl_lu_fast!(
     kmax == 0 && return 0
     base = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    cutoff = _f_lu_cutoff()
+    blocksize = _f_lu_blocksize(m, n)
     # The fully recursive Toledo-style split keeps row interchanges and
     # triangular solves balanced across the whole matrix; on the subview of a
     # padded factor buffer it also outperforms an outer blocked panel loop at
     # every benchmarked size.
     GC.@preserve F begin
-        _f_lu_rec!(F, base, ld, ipiv, 1, 1, m, n, cutoff, check, info, threads, ws)
+        if kmax <= _f_lu_threshold()
+            _f_lu_base!(base, ld, ipiv, 1, 1, m, n, check, info)
+        else
+            _f_lu_rec!(F, base, ld, ipiv, 1, 1, m, n, blocksize, check, info, threads, ws)
+        end
     end
     @inbounds for k in 1:kmax
         pv = ipiv[k]
@@ -1638,7 +1642,7 @@ function _jl_lu!(
     ws=nothing,
 ) where {T}
     m, n = size(F)
-    if T <: _FastFactorFloat && m >= n
+    if T <: _FastFactorFloat
         return _jl_lu_fast!(F, p, ipiv, check, threads, ws)
     end
     return _jl_lu_generic!(F, p, ipiv, check, threads, ws)
