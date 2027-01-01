@@ -305,6 +305,15 @@ least-squares solution fills the leading rows of `B`, and a wide system (LQ,
 wide QR), whose minimum-norm solution is longer than `B`, throws a
 `DimensionMismatch` (use `F \ B` or `Jabr.solve!(X, F, B)`).
 
+Adjoint and transpose solves work as in `LinearAlgebra`: `F' \ b` solves
+`Aᴴ x = b` and `transpose(F) \ b` solves `Aᵀ x = b` (also through
+`Jabr.ldiv!`/`LinearAlgebra.ldiv!`). For sparse LU (every method, including
+KLU) they reuse the stored factors, permutations and scalings. A sparse
+Cholesky or LDLᵀ factor is of a Hermitian matrix, so `F'` is `F`, as is
+`transpose(F)` for a real factor; a complex factor's transpose solves
+`x = conj(F \ conj(b))`. For LQ, `F' \ b` is the least-squares solve with
+`Aᴴ`; the sparse QR factors have no adjoint solve.
+
 `Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`
 (rectangular) and forwards keyword arguments to the selected factorization;

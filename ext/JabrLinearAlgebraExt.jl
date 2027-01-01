@@ -661,8 +661,11 @@ LA.cholesky(A::_SparseSym; kwargs...) = Jabr.cholesky(_sparse_sym(A); kwargs...)
 LA.ldlt(A::_SparseMat; kwargs...) = Jabr.ldlt(A; kwargs...)
 LA.ldlt(A::_SparseSym; kwargs...) = Jabr.ldlt(_sparse_sym(A); kwargs...)
 LA.lu(A::_SparseMat; kwargs...) = Jabr.lu(A; kwargs...)
+LA.lu(A::_SparseSym; kwargs...) = Jabr.lu(_sparse_sym(A); kwargs...)
 LA.qr(A::_SparseMat; kwargs...) = Jabr.qr(A; kwargs...)
 LA.lq(A::_SparseMat; kwargs...) = Jabr.lq(A; kwargs...)
+LA.qr(A::_SparseSym; kwargs...) = Jabr.qr(_sparse_sym(A); kwargs...)
+LA.lq(A::_SparseSym; kwargs...) = Jabr.lq(_sparse_sym(A); kwargs...)
 LA.factorize(A::_SparseMat; kwargs...) = Jabr.factorize(A; kwargs...)
 LA.factorize(A::_SparseSym; kwargs...) = Jabr.factorize(_sparse_sym(A); kwargs...)
 
@@ -675,6 +678,7 @@ const _JabrFactor = Union{
     Jabr.KluFactor,
     Jabr.QrFactor,
     Jabr.SparseAdjointFactor,
+    Jabr.SparseTransposeFactor,
 }
 LA.ldiv!(F::_JabrFactor, B::AbstractVecOrMat; kwargs...) = Jabr.ldiv!(F, B; kwargs...)
 
@@ -724,6 +728,9 @@ const _SparseSymView = Union{
 }
 LA.cholesky(A::_SparseSymView; kwargs...) = Jabr.cholesky(A; kwargs...)
 LA.ldlt(A::_SparseSymView; kwargs...) = Jabr.ldlt(A; kwargs...)
+LA.lu(A::_SparseSymView; kwargs...) = Jabr.lu(A; kwargs...)
+LA.qr(A::_SparseSymView; kwargs...) = Jabr.qr(A; kwargs...)
+LA.lq(A::_SparseSymView; kwargs...) = Jabr.lq(A; kwargs...)
 LA.factorize(A::_SparseSymView; kwargs...) = Jabr.factorize(A; kwargs...)
 
 end # module JabrLinearAlgebraExt

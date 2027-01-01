@@ -273,13 +273,7 @@ end
 
 # `F'` returns a lazy adjoint factor wrapper. `Aᴴ` is n×m full column rank,
 # so its solve returns the least-squares solution of min ‖Aᴴ x - b‖.
-struct SparseAdjointFactor{T,F<:AbstractFactorization{T}}
-    parent::F
-end
-Base.parent(A::SparseAdjointFactor) = A.parent
-Base.eltype(::SparseAdjointFactor{T}) where {T} = T
-Base.size(A::SparseAdjointFactor) = reverse(size(A.parent))
-Base.adjoint(A::SparseAdjointFactor) = A.parent
+# (`SparseAdjointFactor` is defined in `common/types.jl`.)
 Base.adjoint(F::LqFactor) = SparseAdjointFactor(F)
 function _rect_solve(
     A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; parallel=:auto

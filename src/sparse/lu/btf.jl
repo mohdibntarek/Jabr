@@ -1020,6 +1020,89 @@ end
 Base.size(F::KluFactor) = (F.n, F.n)
 Base.size(F::KluFactor, d::Integer) = d == 1 || d == 2 ? F.n : 1
 
+# `Aᴴ x = b` (or `Aᵀ`) in place for a `KluFactor` (see `_lu_adj_ldiv!`). `M` is
+# block upper-triangular with diagonal blocks `Dₖ = Bₖ·Gₖᵀ` (`Bₖ` the block's
+# LU, `Gₖ` the gather by `blkiq[k]`) and strictly upper blocks `offB`, so `Mᴴ`
+# is solved block-forward: `yₖ = Bₖ⁻ᴴ·Gₖᵀ·(cₖ - offBᴴ·y)`.
+function _klu_adj_ldiv!(F::KluFactor, b::AbstractVector, cj::Bool)
+    n = F.n
+    _check_rhs_rows(n, b)
+    T = eltype(b)
+    R = F.R
+    C = F.C
+    q = F.q
+    p = F.p
+    c = Vector{T}(undef, n)
+    @inbounds for k in 1:n
+        col = q[k]
+        c[k] = b[col] * _cj(C[col], cj)
+    end
+    y = zeros(T, n)
+    maxblk = maximum(length, F.blkrows; init=0)
+    tmp = Vector{T}(undef, maxblk)
+    offp = F.offB.colptr
+    offi = F.offB.rowval
+    offv = F.offB.nzval
+    @inbounds for k in eachindex(F.blkrows)
+        r = F.blkrows[k]
+        r0 = first(r)
+        len = length(r)
+        iq = F.blkiq[k]
+        for jj in 1:len
+            j = r0 + jj - 1
+            s = c[j]
+            for t in offp[j]:(offp[j + 1] - 1)
+                s -= _cj(offv[t], cj) * y[offi[t]]
+            end
+            tmp[iq[jj]] = s
+        end
+        blk = view(tmp, 1:len)
+        _lu_adj_ldiv!(F.blocks[k], blk, cj)
+        for i in 1:len
+            y[r0 + i - 1] = blk[i]
+        end
+    end
+    @inbounds for k in 1:n
+        row = p[k]
+        b[row] = y[k] * _cj(R[row], cj)
+    end
+    return b
+end
+
+Base.adjoint(F::KluFactor) = SparseAdjointFactor(F)
+Base.transpose(F::KluFactor) = SparseTransposeFactor(F)
+
+# `ldiv!`/`\` of the adjoint/transpose wrappers of the LU factors.
+for (W, cj) in ((:SparseAdjointFactor, true), (:SparseTransposeFactor, false))
+    @eval begin
+        function ldiv!(
+            A::$W{<:Any,<:Union{LuFactor,KluFactor}}, b::AbstractVector; parallel=:auto
+        )
+            _resolve_serial(parallel, "the sparse solve")
+            F = A.parent
+            return if F isa KluFactor
+                _klu_adj_ldiv!(F, b, $cj)
+            else
+                _lu_adj_ldiv!(F, b, $cj)
+            end
+        end
+        function ldiv!(
+            A::$W{<:Any,<:Union{LuFactor,KluFactor}}, B::AbstractMatrix; parallel=:auto
+        )
+            _check_rhs_rows(size(A, 1), B)
+            _parfor(1:size(B, 2), _resolve_parallel(parallel)) do c
+                return ldiv!(A, view(B, :, c))
+            end
+            return B
+        end
+        function Base.:\(
+            A::$W{<:Any,<:Union{LuFactor,KluFactor}}, b::AbstractVecOrMat; parallel=:auto
+        )
+            return ldiv!(A, _promote_rhs(A.parent, b); parallel=parallel)
+        end
+    end
+end
+
 function factor_nnz(F::KluFactor)
     s = nnz(F.offB)
     for blk in F.blocks

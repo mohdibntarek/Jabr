@@ -490,3 +490,61 @@ end
         @test Msy * (Jabr.factorize(Vs) \ bc) ≈ bc
     end
 end
+
+@testset "sparse adjoint and transpose solves" begin
+    for T in (Float64, ComplexF64)
+        # a reducible (4 BTF blocks) unsymmetric matrix with scrambled rows/columns
+        n = 14
+        M = zeros(T, n, n)
+        blocks = (1:4, 5:5, 6:10, 11:14)
+        for (a, r) in enumerate(blocks), (c, s) in enumerate(blocks)
+            c < a && continue
+            for j in s, i in r
+                v = sin(3i + 5j) + (T <: Complex ? im * cos(i - 2j) : 0)
+                (c > a ? (i + j) % 3 == 0 : true) && (M[i, j] = v)
+            end
+            c == a && (M[r, r] += 4I)
+        end
+        pr = [mod(5k, n) + 1 for k in 0:(n - 1)]
+        pc = [mod(3k + 1, n) + 1 for k in 0:(n - 1)]
+        Md = M[pr, pc]
+        A = Jabr.SparseMatrixCSC(Md)
+        b = T.(1:n)
+        B = [b reverse(b)]
+        for method in (:auto, :gilbert_peierls, :multifrontal, :klu, :dense),
+            sc in (true, false)
+
+            F = Jabr.lu(A; method=method, scale=sc)
+            @test F' \ b ≈ Md' \ b
+            @test transpose(F) \ B ≈ transpose(Md) \ B
+            y = copy(b)
+            @test LinearAlgebra.ldiv!(transpose(F), y) === y && y ≈ transpose(Md) \ b
+            @test (F')' === F && transpose(transpose(F)) === F && size(F') == (n, n)
+        end
+        @test length(Jabr.lu(A; method=:klu).blocks) == 4
+        # SPD `:auto` LU (Cholesky split) and the Hermitian factors
+        S = Matrix(_sparse_lap2(4; T=T))
+        T <: Complex && (S += 0.3im * (diagm(1 => ones(15)) - diagm(-1 => ones(15))))
+        Sj = Jabr.SparseMatrixCSC(S)
+        bs = T.(1:16)
+        Fs = Jabr.lu(Sj)
+        @test Fs.p == Fs.q
+        @test Fs' \ bs ≈ S' \ bs
+        @test transpose(Fs) \ bs ≈ transpose(S) \ bs
+        for G in (Jabr.cholesky(Sj), Jabr.ldlt(Sj), Jabr.ldlt(Sj; method=:bunch_kaufman))
+            @test G' === G
+            @test (T <: Real) == (transpose(G) === G)
+            @test transpose(G) \ bs ≈ transpose(S) \ bs
+            Y = [bs 2bs]
+            @test Jabr.ldiv!(transpose(G), Y) === Y && Y ≈ transpose(S) \ [bs 2bs]
+        end
+    end
+    F = Jabr.lu(Jabr.SparseMatrixCSC([4.0 1.0; 2.0 5.0]))
+    @test_throws DimensionMismatch F' \ ones(3)
+    @test_throws ArgumentError Jabr.ldiv!(F', ones(2); parallel=true)
+    # LinearAlgebra's lu/qr on symmetric wrappers of sparse matrices forward to Jabr
+    P = _sparse_lap2(3)
+    @test LinearAlgebra.lu(Symmetric(P)) isa Jabr.LuFactor
+    @test LinearAlgebra.lu(Jabr.hermitian(P, :L)) isa Jabr.LuFactor
+    @test LinearAlgebra.qr(Symmetric(P)) isa Jabr.QrFactor
+end
