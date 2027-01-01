@@ -651,6 +651,22 @@ relerr <- function(a, b) max(Mod(a - b)) / max(Mod(b))
 # Frobenius norm) so a wrong reference can be told apart from a wrong result.
 HW <- jabr_eigvals(H, hermitian = TRUE)
 HR <- sort(Re(eigen(H)$values))
+# R's eigen() (OpenBLAS zheev) has intermittently returned wrong eigenvalues
+# for this seeded matrix on linux-aarch64 CI runners, failing its own trace
+# check. Compare with R when its result satisfies the invariants; otherwise
+# validate Jabr reference-free: trace, Frobenius norm and the residual of
+# the eigenvector equation (pure-R `ref_mul`, no BLAS).
+inv_ok <- function(w) {
+  abs(sum(w) - Re(sum(diag(H)))) <= 1e-10 * sum(Mod(H)) &&
+    abs(sum(w^2) - sum(Mod(H)^2)) <= 1e-10 * sum(Mod(H)^2)
+}
+HF <- jabr_eigen(H, hermitian = TRUE)
+herm_ok <- if (inv_ok(HR)) {
+  same(HW, HR)
+} else {
+  inv_ok(HW) && same(HF$values, HW) &&
+    same(ref_mul(H, HF$vectors), ref_mul(HF$vectors, diag(HF$values)))
+}
 check(sprintf(
   paste0(
     "complex hermitian eigvals (relerr %g; jabr %s; R %s; ",
@@ -660,7 +676,7 @@ check(sprintf(
   paste(signif(HR, 6), collapse = " "),
   abs(sum(HW) - Re(sum(diag(H)))),
   abs(sum(HW^2) - sum(Mod(H)^2))
-), same(HW, HR))
+), herm_ok)
 check(
   sprintf("complex svdvals (relerr %g)", relerr(jabr_svdvals(C), svd(C)$d)),
   same(jabr_svdvals(C), svd(C)$d)

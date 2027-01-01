@@ -134,6 +134,7 @@ iteration returns `error.NoConvergence`.
 | `F.luFactor(T, base, ws, a, out, piv, check, threads, info)` | compact `L\U`, pivot rows in `piv` |
 | `F.qrFactor(T, base, ws, a, out, tau, piv, pivot, threads, info)` | Householder reflectors/`R`, `tau`, column permutation |
 | `F.ldltFactor(T, base, ws, a, l, d, perm, block2, upper, herm, pivot, check, threads, info)` | unit-lower `L` and block-diagonal `D`, 1×1/2×2 pivoting when `pivot` is true, natural permutation otherwise |
+| `F.ldltFactorCompact(T, base, ws, a, l, ddiag, dsub, perm, block2, upper, herm, check, threads, info)` | pivoted LDLᵀ with `D` returned as its diagonal `ddiag` and the lower off-diagonal `dsub` of each 2×2 block (zero elsewhere) instead of a dense n×n `D` |
 | `S.eigenSym(T, ws, a, values, vectors, upper, herm, threads, info)` | real `values` and column-major `vectors` for a symmetric/Hermitian input (`vectors` may be `null` for eigenvalues only) |
 | `S.eigenGeneral(T, ws, a, values, vectors, threads, info)` | general complex-scalar eigenpairs (values/vectors are complex `T`; `vectors` may be `null`) |
 | `S.eigenGeneralReal(T, C, ws, a, values, vectors, threads, info)` | general eigenpairs of a real `f32`/`f64` input (values/vectors are complex `C`; `vectors` may be `null`) |
@@ -157,7 +158,8 @@ try F.choleskyFactor(f64, &ws, a_ref, l_mut, true, false, true, 1, &info);
 
 ## Index bases
 
-All pivoted raw routines (`luFactor`, `qrFactor`, `ldltFactor`) take a
+All pivoted raw routines (`luFactor`, `qrFactor`, `ldltFactor`,
+`ldltFactorCompact`) take a
 comptime `F.IndexBase`: `.zero` writes 0-based row/column/permutation entries
 and `.one` writes 1-based entries. The branch is resolved at comptime, so the
 pivot arrays have no runtime conversion overhead. The C ABI exposes both

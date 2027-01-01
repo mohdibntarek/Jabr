@@ -98,6 +98,21 @@ end
 @inline _nr(::Type{Float32}) = 16
 @inline _nr(::Type{Complex{Float64}}) = 4
 @inline _nr(::Type{Complex{Float32}}) = 8
+# Packed-B/direct-A panel width: match the native direct-kernel column tile
+# (24 f64 / 48 f32 on AVX-512) so the packed path stays full-width.
+@inline _bpnr(::Type{T}) where {T<:Union{Float64,Float32}} =
+    _HAS_AVX512[] ? (T === Float64 ? 24 : 48) : _nr(T)
+# Column width of the B panels `_gemm_update!` packs: real updates go
+# through the packed-B/direct-A path (`_bpnr`), complex ones through the
+# packed core (`_nr`). Per-worker triangular B slots align to it.
+@inline _upd_nr(::Type{T}) where {T<:Union{Float64,Float32}} = _bpnr(T)
+@inline _upd_nr(::Type{T}) where {T} = _nr(T)
+# Host-independent upper bounds of `_bpnr`/`_upd_nr` for workspace sizing: a
+# Workspace may be built before `__init__` detects AVX-512 (e.g. at
+# precompile time), so its buffers must fit the widest panels on any host.
+@inline _bpnr_max(::Type{T}) where {T<:Union{Float64,Float32}} = T === Float64 ? 24 : 48
+@inline _upd_nr_max(::Type{T}) where {T<:Union{Float64,Float32}} = _bpnr_max(T)
+@inline _upd_nr_max(::Type{T}) where {T} = _nr(T)
 
 @inline _kunroll(::Type{Float64}) = 8
 @inline _kunroll(::Type{Float32}) = 4
@@ -126,8 +141,8 @@ end
 
 # Row block for full real GEMM using packed B panels with A read directly
 # from the row-major source. Keeping this block small keeps the source-A row
-# slices in L2 (much smaller than the fully packed A block).
-@inline _mc_bpack(::Type{Float64}) = 64
+# slices in L2; 72 f64 rows is a multiple of the AVX-512 9-row direct tile.
+@inline _mc_bpack(::Type{Float64}) = 72
 @inline _mc_bpack(::Type{Float32}) = 144
 # Very tall outputs use smaller row blocks to bound the A-block cache footprint.
 @inline function _mc_bpack(::Type{T}, m::Int) where {T}
@@ -137,30 +152,42 @@ end
     end
     return _mc_bpack(T)
 end
-# Packed-B/direct-A full GEMM: pack a deeper K panel so C is updated in
-# fewer passes; the N block is about half NC, rounded up to 4*NR (so
-# power-of-two sizes such as 2048 fit in one block), and the workspace
-# accounts for the deeper panel.
-@inline _kc_bpack(::Type{T}) where {T<:Union{Float64,Float32}} = 2 * _kc(T)
+# Packed-B/direct-A full GEMM: the N block is about half NC, rounded up to
+# 4*NR (so power-of-two sizes such as 2048 fit in one block); the workspace
+# accounts for the packed-B/direct-A panels.
+@inline _kc_bpack(::Type{T}) where {T<:Union{Float64,Float32}} = _kc(T)
 @inline _nc_bpack(::Type{T}) where {T<:Union{Float64,Float32}} =
-    _align_up(cld(_nc(T), 2), 4 * _nr(T))
+    _align_up(cld(_nc(T), 2), 4 * _bpnr(T))
+# Bounds `_nc_bpack` on every host (`_bpnr` divides `_bpnr_max`).
+@inline _nc_bpack_max(::Type{T}) where {T<:Union{Float64,Float32}} =
+    _align_up(cld(_nc(T), 2), 4 * _bpnr_max(T))
 const _BPACK_MIN_STRIPS = 4
 
 @inline _kcp(::Type{T}) where {T} = _align_up(_kc(T), _kunroll(T))
+# Buffer sizes use the `_max` panel widths, so they do not depend on the
+# host flags read at run time (`_tri_segcols` and `_nc_bpack` are bounded by
+# their `_max` counterparts because the narrower widths divide the wider).
 @inline _b_need_packed(::Type{T}, mt::Int) where {T} = Base.checked_mul(
-    _kcp(T), max(_nc(T) + 2 * mt * _nr(T), Base.checked_mul(mt, _tri_segcols(T)))
+    _kcp(T),
+    max(
+        _nc(T) + 2 * mt * _upd_nr_max(T),
+        Base.checked_mul(mt, _align_up(NB_TRSM, _upd_nr_max(T))),
+    ),
 )
 @inline _b_need(::Type{T}, mt::Int) where {T} =
     if _use_packed(T) && _is_real_simd(T)
         max(
             _b_need_packed(T, mt),
             Base.checked_mul(
-                _kc_bpack(T), Base.checked_add(_nc_bpack(T), Base.checked_mul(mt, _nr(T)))
+                _kc_bpack(T),
+                Base.checked_add(_nc_bpack_max(T), Base.checked_mul(mt, _bpnr_max(T))),
             ),
         )
     else
         _b_need_packed(T, mt)
     end
+@inline _tri_segcols(::Type{T}) where {T<:Union{Float64,Float32}} =
+    _align_up(NB_TRSM, _bpnr(T))
 @inline _tri_segcols(::Type{T}) where {T} = _align_up(NB_TRSM, _nr(T))
 
 @inline _real_type(::Type{T}) where {T} = real(T)
@@ -291,8 +318,8 @@ Reusable packing buffers for kernels on element type `T`, sized for calls with
 up to `max_threads` threads. For `Float32`/`Float64`/`ComplexF32`/`ComplexF64`
 this allocates one packed-A block per thread (`_mc(T) * _kc(T)` elements,
 about 2.4 MB for `Float64`) plus a shared packed-B buffer of
-`_b_need(T, max_threads)` elements (the packed-B/direct-A path needs a
-slightly larger buffer for its deeper K panel), so create it once and reuse it. Generic element types allocate
+`_b_need(T, max_threads)` elements (sized for the widest packed-B/direct-A
+and triangular panels on any host), so create it once and reuse it. Generic element types allocate
 nothing. A workspace serves one kernel call at a time.
 """
 function Workspace(::Type{T}, max_threads::Integer=1) where {T}
@@ -911,8 +938,9 @@ end
     kcp::Int,
     trans::Bool,
     conjf::Bool,
+    nr::Int=_nr(T),
 ) where {T}
-    NRv = _nr(T)
+    NRv = nr
     VW = _use_simd(T) ? _vw(T) : 1
     if _use_simd(T) && trans
         jr = 0
@@ -5755,44 +5783,51 @@ end
     return best
 end
 
-# Row unit of packed-B/direct-A row groups: AVX-512 kernels work in 8-row
-# blocks, so group edges stay on them (only the last group has a partial
-# block); otherwise MR rows.
+# Row unit of packed-B/direct-A row groups: on AVX-512, group edges stay on
+# multiples of 8 rows (and of MR); the 9-row direct tiles leave a short row
+# tail per group that the multi-row vector tail kernels handle. Per-element
+# arithmetic does not depend on the tiling, so results stay bitwise
+# identical across partitions. Otherwise MR rows.
 @inline _bpack_row_unit(::Type{T}) where {T} = _HAS_AVX512[] ? lcm(_mr(T), 8) : _mr(T)
+
+# Row-major (non-transposed) A: every `_gemm_bpack_direct_a!` caller
+# requires `!ctx.atr`.
+@inline _bpack_ap(ctx::_GemmCtx, row::Int, pc::Int) = _padd(ctx.a, row * ctx.lda + pc)
 
 function _bpack_worker!(
     ctx::_GemmCtx{T}, worker::Int, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
 ) where {T}
     T === Float64 || T === Float32 || return nothing
-    NRv = _nr(T)
+    NRv = _bpnr(T)
     MRv = _mr(T)
     MCv = _mc_bpack(T, ctx.m)
-    panels = cld(nj, NRv)
     RA = _bpack_row_unit(T)
-    # The B buffer holds at least _kc_bpack(T) * (_nc_bpack(T) + nw*NR)
-    # elements (_b_need); `_bpack_grid` caps the total packed panels to fit.
-    ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
-    worker < ncg * nrg || return nothing
-    cg = worker % ncg
-    rg = worker ÷ ncg
-    # Whole NR panels per column group: only the last group has a short
-    # panel, and no two groups write the same C columns.
-    c0 = min(nj, div(panels * cg, ncg) * NRv)
-    c1 = min(nj, div(panels * (cg + 1), ncg) * NRv)
-    # Balanced row groups of whole RA-row tiles: `nrg <= rowtiles`, so every
-    # group gets at least one tile.
-    rowtiles = cld(ctx.m, RA)
-    r0 = min(ctx.m, div(rowtiles * rg, nrg) * RA)
-    r1 = min(ctx.m, div(rowtiles * (rg + 1), nrg) * RA)
-    (c0 >= c1 || r0 >= r1) && return nothing
-    bstride = cld(panels, ncg) * NRv
-    # Each worker only stores `kc` rows of its packed panels, so workers can
-    # be spaced by the actual panel depth instead of the maximum KB. This also
-    # makes the per-worker TRSM update slots (sized in KCPT columns) fit.
-    buf = _padd(ctx.bp, worker * kc * bstride)
-    neg = ctx.alpha == -one(T)
-    alpha = neg ? one(T) : ctx.alpha
     if ctx.mode == 0
+        panels = cld(nj, NRv)
+        # The B buffer holds at least _kc_bpack(T) * (_nc_bpack(T) + nw*NR)
+        # elements (`_b_need` sizes it with the host-independent upper bounds
+        # `_nc_bpack_max`/`_bpnr_max`); `_bpack_grid` caps the packed panels.
+        ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
+        worker < ncg * nrg || return nothing
+        cg = worker % ncg
+        rg = worker ÷ ncg
+        # Whole NR panels per column group: only the last group has a short
+        # panel, and no two groups write the same C columns.
+        c0 = min(nj, div(panels * cg, ncg) * NRv)
+        c1 = min(nj, div(panels * (cg + 1), ncg) * NRv)
+        # Balanced row groups of whole RA-row tiles: `nrg <= rowtiles`, so every
+        # group gets at least one tile.
+        rowtiles = cld(ctx.m, RA)
+        r0 = min(ctx.m, div(rowtiles * rg, nrg) * RA)
+        r1 = min(ctx.m, div(rowtiles * (rg + 1), nrg) * RA)
+        (c0 >= c1 || r0 >= r1) && return nothing
+        bstride = cld(panels, ncg) * NRv
+        # Each worker only stores `kc` rows of its packed panels, so workers can
+        # be spaced by the actual panel depth instead of the maximum KB. This also
+        # makes the per-worker TRSM update slots (sized in KCPT columns) fit.
+        buf = _padd(ctx.bp, worker * kc * bstride)
+        neg = ctx.alpha == -one(T)
+        alpha = neg ? one(T) : ctx.alpha
         GC.@preserve ctx begin
             jr = 0
             pidx = 0
@@ -5800,7 +5835,18 @@ function _bpack_worker!(
                 w = min(NRv, c1 - c0 - jr)
                 bp = _padd(buf, pidx * kc * NRv)
                 _pack_b_general!(
-                    T, bp, ctx.b, ctx.ldb, pc, kc, jc + c0 + jr, w, kc, ctx.btr, ctx.bcj
+                    T,
+                    bp,
+                    ctx.b,
+                    ctx.ldb,
+                    pc,
+                    kc,
+                    jc + c0 + jr,
+                    w,
+                    kc,
+                    ctx.btr,
+                    ctx.bcj,
+                    NRv,
                 )
                 if neg
                     _negate_packed_panel!(T, bp, kc * NRv)
@@ -5817,7 +5863,7 @@ function _bpack_worker!(
                     w = min(NRv, c1 - c0 - jr)
                     bp = _padd(buf, pidx * kc * NRv)
                     cp = _padd(ctx.c, gb * ctx.ldc + jc + c0 + jr)
-                    ap = _padd(ctx.a, gb * ctx.lda + pc)
+                    ap = _bpack_ap(ctx, gb, pc)
                     _direct_gemm_bn!(
                         T,
                         cp,
@@ -5841,9 +5887,20 @@ function _bpack_worker!(
         end
         return nothing
     end
-    # Triangular output (SYRK/SYR2K mode 1 = lower, 2 = upper). Only the
-    # diagonal panel band needs masking; everything strictly inside the
-    # triangle uses the full direct kernel, and the complementary band is
+    # Triangular output (SYRK/SYR2K mode 1 = lower, 2 = upper). Partition the
+    # column panels by triangular tile weight (same split as the packed
+    # kernels) so every worker gets comparable work. Each worker's packed
+    # panels are stored at their own column offset (whole NR panels), so the
+    # slots stay disjoint and fit the shared buffer.
+    c0, c1 = _tri_worker_cols(ctx.mode, ctx.m, jc, nj, NRv, nw, worker)
+    c0 >= c1 && return nothing
+    r0 = 0
+    r1 = ctx.m
+    buf = _padd(ctx.bp, c0 * kc)
+    neg = ctx.alpha == -one(T)
+    alpha = neg ? one(T) : ctx.alpha
+    # Only the diagonal panel band needs masking; everything strictly inside
+    # the triangle uses the full direct kernel, and the complementary band is
     # skipped. The diagonal band is evaluated into a small tile with the same
     # kernel and added with a triangular mask, preserving the k-order.
     lower = ctx.mode == 1
@@ -5856,7 +5913,7 @@ function _bpack_worker!(
             w = min(NRv, c1 - c0 - jr)
             bp = _padd(buf, pidx * kc * NRv)
             _pack_b_general!(
-                T, bp, ctx.b, ctx.ldb, pc, kc, jc + c0 + jr, w, kc, ctx.btr, ctx.bcj
+                T, bp, ctx.b, ctx.ldb, pc, kc, jc + c0 + jr, w, kc, ctx.btr, ctx.bcj, NRv
             )
             if neg
                 _negate_packed_panel!(T, bp, kc * NRv)
@@ -5869,7 +5926,7 @@ function _bpack_worker!(
                 while gb < r1
                     mc = min(MCv, r1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
-                    ap = _padd(ctx.a, gb * ctx.lda + pc)
+                    ap = _bpack_ap(ctx, gb, pc)
                     _direct_gemm_bn!(
                         T,
                         cp,
@@ -5897,7 +5954,7 @@ function _bpack_worker!(
                 while gb < g1
                     mc = min(MCv, g1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
-                    ap = _padd(ctx.a, gb * ctx.lda + pc)
+                    ap = _bpack_ap(ctx, gb, pc)
                     _direct_gemm_bn!(
                         T,
                         cp,
@@ -5921,7 +5978,7 @@ function _bpack_worker!(
             end
             if d0 < d1
                 mc = d1 - d0
-                ap = _padd(ctx.a, d0 * ctx.lda + pc)
+                ap = _bpack_ap(ctx, d0, pc)
                 _direct_gemm_bn!(
                     T, dp, NRv, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, zero(T), Val(false)
                 )
@@ -5959,13 +6016,21 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
     T === Float64 || T === Float32 || return nothing
     n = ctx.n
     NCv = _nc_bpack(T)
-    NRv = _nr(T)
+    NRv = _bpnr(T)
     KCv = _kc_bpack(T)
-    work = 2.0 * ctx.m * n * ctx.k
-    # Fewer column panels than threads (tall-skinny C): the worker grid adds
-    # row groups (see _bpack_grid) instead of idling threads.
+    work = (ctx.mode == 0 ? 1.0 : 0.5) * 2.0 * ctx.m * n * ctx.k
+    # Fewer column panels than threads (tall-skinny C): in full GEMM mode the
+    # worker grid adds row groups (see _bpack_grid) instead of idling threads.
+    # Triangular modes split columns only (`_tri_worker_cols`), so they use
+    # at most one worker per column panel.
     strips = max(1, cld(n, NRv))
-    cap = strips >= nt ? nt : min(nt, strips * max(1, cld(ctx.m, _bpack_row_unit(T))))
+    cap = if strips >= nt
+        nt
+    elseif ctx.mode == 0
+        min(nt, strips * max(1, cld(ctx.m, _bpack_row_unit(T))))
+    else
+        strips
+    end
     nw = _choose_workers(nt, cap, _thread_wake_work(T), work, cap)
     jc = 0
     blocks_left = cld(n, NCv)
@@ -5994,7 +6059,7 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int, allow_bpack::Bool=true) w
         !ctx.aherm &&
         !ctx.bsym &&
         !ctx.bherm &&
-        cld(ctx.n, _nr(T)) >= _BPACK_MIN_STRIPS
+        cld(ctx.n, _bpnr(T)) >= _BPACK_MIN_STRIPS
         _gemm_bpack_direct_a!(ctx, nt)
         return nothing
     end
@@ -6190,8 +6255,9 @@ function _gemm_update!(
             # packed panels within a per-worker KCPT×bcols slot and selects
             # the same path for every thread partition (bitwise determinism).
             # Threaded triangular workers pass nt == 1, so one worker packs
-            # kc * align_up(nj, NR) <= KCPT * bcols (bcols is a multiple of
-            # NR); nt > 1 callers pass the whole `_b_need`-sized buffer.
+            # kc * align_up(nj, _bpnr) <= KCPT * bcols (bcols is a multiple
+            # of `_upd_nr(T) == _bpnr(T)`); nt > 1 callers pass the whole
+            # `_b_need`-sized buffer.
             # Zig's `gemmUpdate` keeps the packed core, so Julia/Zig TRSM and
             # TRMM agree to rounding, not bitwise.
             _gemm_bpack_direct_a!(ctx, nt)
@@ -22835,6 +22901,139 @@ function _direct_row_loop_expr(
     end
 end
 
+# AVX-512-width row-tail kernels: after the wide row loop (12/9-row f32,
+# 8/9-row f64), the remaining rows must still run in multi-row register
+# tiles instead of one row at a time (the single-row tail re-loads B for every
+# row and is many times slower per element).
+@generated function _direct_avx512_tail_f32!(
+    ::Val{NCOL},
+    ::Val{ATR},
+    ::Val{AONE},
+    c::Ptr{Float32},
+    ldc::Int,
+    a::Ptr{Float32},
+    lda::Int,
+    b::Ptr{Float32},
+    ldb::Int,
+    m::Int,
+    k::Int,
+    i0::Int,
+    alpha::Float32,
+    beta::Float32,
+) where {NCOL,ATR,AONE}
+    ex = Expr[]
+    push!(ex, :(row = i0))
+    for RB in (8, 4, 2, 1)
+        sym(r, q) = Symbol(:c_, RB, :_, r, :_, q)
+        body = Expr[]
+        push!(body, :(z = _v16f32splat(0.0f0)))
+        for r in 0:(RB - 1), q in 0:(NCOL - 1)
+            push!(body, :($(sym(r, q)) = z))
+        end
+        push!(body, :(kk = 0))
+        inner = Expr[]
+        for q in 0:(NCOL - 1)
+            push!(
+                inner, :($(Symbol(:bq_, q)) = _v16f32load(_padd(b, kk * ldb + $(q * 16))))
+            )
+        end
+        for r in 0:(RB - 1)
+            av = Symbol(:av_, r)
+            avv = Symbol(:avv_, r)
+            push!(inner, :($av = _dgemm_a(Val(ATR), a, lda, row + $r, kk)))
+            AONE || push!(inner, :($av *= alpha))
+            push!(inner, :($avv = _v16f32splat($av)))
+            for q in 0:(NCOL - 1)
+                push!(
+                    inner,
+                    :($(sym(r, q)) = _v16f32fmadd($avv, $(Symbol(:bq_, q)), $(sym(r, q)))),
+                )
+            end
+        end
+        push!(inner, :(kk += 1))
+        push!(body, Expr(:while, :(kk < k), Expr(:block, inner...)))
+        stores = Expr[]
+        for r in 0:(RB - 1)
+            cp = Symbol(:cp_, r)
+            push!(stores, :($cp = _padd(c, (row + $r) * ldc)))
+            for q in 0:(NCOL - 1)
+                push!(
+                    stores,
+                    :(_dgemm_store_zmm16!(_padd($cp, $(q * 16)), $(sym(r, q)), beta)),
+                )
+            end
+        end
+        append!(body, stores)
+        push!(body, :(row += $RB))
+        push!(ex, Expr(:while, :(row + $RB <= m), Expr(:block, body...)))
+    end
+    push!(ex, :(return nothing))
+    return Expr(:block, ex...)
+end
+
+@generated function _direct_avx512_tail_f64!(
+    ::Val{NCOL},
+    ::Val{ATR},
+    ::Val{AONE},
+    c::Ptr{Float64},
+    ldc::Int,
+    a::Ptr{Float64},
+    lda::Int,
+    b::Ptr{Float64},
+    ldb::Int,
+    m::Int,
+    k::Int,
+    i0::Int,
+    alpha::Float64,
+    beta::Float64,
+) where {NCOL,ATR,AONE}
+    ex = Expr[]
+    push!(ex, :(row = i0))
+    for RB in (4, 2, 1)
+        sym(r, q) = Symbol(:c_, RB, :_, r, :_, q)
+        body = Expr[]
+        push!(body, :(z = _v8f64splat(0.0)))
+        for r in 0:(RB - 1), q in 0:(NCOL - 1)
+            push!(body, :($(sym(r, q)) = z))
+        end
+        push!(body, :(kk = 0))
+        inner = Expr[]
+        for q in 0:(NCOL - 1)
+            push!(inner, :($(Symbol(:bq_, q)) = _v8f64load(_padd(b, kk * ldb + $(q * 8)))))
+        end
+        for r in 0:(RB - 1)
+            av = Symbol(:av_, r)
+            avv = Symbol(:avv_, r)
+            push!(inner, :($av = _dgemm_a(Val(ATR), a, lda, row + $r, kk)))
+            AONE || push!(inner, :($av *= alpha))
+            push!(inner, :($avv = _v8f64splat($av)))
+            for q in 0:(NCOL - 1)
+                push!(
+                    inner,
+                    :($(sym(r, q)) = _v8f64fmadd($avv, $(Symbol(:bq_, q)), $(sym(r, q)))),
+                )
+            end
+        end
+        push!(inner, :(kk += 1))
+        push!(body, Expr(:while, :(kk < k), Expr(:block, inner...)))
+        stores = Expr[]
+        for r in 0:(RB - 1)
+            cp = Symbol(:cp_, r)
+            push!(stores, :($cp = _padd(c, (row + $r) * ldc)))
+            for q in 0:(NCOL - 1)
+                push!(
+                    stores, :(_dgemm_store_zmm!(_padd($cp, $(q * 8)), $(sym(r, q)), beta))
+                )
+            end
+        end
+        append!(body, stores)
+        push!(body, :(row += $RB))
+        push!(ex, Expr(:while, :(row + $RB <= m), Expr(:block, body...)))
+    end
+    push!(ex, :(return nothing))
+    return Expr(:block, ex...)
+end
+
 # Not inlined: `@inline` does not reach an `@generated` body (it would need
 # `Expr(:meta, :inline)` in the generated code), and the kernels were tuned
 # and benchmarked as out-of-line calls.
@@ -22935,9 +23134,10 @@ end
     ::Val{ATR},
     ::Val{AONE},
 ) where {ATR,AONE}
-    VW = 8
+    # 9 x 24 ZMM tile: 27 accumulators, 3 B vectors and one broadcast A
+    # register, matching Octavian's 27-accumulator AVX-512 macro-tile.
     i0 = 0
-    while i0 + 8 <= m
+    while i0 + 9 <= m
         z = _v8f64splat(0.0)
         c0_0 = z
         c0_1 = z
@@ -22963,6 +23163,9 @@ end
         c7_0 = z
         c7_1 = z
         c7_2 = z
+        c8_0 = z
+        c8_1 = z
+        c8_2 = z
         kk = 0
         while kk < k
             b0 = _v8f64load(_padd(b, kk * ldb + 0))
@@ -22972,66 +23175,74 @@ end
             if !AONE
                 a0 *= alpha
             end
-            av0 = _v8f64splat(a0)
+            av = _v8f64splat(a0)
+            c0_0 = _v8f64fmadd(av, b0, c0_0)
+            c0_1 = _v8f64fmadd(av, b1, c0_1)
+            c0_2 = _v8f64fmadd(av, b2, c0_2)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
             if !AONE
                 a1 *= alpha
             end
-            av1 = _v8f64splat(a1)
+            av = _v8f64splat(a1)
+            c1_0 = _v8f64fmadd(av, b0, c1_0)
+            c1_1 = _v8f64fmadd(av, b1, c1_1)
+            c1_2 = _v8f64fmadd(av, b2, c1_2)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
             if !AONE
                 a2 *= alpha
             end
-            av2 = _v8f64splat(a2)
+            av = _v8f64splat(a2)
+            c2_0 = _v8f64fmadd(av, b0, c2_0)
+            c2_1 = _v8f64fmadd(av, b1, c2_1)
+            c2_2 = _v8f64fmadd(av, b2, c2_2)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
             if !AONE
                 a3 *= alpha
             end
-            av3 = _v8f64splat(a3)
+            av = _v8f64splat(a3)
+            c3_0 = _v8f64fmadd(av, b0, c3_0)
+            c3_1 = _v8f64fmadd(av, b1, c3_1)
+            c3_2 = _v8f64fmadd(av, b2, c3_2)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
             if !AONE
                 a4 *= alpha
             end
-            av4 = _v8f64splat(a4)
+            av = _v8f64splat(a4)
+            c4_0 = _v8f64fmadd(av, b0, c4_0)
+            c4_1 = _v8f64fmadd(av, b1, c4_1)
+            c4_2 = _v8f64fmadd(av, b2, c4_2)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
             if !AONE
                 a5 *= alpha
             end
-            av5 = _v8f64splat(a5)
+            av = _v8f64splat(a5)
+            c5_0 = _v8f64fmadd(av, b0, c5_0)
+            c5_1 = _v8f64fmadd(av, b1, c5_1)
+            c5_2 = _v8f64fmadd(av, b2, c5_2)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
             if !AONE
                 a6 *= alpha
             end
-            av6 = _v8f64splat(a6)
+            av = _v8f64splat(a6)
+            c6_0 = _v8f64fmadd(av, b0, c6_0)
+            c6_1 = _v8f64fmadd(av, b1, c6_1)
+            c6_2 = _v8f64fmadd(av, b2, c6_2)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
             if !AONE
                 a7 *= alpha
             end
-            av7 = _v8f64splat(a7)
-            c0_0 = _v8f64fmadd(av0, b0, c0_0)
-            c0_1 = _v8f64fmadd(av0, b1, c0_1)
-            c0_2 = _v8f64fmadd(av0, b2, c0_2)
-            c1_0 = _v8f64fmadd(av1, b0, c1_0)
-            c1_1 = _v8f64fmadd(av1, b1, c1_1)
-            c1_2 = _v8f64fmadd(av1, b2, c1_2)
-            c2_0 = _v8f64fmadd(av2, b0, c2_0)
-            c2_1 = _v8f64fmadd(av2, b1, c2_1)
-            c2_2 = _v8f64fmadd(av2, b2, c2_2)
-            c3_0 = _v8f64fmadd(av3, b0, c3_0)
-            c3_1 = _v8f64fmadd(av3, b1, c3_1)
-            c3_2 = _v8f64fmadd(av3, b2, c3_2)
-            c4_0 = _v8f64fmadd(av4, b0, c4_0)
-            c4_1 = _v8f64fmadd(av4, b1, c4_1)
-            c4_2 = _v8f64fmadd(av4, b2, c4_2)
-            c5_0 = _v8f64fmadd(av5, b0, c5_0)
-            c5_1 = _v8f64fmadd(av5, b1, c5_1)
-            c5_2 = _v8f64fmadd(av5, b2, c5_2)
-            c6_0 = _v8f64fmadd(av6, b0, c6_0)
-            c6_1 = _v8f64fmadd(av6, b1, c6_1)
-            c6_2 = _v8f64fmadd(av6, b2, c6_2)
-            c7_0 = _v8f64fmadd(av7, b0, c7_0)
-            c7_1 = _v8f64fmadd(av7, b1, c7_1)
-            c7_2 = _v8f64fmadd(av7, b2, c7_2)
+            av = _v8f64splat(a7)
+            c7_0 = _v8f64fmadd(av, b0, c7_0)
+            c7_1 = _v8f64fmadd(av, b1, c7_1)
+            c7_2 = _v8f64fmadd(av, b2, c7_2)
+            a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
+            if !AONE
+                a8 *= alpha
+            end
+            av = _v8f64splat(a8)
+            c8_0 = _v8f64fmadd(av, b0, c8_0)
+            c8_1 = _v8f64fmadd(av, b1, c8_1)
+            c8_2 = _v8f64fmadd(av, b2, c8_2)
             kk += 1
         end
         cp = _padd(c, i0 * ldc)
@@ -23059,34 +23270,14 @@ end
         _dgemm_store_zmm!(_padd(cp, 7 * ldc + 0), c7_0, beta)
         _dgemm_store_zmm!(_padd(cp, 7 * ldc + 8), c7_1, beta)
         _dgemm_store_zmm!(_padd(cp, 7 * ldc + 16), c7_2, beta)
-        i0 += 8
+        _dgemm_store_zmm!(_padd(cp, 8 * ldc + 0), c8_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 8 * ldc + 8), c8_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 8 * ldc + 16), c8_2, beta)
+        i0 += 9
     end
-    while i0 < m
-        z = _v8f64splat(0.0)
-        d0 = z
-        d1 = z
-        d2 = z
-        kk = 0
-        while kk < k
-            b0 = _v8f64load(_padd(b, kk * ldb + 0))
-            b1 = _v8f64load(_padd(b, kk * ldb + 8))
-            b2 = _v8f64load(_padd(b, kk * ldb + 16))
-            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
-            if !AONE
-                a0 *= alpha
-            end
-            av = _v8f64splat(a0)
-            d0 = _v8f64fmadd(av, b0, d0)
-            d1 = _v8f64fmadd(av, b1, d1)
-            d2 = _v8f64fmadd(av, b2, d2)
-            kk += 1
-        end
-        cp = _padd(c, i0 * ldc)
-        _dgemm_store_zmm!(_padd(cp, 0), d0, beta)
-        _dgemm_store_zmm!(_padd(cp, 8), d1, beta)
-        _dgemm_store_zmm!(_padd(cp, 16), d2, beta)
-        i0 += 1
-    end
+    _direct_avx512_tail_f64!(
+        Val(3), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
     return nothing
 end
 
@@ -23205,28 +23396,9 @@ end
         _dgemm_store_zmm!(_padd(cp, 7 * ldc + 8), c7_1, beta)
         i0 += 8
     end
-    while i0 < m
-        z = _v8f64splat(0.0)
-        d0 = z
-        d1 = z
-        kk = 0
-        while kk < k
-            b0 = _v8f64load(_padd(b, kk * ldb + 0))
-            b1 = _v8f64load(_padd(b, kk * ldb + 8))
-            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
-            if !AONE
-                a0 *= alpha
-            end
-            av = _v8f64splat(a0)
-            d0 = _v8f64fmadd(av, b0, d0)
-            d1 = _v8f64fmadd(av, b1, d1)
-            kk += 1
-        end
-        cp = _padd(c, i0 * ldc)
-        _dgemm_store_zmm!(_padd(cp, 0), d0, beta)
-        _dgemm_store_zmm!(_padd(cp, 8), d1, beta)
-        i0 += 1
-    end
+    _direct_avx512_tail_f64!(
+        Val(2), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
     return nothing
 end
 
@@ -23320,24 +23492,170 @@ end
         _dgemm_store_zmm!(_padd(cp, 7 * ldc + 0), c7_0, beta)
         i0 += 8
     end
-    while i0 < m
-        z = _v8f64splat(0.0)
-        d0 = z
+    _direct_avx512_tail_f64!(
+        Val(1), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
+    return nothing
+end
+
+@noinline function _direct_bn_float32_avx512_v3!(
+    c::Ptr{Float32},
+    ldc::Int,
+    a::Ptr{Float32},
+    lda::Int,
+    b::Ptr{Float32},
+    ldb::Int,
+    m::Int,
+    k::Int,
+    alpha::Float32,
+    beta::Float32,
+    ::Val{ATR},
+    ::Val{AONE},
+) where {ATR,AONE}
+    # 9 x 48 ZMM tile: 27 accumulators, 3 B vectors and one broadcast A
+    # register, matching Octavian's 27-accumulator AVX-512 macro-tile.
+    i0 = 0
+    while i0 + 9 <= m
+        z = _v16f32splat(0.0f0)
+        c0_0 = z
+        c0_1 = z
+        c0_2 = z
+        c1_0 = z
+        c1_1 = z
+        c1_2 = z
+        c2_0 = z
+        c2_1 = z
+        c2_2 = z
+        c3_0 = z
+        c3_1 = z
+        c3_2 = z
+        c4_0 = z
+        c4_1 = z
+        c4_2 = z
+        c5_0 = z
+        c5_1 = z
+        c5_2 = z
+        c6_0 = z
+        c6_1 = z
+        c6_2 = z
+        c7_0 = z
+        c7_1 = z
+        c7_2 = z
+        c8_0 = z
+        c8_1 = z
+        c8_2 = z
         kk = 0
         while kk < k
-            b0 = _v8f64load(_padd(b, kk * ldb + 0))
-            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
+            b0 = _v16f32load(_padd(b, kk * ldb + 0))
+            b1 = _v16f32load(_padd(b, kk * ldb + 16))
+            b2 = _v16f32load(_padd(b, kk * ldb + 32))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
             if !AONE
                 a0 *= alpha
             end
-            av = _v8f64splat(a0)
-            d0 = _v8f64fmadd(av, b0, d0)
+            av = _v16f32splat(a0)
+            c0_0 = _v16f32fmadd(av, b0, c0_0)
+            c0_1 = _v16f32fmadd(av, b1, c0_1)
+            c0_2 = _v16f32fmadd(av, b2, c0_2)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE
+                a1 *= alpha
+            end
+            av = _v16f32splat(a1)
+            c1_0 = _v16f32fmadd(av, b0, c1_0)
+            c1_1 = _v16f32fmadd(av, b1, c1_1)
+            c1_2 = _v16f32fmadd(av, b2, c1_2)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            if !AONE
+                a2 *= alpha
+            end
+            av = _v16f32splat(a2)
+            c2_0 = _v16f32fmadd(av, b0, c2_0)
+            c2_1 = _v16f32fmadd(av, b1, c2_1)
+            c2_2 = _v16f32fmadd(av, b2, c2_2)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE
+                a3 *= alpha
+            end
+            av = _v16f32splat(a3)
+            c3_0 = _v16f32fmadd(av, b0, c3_0)
+            c3_1 = _v16f32fmadd(av, b1, c3_1)
+            c3_2 = _v16f32fmadd(av, b2, c3_2)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            if !AONE
+                a4 *= alpha
+            end
+            av = _v16f32splat(a4)
+            c4_0 = _v16f32fmadd(av, b0, c4_0)
+            c4_1 = _v16f32fmadd(av, b1, c4_1)
+            c4_2 = _v16f32fmadd(av, b2, c4_2)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE
+                a5 *= alpha
+            end
+            av = _v16f32splat(a5)
+            c5_0 = _v16f32fmadd(av, b0, c5_0)
+            c5_1 = _v16f32fmadd(av, b1, c5_1)
+            c5_2 = _v16f32fmadd(av, b2, c5_2)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            if !AONE
+                a6 *= alpha
+            end
+            av = _v16f32splat(a6)
+            c6_0 = _v16f32fmadd(av, b0, c6_0)
+            c6_1 = _v16f32fmadd(av, b1, c6_1)
+            c6_2 = _v16f32fmadd(av, b2, c6_2)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE
+                a7 *= alpha
+            end
+            av = _v16f32splat(a7)
+            c7_0 = _v16f32fmadd(av, b0, c7_0)
+            c7_1 = _v16f32fmadd(av, b1, c7_1)
+            c7_2 = _v16f32fmadd(av, b2, c7_2)
+            a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
+            if !AONE
+                a8 *= alpha
+            end
+            av = _v16f32splat(a8)
+            c8_0 = _v16f32fmadd(av, b0, c8_0)
+            c8_1 = _v16f32fmadd(av, b1, c8_1)
+            c8_2 = _v16f32fmadd(av, b2, c8_2)
             kk += 1
         end
         cp = _padd(c, i0 * ldc)
-        _dgemm_store_zmm!(_padd(cp, 0), d0, beta)
-        i0 += 1
+        _dgemm_store_zmm16!(_padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 0 * ldc + 16), c0_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 0 * ldc + 32), c0_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 1 * ldc + 16), c1_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 1 * ldc + 32), c1_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 2 * ldc + 16), c2_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 2 * ldc + 32), c2_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 3 * ldc + 16), c3_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 3 * ldc + 32), c3_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 4 * ldc + 16), c4_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 4 * ldc + 32), c4_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 5 * ldc + 16), c5_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 5 * ldc + 32), c5_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 6 * ldc + 16), c6_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 6 * ldc + 32), c6_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 7 * ldc + 0), c7_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 7 * ldc + 16), c7_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 7 * ldc + 32), c7_2, beta)
+        _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 0), c8_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 16), c8_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 32), c8_2, beta)
+        i0 += 9
     end
+    _direct_avx512_tail_f32!(
+        Val(3), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
     return nothing
 end
 
@@ -23355,7 +23673,6 @@ end
     ::Val{ATR},
     ::Val{AONE},
 ) where {ATR,AONE}
-    VW = 16
     i0 = 0
     while i0 + 12 <= m
         z = _v16f32splat(0.0f0)
@@ -23391,86 +23708,86 @@ end
             if !AONE
                 a0 *= alpha
             end
-            av0 = _v16f32splat(a0)
+            av = _v16f32splat(a0)
+            c0_0 = _v16f32fmadd(av, b0, c0_0)
+            c0_1 = _v16f32fmadd(av, b1, c0_1)
             a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
             if !AONE
                 a1 *= alpha
             end
-            av1 = _v16f32splat(a1)
+            av = _v16f32splat(a1)
+            c1_0 = _v16f32fmadd(av, b0, c1_0)
+            c1_1 = _v16f32fmadd(av, b1, c1_1)
             a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
             if !AONE
                 a2 *= alpha
             end
-            av2 = _v16f32splat(a2)
+            av = _v16f32splat(a2)
+            c2_0 = _v16f32fmadd(av, b0, c2_0)
+            c2_1 = _v16f32fmadd(av, b1, c2_1)
             a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
             if !AONE
                 a3 *= alpha
             end
-            av3 = _v16f32splat(a3)
+            av = _v16f32splat(a3)
+            c3_0 = _v16f32fmadd(av, b0, c3_0)
+            c3_1 = _v16f32fmadd(av, b1, c3_1)
             a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
             if !AONE
                 a4 *= alpha
             end
-            av4 = _v16f32splat(a4)
+            av = _v16f32splat(a4)
+            c4_0 = _v16f32fmadd(av, b0, c4_0)
+            c4_1 = _v16f32fmadd(av, b1, c4_1)
             a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
             if !AONE
                 a5 *= alpha
             end
-            av5 = _v16f32splat(a5)
+            av = _v16f32splat(a5)
+            c5_0 = _v16f32fmadd(av, b0, c5_0)
+            c5_1 = _v16f32fmadd(av, b1, c5_1)
             a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
             if !AONE
                 a6 *= alpha
             end
-            av6 = _v16f32splat(a6)
+            av = _v16f32splat(a6)
+            c6_0 = _v16f32fmadd(av, b0, c6_0)
+            c6_1 = _v16f32fmadd(av, b1, c6_1)
             a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
             if !AONE
                 a7 *= alpha
             end
-            av7 = _v16f32splat(a7)
+            av = _v16f32splat(a7)
+            c7_0 = _v16f32fmadd(av, b0, c7_0)
+            c7_1 = _v16f32fmadd(av, b1, c7_1)
             a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
             if !AONE
                 a8 *= alpha
             end
-            av8 = _v16f32splat(a8)
+            av = _v16f32splat(a8)
+            c8_0 = _v16f32fmadd(av, b0, c8_0)
+            c8_1 = _v16f32fmadd(av, b1, c8_1)
             a9 = _dgemm_a(Val(ATR), a, lda, i0 + 9, kk)
             if !AONE
                 a9 *= alpha
             end
-            av9 = _v16f32splat(a9)
+            av = _v16f32splat(a9)
+            c9_0 = _v16f32fmadd(av, b0, c9_0)
+            c9_1 = _v16f32fmadd(av, b1, c9_1)
             a10 = _dgemm_a(Val(ATR), a, lda, i0 + 10, kk)
             if !AONE
                 a10 *= alpha
             end
-            av10 = _v16f32splat(a10)
+            av = _v16f32splat(a10)
+            c10_0 = _v16f32fmadd(av, b0, c10_0)
+            c10_1 = _v16f32fmadd(av, b1, c10_1)
             a11 = _dgemm_a(Val(ATR), a, lda, i0 + 11, kk)
             if !AONE
                 a11 *= alpha
             end
-            av11 = _v16f32splat(a11)
-            c0_0 = _v16f32fmadd(av0, b0, c0_0)
-            c0_1 = _v16f32fmadd(av0, b1, c0_1)
-            c1_0 = _v16f32fmadd(av1, b0, c1_0)
-            c1_1 = _v16f32fmadd(av1, b1, c1_1)
-            c2_0 = _v16f32fmadd(av2, b0, c2_0)
-            c2_1 = _v16f32fmadd(av2, b1, c2_1)
-            c3_0 = _v16f32fmadd(av3, b0, c3_0)
-            c3_1 = _v16f32fmadd(av3, b1, c3_1)
-            c4_0 = _v16f32fmadd(av4, b0, c4_0)
-            c4_1 = _v16f32fmadd(av4, b1, c4_1)
-            c5_0 = _v16f32fmadd(av5, b0, c5_0)
-            c5_1 = _v16f32fmadd(av5, b1, c5_1)
-            c6_0 = _v16f32fmadd(av6, b0, c6_0)
-            c6_1 = _v16f32fmadd(av6, b1, c6_1)
-            c7_0 = _v16f32fmadd(av7, b0, c7_0)
-            c7_1 = _v16f32fmadd(av7, b1, c7_1)
-            c8_0 = _v16f32fmadd(av8, b0, c8_0)
-            c8_1 = _v16f32fmadd(av8, b1, c8_1)
-            c9_0 = _v16f32fmadd(av9, b0, c9_0)
-            c9_1 = _v16f32fmadd(av9, b1, c9_1)
-            c10_0 = _v16f32fmadd(av10, b0, c10_0)
-            c10_1 = _v16f32fmadd(av10, b1, c10_1)
-            c11_0 = _v16f32fmadd(av11, b0, c11_0)
-            c11_1 = _v16f32fmadd(av11, b1, c11_1)
+            av = _v16f32splat(a11)
+            c11_0 = _v16f32fmadd(av, b0, c11_0)
+            c11_1 = _v16f32fmadd(av, b1, c11_1)
             kk += 1
         end
         cp = _padd(c, i0 * ldc)
@@ -23500,28 +23817,9 @@ end
         _dgemm_store_zmm16!(_padd(cp, 11 * ldc + 16), c11_1, beta)
         i0 += 12
     end
-    while i0 < m
-        z = _v16f32splat(0.0f0)
-        d0 = z
-        d1 = z
-        kk = 0
-        while kk < k
-            b0 = _v16f32load(_padd(b, kk * ldb + 0))
-            b1 = _v16f32load(_padd(b, kk * ldb + 16))
-            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
-            if !AONE
-                a0 *= alpha
-            end
-            av = _v16f32splat(a0)
-            d0 = _v16f32fmadd(av, b0, d0)
-            d1 = _v16f32fmadd(av, b1, d1)
-            kk += 1
-        end
-        cp = _padd(c, i0 * ldc)
-        _dgemm_store_zmm16!(_padd(cp, 0), d0, beta)
-        _dgemm_store_zmm16!(_padd(cp, 16), d1, beta)
-        i0 += 1
-    end
+    _direct_avx512_tail_f32!(
+        Val(2), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
     return nothing
 end
 
@@ -23647,24 +23945,9 @@ end
         _dgemm_store_zmm16!(_padd(cp, 11 * ldc + 0), c11_0, beta)
         i0 += 12
     end
-    while i0 < m
-        z = _v16f32splat(0.0f0)
-        d0 = z
-        kk = 0
-        while kk < k
-            b0 = _v16f32load(_padd(b, kk * ldb + 0))
-            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
-            if !AONE
-                a0 *= alpha
-            end
-            av = _v16f32splat(a0)
-            d0 = _v16f32fmadd(av, b0, d0)
-            kk += 1
-        end
-        cp = _padd(c, i0 * ldc)
-        _dgemm_store_zmm16!(_padd(cp, 0), d0, beta)
-        i0 += 1
-    end
+    _direct_avx512_tail_f32!(
+        Val(1), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
     return nothing
 end
 
@@ -23773,7 +24056,12 @@ end
         rem = n - j0
         cp = _padd(c, j0)
         bp = _padd(b, j0)
-        if rem >= 32
+        if rem >= 48
+            _direct_bn_float32_avx512_v3!(
+                cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
+            )
+            j0 += 48
+        elseif rem >= 32
             _direct_bn_float32_avx512_v2!(
                 cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
             )
@@ -23783,6 +24071,47 @@ end
                 cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE)
             )
             j0 += 16
+        elseif rem >= 8
+            # 8-wide (AVX2-width) fallback for the leftover columns: the
+            # AVX-512 direct tiles cover 16/32 columns, so without this an
+            # 8-column tail (e.g. QR panels on n = 1024 - k*24) would fall
+            # into the scalar kernel and dominate the whole product.
+            if m <= 8
+                _direct_colblock_small!(
+                    Float32,
+                    Val(1),
+                    Val(ATR),
+                    Val(AONE),
+                    cp,
+                    ldc,
+                    a,
+                    lda,
+                    bp,
+                    ldb,
+                    m,
+                    k,
+                    alpha,
+                    beta,
+                )
+            else
+                _direct_colblock!(
+                    Float32,
+                    Val(1),
+                    Val(ATR),
+                    Val(AONE),
+                    cp,
+                    ldc,
+                    a,
+                    lda,
+                    bp,
+                    ldb,
+                    m,
+                    k,
+                    alpha,
+                    beta,
+                )
+            end
+            j0 += 8
         else
             _direct_bn_f32_scalar!(
                 cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE)
@@ -24375,14 +24704,14 @@ end
     # other shapes use the out-of-line `_transpose_panel!` (8x8/4x4 blocks
     # plus scalar edges), which also stages the whole narrow B for the
     # threaded row split.
-    # Panels match the widest direct tile (AVX-512: 24 f64 / 32 f32 columns)
+    # Panels match the widest direct tile (AVX-512: 24 f64 / 48 f32 columns)
     # so it is not split into narrower tiles; each panel needs only `w*k` of
     # scratch, within the caller's column range. Otherwise panels are whole
     # 8x8 transpose blocks and NR tiles (24 f64 / 16 f32). This intentionally
     # differs from Zig's `Direct.runSerial`/`runRange` (`@max(nr, 16)` with a
     # target-derived `nr`): the edge-tile split, and so the last-bit rounding
     # of edge columns, may differ between backends.
-    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 32) : lcm(_nr(T), 8)
+    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 48) : lcm(_nr(T), 8)
     S = sizeof(T)
     jj = 0
     while jj < n
@@ -24427,6 +24756,110 @@ end
         jj += w
     end
     return nothing
+end
+
+@inline function _stage_b_panel!(
+    ::Type{T}, dst::Ptr{T}, b::Ptr{T}, ldb::Int, jj::Int, w::Int, k::Int
+) where {T}
+    kk = 0
+    while kk < k
+        unsafe_copyto!(_padd(dst, kk * w), _padd(b, kk * ldb + jj), w)
+        kk += 1
+    end
+    return nothing
+end
+
+# Direct NN GEMM with B copied one column panel at a time into a compact,
+# conflict-free scratch strip before the AVX-512 kernel consumes it.
+function _direct_gemm_nn_staged!(
+    ::Type{T},
+    c::Ptr{T},
+    ldc::Int,
+    a::Ptr{T},
+    lda::Int,
+    b::Ptr{T},
+    ldb::Int,
+    m::Int,
+    n::Int,
+    k::Int,
+    alpha::T,
+    beta::T,
+    atr::Bool,
+    tmp::Ptr{T},
+) where {T}
+    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 48) : lcm(_nr(T), 8)
+    jj = 0
+    while jj < n
+        w = min(panel, n - jj)
+        _stage_b_panel!(T, tmp, b, ldb, jj, w, k)
+        _direct_gemm_bn!(
+            T, _padd(c, jj), ldc, a, lda, tmp, w, m, w, k, alpha, beta, Val(atr)
+        )
+        jj += w
+    end
+    return nothing
+end
+
+function _direct_gemm_threaded_staged!(
+    ::Type{T},
+    c::Ptr{T},
+    ldc::Int,
+    a::Ptr{T},
+    lda::Int,
+    b::Ptr{T},
+    ldb::Int,
+    m::Int,
+    n::Int,
+    k::Int,
+    alpha::T,
+    beta::T,
+    atr::Bool,
+    tmp::Ptr{T},
+    tmp_len::Int,
+    nt::Int,
+) where {T}
+    VW = _vw(T)
+    NR2 = 2 * VW
+    tiles = cld(n, NR2)
+    work = 2.0 * m * n * k
+    rtiles = cld(m, 16)
+    # Narrow n falls back to the existing whole-B staging row split.
+    (tiles >= 2 && !(tiles < nt && rtiles > tiles)) || return false
+    nw = _choose_workers(nt, n, _thread_wake_work(T), work, tiles)
+    nw >= 2 || return false
+    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 48) : lcm(_nr(T), 8)
+    slot = panel * k
+    widemul(nw, slot) <= tmp_len || return false
+    let nw = nw, slot = slot
+        _run_parallel_workers(
+            nw,
+            t -> begin
+                t0 = div(tiles * t, nw)
+                t1 = div(tiles * (t + 1), nw)
+                c0 = t0 * NR2
+                c1 = min(n, t1 * NR2)
+                if c0 < c1
+                    _direct_gemm_nn_staged!(
+                        T,
+                        _padd(c, c0),
+                        ldc,
+                        a,
+                        lda,
+                        _padd(b, c0),
+                        ldb,
+                        m,
+                        c1 - c0,
+                        k,
+                        alpha,
+                        beta,
+                        atr,
+                        _padd(tmp, t * slot),
+                    )
+                end
+            end,
+        )
+    end
+    return true
 end
 
 @inline function _direct_gemm!(
@@ -24585,13 +25018,49 @@ end
 
 # Work threshold below which unpacked SIMD tiles beat packing. Float32 direct
 # tiles stay cache-resident through 512^3; Float64 ones only through 256^3.
-@inline _direct_work_limit(::Type{Float64}) = _HAS_AVX512[] ? (1 << 27) : (1 << 24)
+# The Float64 limit is the same on AVX-512 hosts: double-pumped AVX-512 clients
+# (e.g. Tiger Lake) do not gain from the wider direct tiles at 512^3, and their
+# repeated A-panel reads lose to the packed path, so 512^3 and larger products
+# should pack there too (matching the Zig backend).
+@inline _direct_work_limit(::Type{Float64}) = 1 << 24
 @inline _direct_work_limit(::Type{Float32}) = _HAS_AVX512[] ? (1 << 28) : (1 << 27)
 # Transposed-B staging capacity of the direct path: the packed-A/packed-B part
 # of a single-thread workspace's B buffer (every workspace is at least this
-# large). It excludes the deeper packed-B/direct-A term of `_b_need` so it
-# matches Zig's `Direct.btr_len`.
-@inline _direct_btr_len(::Type{T}) where {T} = _b_need_packed(T, 1)
+# large). It uses the register-tile `_nr` (not the wider `_upd_nr`/`_bpnr`
+# panels of `_b_need_packed`) so it matches Zig's `Direct.btr_len` and both
+# backends split a transposed B into the same column blocks.
+@inline _direct_btr_len(::Type{T}) where {T} =
+    _kcp(T) * max(_nc(T) + 2 * _nr(T), _align_up(NB_TRSM, _nr(T)))
+
+# When a direct NN GEMM reads B directly with a leading dimension that is a
+# multiple of the L1 set period (4 KiB), power-of-two strides thrash L1 sets.
+# Stage such B into the workspace with a padded row stride; only take the
+# path when the whole B fits the workspace scratch and the copy is small
+# relative to the product (at least 8 output rows reuse each staged entry).
+@inline function _direct_stage_b_ld(
+    ::Type{T}, ldb::Int, m::Int, k::Int, n::Int, tlen::Int
+) where {T}
+    (T === Float64 || T === Float32) || return 0
+    ((ldb * sizeof(T)) & 4095) == 0 || return 0
+    (m >= 8 && k >= 16 && n >= 32) || return 0
+    lds = n
+    if ((lds * sizeof(T)) & 4095) == 0
+        lds += 64 ÷ sizeof(T)
+    end
+    widemul(k, lds) <= tlen || return 0
+    return lds
+end
+
+@inline function _stage_b_rowmajor!(
+    ::Type{T}, dst::Ptr{T}, src::Ptr{T}, ldb::Int, lds::Int, k::Int, n::Int
+) where {T}
+    kk = 0
+    while kk < k
+        unsafe_copyto!(_padd(dst, kk * lds), _padd(src, kk * ldb), n)
+        kk += 1
+    end
+    return nothing
+end
 
 @noinline function _gemm_core_zero_alpha!(
     ::Type{T}, C::AbstractVector{T}, lci::Int, mi::Int, ni::Int, b::T
@@ -24699,13 +25168,59 @@ end
                 nr2 = 2 * _vw(T)
                 bw >= nr2 && (bw -= bw % nr2)
             end
+            stage_ld = btr ? 0 : _direct_stage_b_ld(T, lbi, mi, ki, ni, tlen)
+            stage_b = stage_ld != 0
             GC.@preserve C A B ws begin
                 cptr = pointer(C)
+                if stage_b
+                    staged = if nt > 1
+                        _direct_gemm_threaded_staged!(
+                            T,
+                            cptr,
+                            lci,
+                            pointer(A),
+                            lai,
+                            pointer(B),
+                            lbi,
+                            mi,
+                            ni,
+                            ki,
+                            a,
+                            b,
+                            atr,
+                            pointer(ws.b),
+                            tlen,
+                            nt,
+                        )
+                    else
+                        _direct_gemm_nn_staged!(
+                            T,
+                            cptr,
+                            lci,
+                            pointer(A),
+                            lai,
+                            pointer(B),
+                            lbi,
+                            mi,
+                            ni,
+                            ki,
+                            a,
+                            b,
+                            atr,
+                            pointer(ws.b),
+                        )
+                        true
+                    end
+                    staged && return C
+                    _stage_b_rowmajor!(T, pointer(ws.b), pointer(B), lbi, stage_ld, ki, ni)
+                end
+                bbase = stage_b ? pointer(ws.b) : pointer(B)
+                bld = stage_b ? stage_ld : lbi
                 j0 = 0
                 while j0 < ni
                     w = min(bw, ni - j0)
                     cj = _padd(cptr, j0)
-                    bj = _padd(pointer(B), btr ? j0 * lbi : j0)
+                    bj = _padd(bbase, btr ? j0 * lbi : j0)
                     if !(
                         nt > 1 && _direct_gemm_threaded!(
                             T,
@@ -24714,7 +25229,7 @@ end
                             pointer(A),
                             lai,
                             bj,
-                            lbi,
+                            bld,
                             mi,
                             w,
                             ki,
@@ -24734,7 +25249,7 @@ end
                             pointer(A),
                             lai,
                             bj,
-                            lbi,
+                            bld,
                             mi,
                             w,
                             ki,
@@ -25894,7 +26409,7 @@ function _tri_threaded!(
     bpbase = pointer(ws.b)
     MCv = _mc(T)
     NCv = _nc(T)
-    NRv = _nr(T)
+    NRv = _upd_nr(T)
     KCPT = _kcp(T)
     # Not worth spawning tasks for small solves (cf. Zig's MIN_PANEL).
     widemul(m, n) * (side_left ? m : n) < 2 * _MIN_THREAD_WORK && (nt = 1)
