@@ -1070,11 +1070,13 @@ pub fn qrFactor(
             }
             nrm = Rops.mul(scale, Rops.sqrtVal(ss));
         }
+        // An exactly zero column below the diagonal gives R[k,k] == 0: report
+        // it at factor time like the native f64 path (the C ABI documents
+        // `JABR_SINGULAR` from the constructor).
+        if (Rops.isZero(nrm)) return error.Singular;
         var sigma: T = ops.zero();
         var tk: T = ops.zero();
-        if (Rops.isZero(nrm)) {
-            x[k] = ops.one();
-        } else {
+        {
             const alpha = x[k];
             const mag = ops.absVal(alpha);
             if (Rops.isZero(mag)) {
@@ -1402,4 +1404,14 @@ test "sparse cholesky/ldlt read the lower triangle" {
             try testing.expectApproxEqAbs(b[row], s, 1e-12);
         }
     }
+}
+
+test "sparse qr reports a zero R pivot at factor time" {
+    const allocator = testing.allocator;
+    // 3x2 with an empty second column: R[1,1] == 0.
+    const cp = [_]usize{ 0, 2, 2 };
+    const rv = [_]usize{ 0, 2 };
+    const xv = [_]f64{ 1, 2 };
+    const a = SparseMatrixView(f64){ .rows = 3, .cols = 2, .colptr = &cp, .rowval = &rv, .nzval = &xv };
+    try testing.expectError(error.Singular, qrFactor(f64, .zero, allocator, a));
 }
