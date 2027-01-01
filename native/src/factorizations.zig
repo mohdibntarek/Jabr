@@ -656,6 +656,19 @@ pub fn choleskyFactor(
     }
     if (n == 0) return;
     try cholRec(T, ws, lp, ld, 0, n, herm, check, info, threads);
+    // An infinite diagonal entry passes the `d > 0` pivot test and would give
+    // a "successful" factor with an infinite L[k,k] and zero multipliers
+    // below it: report the first one as a failed pivot (as the Julia family).
+    if (info.* == 0 and comptime @typeInfo(FactorOps(T).RealScalar) == .float) {
+        var k: usize = 0;
+        while (k < n) : (k += 1) {
+            if (!std.math.isFinite(FactorOps(T).realVal(lp[k + k * ld]))) {
+                info.* = k + 1;
+                if (check) return error.NotPositiveDefinite;
+                return;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -953,17 +966,21 @@ fn luBase(
         }
         ipiv[gj] = pvt;
         const pv = colj[pvt];
-        if (ops.isZero(pv)) {
+        // As LAPACK xGETF2/xGETRF2: a zero pivot flags `info` and leaves the
+        // column below unscaled, but the trailing update still runs. The
+        // column is then zero except for NaNs (a NaN never wins the pivot
+        // search), which propagate instead of being dropped.
+        const zero_pivot = ops.isZero(pv);
+        if (zero_pivot) {
             if (info.* == 0) info.* = gj + 1;
             if (check) return error.Singular;
-            continue;
         }
         if (pvt != row0) {
             factSwapRowsPanel(T, p, ld, row0, pvt, c0, c0 + n);
         }
         const len = m - j - 1;
         if (len > 0) {
-            factScaleByInv(T, colj + row0 + 1, colj[row0], len);
+            if (!zero_pivot) factScaleByInv(T, colj + row0 + 1, colj[row0], len);
             var cc = j + 1;
             while (cc + 3 < n) : (cc += 4) {
                 const col0 = p + (c0 + cc) * ld;
@@ -3255,12 +3272,52 @@ fn ldltPivotedBlockedCompact(
     );
 }
 
+/// Unblocked Bunch-Kaufman LDL^T for the scalar types without a blocked
+/// kernel. `compact` writes D straight into `ddiag`/`dsub` (same layout as
+/// `ldltFactorCompact`) instead of a dense n x n `Dout`, so the compact entry
+/// point needs no O(n^2) scratch. On a `check` error the compact D outputs are
+/// zeroed, matching the dense path (whose D is zeroed up front).
 fn ldltPivoted(
     comptime T: type,
+    comptime compact: bool,
     ws: *jabr.Blas3(T).Workspace,
     a: jabr.Blas3(T).MatRef,
     Lout: jabr.Blas3(T).MatMut,
-    Dout: jabr.Blas3(T).MatMut,
+    Dout: ?jabr.Blas3(T).MatMut,
+    ddiag: ?[*]T,
+    dsub: ?[*]T,
+    perm_out: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    if (compact) {
+        const n = a.rows;
+        const zero = FactorOps(T).zero();
+        @memset(ddiag.?[0..n], zero);
+        @memset(dsub.?[0..n], zero);
+        ldltPivotedImpl(T, compact, ws, a, Lout, Dout, ddiag, dsub, perm_out, block2, upper, herm, check, threads, info) catch |e| {
+            @memset(ddiag.?[0..n], zero);
+            @memset(dsub.?[0..n], zero);
+            return e;
+        };
+    } else {
+        try ldltPivotedImpl(T, compact, ws, a, Lout, Dout, ddiag, dsub, perm_out, block2, upper, herm, check, threads, info);
+    }
+}
+
+fn ldltPivotedImpl(
+    comptime T: type,
+    comptime compact: bool,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    Dout: ?jabr.Blas3(T).MatMut,
+    ddiag_in: ?[*]T,
+    dsub_in: ?[*]T,
     perm_out: []usize,
     block2: []u8,
     upper: bool,
@@ -3274,14 +3331,16 @@ fn ldltPivoted(
     const Rops = FactorOps(ops.RealScalar);
     const n = a.rows;
     try checkColMajorSquare(T, Lout, n);
-    try checkColMajorSquare(T, Dout, n);
+    if (!compact) try checkColMajorSquare(T, Dout.?, n);
     if (perm_out.len < n or block2.len < n) return error.DimensionMismatch;
     const ldL = Lout.ld;
-    const ldD = Dout.ld;
+    const ldD: usize = if (compact) 0 else Dout.?.ld;
     const Lp = Lout.ptr;
-    const Dp = Dout.ptr;
+    const Dp: [*]T = if (compact) undefined else Dout.?.ptr;
+    const ddiag: [*]T = if (compact) ddiag_in.? else undefined;
+    const dsub: [*]T = if (compact) dsub_in.? else undefined;
     @memset(Lout.ptr[0..colMajorSpan(n, n, Lout.ld)], ops.zero());
-    @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
+    if (!compact) @memset(Dp[0..colMajorSpan(n, n, ldD)], ops.zero());
     @memset(block2[0..n], 0);
     var j0: usize = 0;
     while (j0 < n) : (j0 += 1) {
@@ -3358,14 +3417,24 @@ fn ldltPivoted(
                 if (check) {
                     return error.Singular;
                 }
-                Dp[k + k * ldD] = ops.zero();
+                if (compact) {
+                    ddiag[k] = ops.zero();
+                    dsub[k] = ops.zero();
+                } else {
+                    Dp[k + k * ldD] = ops.zero();
+                }
                 colk[k] = ops.one();
                 i = k + 1;
                 while (i < n) : (i += 1) colk[i] = ops.zero();
                 k += 1;
                 continue;
             }
-            Dp[k + k * ldD] = d;
+            if (compact) {
+                ddiag[k] = d;
+                dsub[k] = ops.zero();
+            } else {
+                Dp[k + k * ldD] = d;
+            }
             if (k + 1 < n) {
                 factScaleByInv(T, colk + k + 1, d, n - k - 1);
                 var j = k + 1;
@@ -3413,10 +3482,17 @@ fn ldltPivoted(
                 if (check) return error.Singular;
             }
             const tt = if (ops.isZero(det0)) ops.zero() else ops.div(ops.one(), tden);
-            Dp[k + k * ldD] = aa;
-            Dp[(k + 1) + (k + 1) * ldD] = cc;
-            Dp[(k + 1) + k * ldD] = bb;
-            Dp[k + (k + 1) * ldD] = bbar;
+            if (compact) {
+                ddiag[k] = aa;
+                ddiag[k + 1] = cc;
+                dsub[k] = bb;
+                dsub[k + 1] = ops.zero();
+            } else {
+                Dp[k + k * ldD] = aa;
+                Dp[(k + 1) + (k + 1) * ldD] = cc;
+                Dp[(k + 1) + k * ldD] = bb;
+                Dp[k + (k + 1) * ldD] = bbar;
+            }
             block2[k] = 1;
             const colk1 = Lp + (k + 1) * ldL;
             if (k + 2 < n) {
@@ -3492,7 +3568,7 @@ pub fn ldltFactor(
         if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
             try ldltPivotedBlocked(T, ws, a, Lout, Dout, p0, block2, upper, herm, check, threads, info);
         } else {
-            try ldltPivoted(T, ws, a, Lout, Dout, p0, block2, upper, herm, check, threads, info);
+            try ldltPivoted(T, false, ws, a, Lout, Dout, null, null, p0, block2, upper, herm, check, threads, info);
         }
         var i: usize = 0;
         while (i < n) : (i += 1) perm[i] = encodeIndex(base, p0[i]);
@@ -3536,35 +3612,9 @@ pub fn ldltFactorCompact(
     if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
         try ldltPivotedBlockedCompact(T, ws, a, Lout, ddiag, dsub, p0, block2, upper, herm, check, threads, info);
     } else {
-        // Match the fast path: D outputs read as zero if the factorization
-        // stops early (e.g. `check` on a singular matrix).
-        const ops = FactorOps(T);
-        @memset(ddiag[0..n], ops.zero());
-        @memset(dsub[0..n], ops.zero());
-        const scratch = try ws.allocator.alloc(T, n * n);
-        defer ws.allocator.free(scratch);
-        const dm = jabr.Blas3(T).MatMut{
-            .ptr = scratch.ptr,
-            .rows = n,
-            .cols = n,
-            .ld = n,
-            .layout = .col_major,
-        };
-        try ldltPivoted(T, ws, a, Lout, dm, p0, block2, upper, herm, check, threads, info);
-        var i: usize = 0;
-        while (i < n) {
-            if (i + 1 < n and block2[i] != 0) {
-                ddiag[i] = scratch[i + i * n];
-                ddiag[i + 1] = scratch[(i + 1) + (i + 1) * n];
-                dsub[i] = scratch[(i + 1) + i * n];
-                dsub[i + 1] = ops.zero();
-                i += 2;
-            } else {
-                ddiag[i] = scratch[i + i * n];
-                dsub[i] = ops.zero();
-                i += 1;
-            }
-        }
+        // D goes straight into ddiag/dsub (no n x n scratch); the outputs
+        // read as zero if the factorization stops early, as on the fast path.
+        try ldltPivoted(T, true, ws, a, Lout, null, ddiag.ptr, dsub.ptr, p0, block2, upper, herm, check, threads, info);
     }
     var i: usize = 0;
     while (i < n) : (i += 1) perm[i] = encodeIndex(base, p0[i]);
@@ -3881,7 +3931,7 @@ test "dense factorization: unpivoted ldlt indexes D with its own leading dimensi
 fn compactTestScalar(comptime T: type, re: f64, im: f64) T {
     if (T == Quad) return .{ .v = re };
     if (comptime @typeInfo(T) == .float) return @floatCast(re);
-    return .{ .re = re, .im = im };
+    return .{ .re = @floatCast(re), .im = @floatCast(im) };
 }
 
 fn expectScalarEq(comptime T: type, want: T, got: T) !void {
@@ -3893,7 +3943,7 @@ fn expectScalarEq(comptime T: type, want: T, got: T) !void {
 
 // The compact LDLT entry point must return the same L, permutation, 2x2
 // block markers and D entries as the dense one, both on the blocked fast
-// path (f64, complex) and the dense-scratch fallback (f16, generic scalars).
+// path (f64, complex) and the unblocked compact path (f16, generic scalars).
 fn checkLdltCompactMatchesDense(comptime T: type, herm: bool) !void {
     const B = jabr.Blas3(T);
     var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
@@ -4120,4 +4170,147 @@ test "dense factorization: input and output leading dimensions may differ" {
     const bad = B.MatRef{ .ptr = &base, .rows = n, .cols = n, .ld = 1, .layout = .col_major };
     const omut = B.MatMut{ .ptr = &out, .rows = n, .cols = n, .ld = n, .layout = .col_major };
     try testing.expectError(error.DimensionMismatch, luFactor(f64, .zero, &ws, bad, omut, &piv, true, 1, &info));
+}
+
+// LU matches LAPACK xGETRF on a zero pivot: `info` flags it, the column below
+// stays unscaled and the trailing update still runs, so a NaN below the zero
+// pivot propagates instead of vanishing (issue #101).
+fn testIsNan(comptime T: type, x: T) bool {
+    if (T == Quad) return std.math.isNan(x.v);
+    return factIsNanScalar(T, x);
+}
+
+fn checkLuZeroPivotNanSmall(comptime T: type) !void {
+    const B = jabr.Blas3(T);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const nan = std.math.nan(f64);
+    // [0 1 2 7; NaN 1 3 8; 0 4 5 9] (the wide luBase path), and its
+    // transpose-free tall/square relatives through the same leaf.
+    const vals = [_]f64{ 0, nan, 0, 1, 1, 4, 2, 3, 5, 7, 8, 9 };
+    var A: [12]T = undefined;
+    for (&A, vals) |*a, v| a.* = compactTestScalar(T, v, 0);
+    var lu: [12]T = undefined;
+    var piv: [3]usize = undefined;
+    var info: usize = 0;
+    try luFactor(T, .zero, &ws, .{ .ptr = &A, .rows = 3, .cols = 4, .ld = 3, .layout = .col_major }, .{ .ptr = &lu, .rows = 3, .cols = 4, .ld = 3, .layout = .col_major }, &piv, false, 1, &info);
+    try testing.expectEqual(@as(usize, 1), info);
+    // LAPACK: rows 2:3 of columns 2:4 turn NaN after the first step, the NaN
+    // row becomes the next pivot and every later entry is NaN.
+    try testing.expect(testIsNan(T, lu[1 + 0 * 3]));
+    try testing.expect(testIsNan(T, lu[1 + 1 * 3]));
+    try testing.expect(testIsNan(T, lu[2 + 3 * 3]));
+    try testing.expect(!testIsNan(T, lu[0 + 3 * 3]));
+    // `check` reports the same pivot as an error.
+    try testing.expectError(error.Singular, luFactor(T, .zero, &ws, .{ .ptr = &A, .rows = 3, .cols = 4, .ld = 3, .layout = .col_major }, .{ .ptr = &lu, .rows = 3, .cols = 4, .ld = 3, .layout = .col_major }, &piv, true, 1, &info));
+    try testing.expectEqual(@as(usize, 1), info);
+}
+
+// The same on the recursive (and threaded) path, for a zero pivot inside a
+// leaf, at the first column of a leaf and near the end; square, tall, wide.
+fn checkLuZeroPivotNanRec(comptime T: type, m: usize, n: usize, c: usize, threads: usize) !void {
+    const B = jabr.Blas3(T);
+    const allocator = testing.allocator;
+    var ws = try B.Workspace.init(allocator, testing.io, threads);
+    defer ws.deinit();
+    const A = try allocator.alloc(T, m * n);
+    defer allocator.free(A);
+    const lu = try allocator.alloc(T, m * n);
+    defer allocator.free(lu);
+    const piv = try allocator.alloc(usize, @min(m, n));
+    defer allocator.free(piv);
+    var s: u64 = 0x2545f4914f6cdd1d;
+    for (A, 0..) |*v, idx| {
+        s = s *% 6364136223846793005 +% 1442695040888963407;
+        const u = @as(f64, @floatFromInt((s >> 33) & 0xffff)) / 65536.0 - 0.5;
+        // Diagonally dominant: no row interchanges before column c.
+        const re: f64 = if (idx % m == idx / m) u + @as(f64, @floatFromInt(2 * m)) else u;
+        v.* = compactTestScalar(T, re, 0.25 * u);
+    }
+    // Column c is zero except a NaN below the diagonal: U[0:c, c] = 0, so
+    // the pivot at step c is exactly zero with the NaN below it.
+    var i: usize = 0;
+    while (i < m) : (i += 1) A[i + c * m] = compactTestScalar(T, 0, 0);
+    A[c + 1 + c * m] = compactTestScalar(T, std.math.nan(f64), 0);
+    var info: usize = 0;
+    try luFactor(T, .zero, &ws, .{ .ptr = A.ptr, .rows = m, .cols = n, .ld = m, .layout = .col_major }, .{ .ptr = lu.ptr, .rows = m, .cols = n, .ld = m, .layout = .col_major }, piv, false, threads, &info);
+    try testing.expectEqual(c + 1, info);
+    try testing.expect(testIsNan(T, lu[(m - 1) + (n - 1) * m]));
+    // Rows above the zero pivot are untouched by the NaN.
+    try testing.expect(!testIsNan(T, lu[0 + (n - 1) * m]));
+}
+
+test "dense factorization: lu propagates NaN below a zero pivot like LAPACK" {
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64, Quad }) |T| {
+        try checkLuZeroPivotNanSmall(T);
+    }
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64 }) |T| {
+        for ([_][2]usize{ .{ 100, 100 }, .{ 130, 100 }, .{ 100, 130 } }) |mn| {
+            for ([_]usize{ 0, 5, 16, 64, 97 }) |c| {
+                try checkLuZeroPivotNanRec(T, mn[0], mn[1], c, 1);
+                try checkLuZeroPivotNanRec(T, mn[0], mn[1], c, 4);
+            }
+        }
+    }
+}
+
+// Complex pivots are chosen by |re| + |im| (LAPACK izamax/icamax), not by
+// the modulus: 3+3i (|.|_1 = 6, |.| ~ 4.24) beats 5 (|.|_1 = |.| = 5).
+test "dense factorization: complex lu pivots by |re| + |im|" {
+    inline for (.{ jabr.ComplexF32, jabr.ComplexF64 }) |T| {
+        const Bl = jabr.Blas3(T);
+        var ws = try Bl.Workspace.init(testing.allocator, testing.io, 1);
+        defer ws.deinit();
+        // Column 0 = [5, 3+3i, 1]; also as a wide 3x4 and a tall 4x2.
+        const A = [_]T{
+            compactTestScalar(T, 5, 0), compactTestScalar(T, 3, 3), compactTestScalar(T, 1, 0), compactTestScalar(T, 0, 0),
+            compactTestScalar(T, 1, 0), compactTestScalar(T, 2, 0), compactTestScalar(T, 7, 1), compactTestScalar(T, 1, 1),
+            compactTestScalar(T, 0, 1), compactTestScalar(T, 1, 0), compactTestScalar(T, 2, 2), compactTestScalar(T, 3, 0),
+        };
+        var lu: [12]T = undefined;
+        var piv: [4]usize = undefined;
+        var info: usize = 0;
+        for ([_][2]usize{ .{ 3, 4 }, .{ 4, 3 }, .{ 3, 3 } }) |mn| {
+            try luFactor(T, .zero, &ws, .{ .ptr = &A, .rows = mn[0], .cols = mn[1], .ld = mn[0], .layout = .col_major }, .{ .ptr = &lu, .rows = mn[0], .cols = mn[1], .ld = mn[0], .layout = .col_major }, &piv, true, 1, &info);
+            try testing.expectEqual(@as(usize, 0), info);
+            try testing.expectEqual(@as(usize, 1), piv[0]);
+        }
+    }
+}
+
+// An infinite diagonal entry passes the `d > 0` pivot test; it is reported
+// as a failed pivot (info = its 1-based index) rather than a "successful"
+// factor with an infinite L[k,k]. A NaN diagonal already fails.
+test "dense factorization: cholesky fails an infinite diagonal pivot" {
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64 }) |T| {
+        const Bl = jabr.Blas3(T);
+        var ws = try Bl.Workspace.init(testing.allocator, testing.io, 1);
+        defer ws.deinit();
+        const inf = std.math.inf(f64);
+        const nan = std.math.nan(f64);
+        const cases = [_]struct { d: [3]f64, info: usize }{
+            .{ .d = .{ inf, 2, 3 }, .info = 1 },
+            .{ .d = .{ 2, 3, inf }, .info = 3 },
+            .{ .d = .{ 2, nan, 3 }, .info = 2 },
+            .{ .d = .{ 2, 3, 4 }, .info = 0 },
+        };
+        for (cases) |cs| {
+            var A: [9]T = undefined;
+            for (&A, 0..) |*a, idx| {
+                const i = idx % 3;
+                const j = idx / 3;
+                a.* = compactTestScalar(T, if (i == j) cs.d[i] else 0.5, 0);
+            }
+            var L: [9]T = undefined;
+            const aref = Bl.MatRef{ .ptr = &A, .rows = 3, .cols = 3, .ld = 3, .layout = .col_major };
+            const lmut = Bl.MatMut{ .ptr = &L, .rows = 3, .cols = 3, .ld = 3, .layout = .col_major };
+            var info: usize = 99;
+            try choleskyFactor(T, &ws, aref, lmut, false, true, false, 1, &info);
+            try testing.expectEqual(cs.info, info);
+            if (cs.info != 0) {
+                try testing.expectError(error.NotPositiveDefinite, choleskyFactor(T, &ws, aref, lmut, false, true, true, 1, &info));
+                try testing.expectEqual(cs.info, info);
+            }
+        }
+    }
 }

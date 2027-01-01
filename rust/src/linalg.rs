@@ -137,9 +137,9 @@ pub fn norm<T: Scalar>(x: &[T]) -> Result<T::Real, Error> {
 
 /// Frobenius norm of a matrix.
 pub fn matrix_norm<T: Scalar>(a: &Matrix<T>) -> Result<T::Real, Error> {
-    let flat = a.data().to_vec();
+    // The matrix storage is one contiguous slice: read it in place.
     let w = ws::<T>()?;
-    w.nrm2(&flat)
+    w.nrm2(a.data())
 }
 
 /// Alias for [`matrix_norm`].

@@ -33,7 +33,7 @@ assert np.allclose(A * x, b)   # Matrix `*` is matrix multiplication
 | `mul!(C, A, B, α, β)` | `jabr.mul(C, A, B, alpha=α, beta=β)` (Python identifiers cannot use `!`). |
 | `ldiv!(A, B)` | `jabr.ldiv(A, B)` or `jabr.ldiv(A, B, out=Y)`. |
 | `rdiv!(A, B)` | `jabr.rdiv(A, B)` or `jabr.rdiv(A, B, out=Y)`. |
-| `lmul!(A, B)`, `rmul!(A, B)` | `LA.lmul(A, B)`, `LA.rmul(A, B)`. |
+| `lmul!(A, B)`, `rmul!(A, B)` | `LA.lmul(A, B)`, `LA.rmul(A, B)` for a scalar or `Triangular` view (TRMM in place); a general matrix raises. |
 | `dot(x, y)` | `LA.dot(x, y)` conjugates the first argument; NumPy-style `jabr.dot` does not (`jabr.vdot` conjugates). |
 | `logabsdet(A)` | `jabr.logabsdet(A)` -> `(logabs, sign)` (Julia tuple order). |
 | `logdet(A)` | `jabr.logdet(A)`; raises `ValueError` for negative real determinants. |
@@ -101,6 +101,9 @@ original view.
   `out` and leaves `B` unchanged.
 - `jabr.rdiv(X, A, out=None, alpha=1, trans="N")` solves
   `X op(A) = alpha X` (right division).
+- An overwritten `B`/`X` (`out=None`) must already have the dtype the
+  operands promote to; otherwise `InvalidArgument` is raised and the array is
+  left unchanged, rather than narrowing the solution into it.
 - All accept `threads=`/`workspace=`; `jabr.blas` exposes the explicit BLAS
   level 1–3 routines.
 

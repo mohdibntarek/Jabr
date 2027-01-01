@@ -267,14 +267,21 @@ function Base.:*(D::Diagonal, A::AbstractMatrix)
     end
     return B
 end
+# As the sparse factor solves: the result has the promoted element type (an
+# integer RHS is not truncated), the RHS size is checked before the
+# `@inbounds` loop, and a singular `D` throws before `out` is modified.
 function Base.:\(D::Diagonal, b::AbstractVecOrMat)
-    out = copy(b)
+    T2 = Base.promote_op(/, eltype(b), eltype(D.diag))
+    out = copyto!(similar(b, T2), b)
     return ldiv!(D, out)
 end
 function ldiv!(D::Diagonal, out::AbstractVecOrMat)
-    @inbounds for i in 1:length(D.diag)
+    n = length(D.diag)
+    _check_rhs_rows(n, out)
+    k = findfirst(iszero, D.diag)
+    k === nothing || throw(SingularException(k))
+    @inbounds for i in 1:n
         d = D.diag[i]
-        iszero(d) && throw(SingularException(i))
         if out isa AbstractVector
             out[i] /= d
         else

@@ -443,13 +443,20 @@ otherwise) and solves. The result has `B`'s shape (a `Vector` for a vector
 """
 Base.:\(A::_JabrMat, B::AbstractVecOrMat) = _tri_solve(A, B)
 
+# Element type of a solve with operands of (promoted) type `T0`: the
+# division type, like LinearAlgebra (Int -> Float64, Rational stays Rational),
+# so integer systems do not hit `InexactError`. An abstract type is kept.
+function _solve_type(::Type{T0}) where {T0}
+    return isconcretetype(T0) ? typeof(zero(T0) / oneunit(T0)) : T0
+end
+
 function _tri_solve(A::AbstractMatrix, B::AbstractVecOrMat)
     _check_zig_args(A, B)  # before any promotion
     k = _kind(A)
     if k === :tri || k === :ptri
         size(A, 1) == size(B, 1) ||
             throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
-        T = promote_type(eltype(A), eltype(B))
+        T = _solve_type(promote_type(eltype(A), eltype(B)))
         X = if B isa AbstractVector
             _result_vec(A, B, T, length(B))
         else
@@ -480,7 +487,7 @@ function _tri_rsolve(B::AbstractMatrix, A::AbstractMatrix)
     _kind(A) in (:tri, :ptri) || return _dense_rsolve(B, A)
     size(B, 2) == size(A, 1) ||
         throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
-    T = promote_type(eltype(A), eltype(B))
+    T = _solve_type(promote_type(eltype(A), eltype(B)))
     X = _result(B, A, T, size(B, 1), size(B, 2))
     copyto!(X, B)
     return rdiv!(X, _tri_eltype(T, A))

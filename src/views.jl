@@ -211,4 +211,6 @@ Base.similar(A::_SymLike, ::Type{S}, dims::Dims) where {S} = similar(A.parent, S
 Base.copy(A::_SymLike) = (B=similar(A.parent); copyto!(B, A))
 
 # Storage identity for aliasing checks (`Base.mightalias`).
-Base.dataids(A::Union{TriangularView,SymmetricView,HermitianView}) = Base.dataids(parent(A))
+function Base.dataids(A::Union{ConjView,TriangularView,SymmetricView,HermitianView})
+    return Base.dataids(parent(A))
+end

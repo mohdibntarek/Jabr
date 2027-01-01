@@ -961,3 +961,275 @@ end
         Jabr.LdltBunchKaufmanFactor
     )
 end
+
+# A minimal vector with 0-based axes (OffsetArrays is not a test dependency).
+struct _R14OffsetVec{T} <: AbstractVector{T}
+    v::Vector{T}
+end
+Base.axes(o::_R14OffsetVec) = (Base.IdentityUnitRange(0:(length(o.v) - 1)),)
+Base.size(o::_R14OffsetVec) = size(o.v)
+Base.getindex(o::_R14OffsetVec, i::Int) = o.v[i + 1]
+Base.setindex!(o::_R14OffsetVec, x, i::Int) = (o.v[i + 1] = x)
+
+@testset "sparse review round 14 regressions" begin
+    A = Jabr.SparseMatrixCSC([4.0 1 0; 1 4 1; 0 1 4])
+    b = [1.0, 2, 3]
+
+    # `shift` was unchecked on the dense paths (a negative shift was applied)
+    # and accepted `Inf`; a `Float64` shift promoted a `Float32` sparse matrix
+    # to a `Float64` factor (the dense paths kept `Float32`)
+    @test_throws ArgumentError Jabr.cholesky(A; method=:dense, shift=-1.0)
+    @test_throws ArgumentError Jabr.lu(A; method=:dense, shift=-1.0)
+    for f in (Jabr.cholesky, Jabr.ldlt, Jabr.lu)
+        @test_throws ArgumentError f(A; shift=Inf)
+        @test_throws ArgumentError f(A; shift=NaN)
+    end
+    A32 = Jabr.SparseMatrixCSC(Float32[4 1 0; 1 4 1; 0 1 4])
+    for f in (Jabr.cholesky, Jabr.ldlt, Jabr.lu)
+        F = f(A32; shift=0.5)
+        @test eltype(F) === Float32
+        @test F \ Float32[1, 2, 3] ≈
+            (Float32[4 1 0; 1 4 1; 0 1 4] + 0.5f0 * I) \ Float32[1, 2, 3]
+    end
+
+    # `ldiv!` with a diagonal sparse matrix (or its `factorize` result) wrote
+    # past a short RHS under `@inbounds`; `\` truncated an integer RHS
+    D = Jabr.SparseMatrixCSC([2.0 0 0; 0 4 0; 0 0 8])
+    @test_throws DimensionMismatch Jabr.ldiv!(D, [1.0, 2])
+    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.factorize(D), [1.0, 2])
+    @test Jabr.factorize(D) \ [1, 1, 1] ≈ [0.5, 0.25, 0.125]
+    # a singular diagonal throws before the RHS is modified
+    y = [1.0, 2, 3]
+    @test_throws Jabr.SingularException Jabr.ldiv!(
+        Jabr.SparseMatrixCSC([2.0 0 0; 0 4 0; 0 0 0]), y
+    )
+    @test y == [1.0, 2, 3]
+
+    # the Bunch–Kaufman 2×2 pivot determinant `a·c - |b|²` overflowed for
+    # entries ≳ 1e154 (NaN solve, `issuccess == true`) and underflowed for
+    # entries ≲ 1e-154 (false `SingularException`/`OverflowError`)
+    for sc in (1e-170, 1e170, 1e-300, 1e300)
+        Mk = [0 sc 0 0; sc 0 0 0; 0 0 1 2; 0 0 2 1]
+        xk = [1.0, 2, 3, 4]
+        bk = Mk * xk
+        Sk = Jabr.SparseMatrixCSC(Mk)
+        for m in (:auto, :bunch_kaufman, :bunch_kaufman_supernodal, :bunch_kaufman_reach)
+            F = Jabr.ldlt(Sk; method=m)
+            @test Jabr.issuccess(F)
+            @test Jabr.inertia(F) == (2, 2, 0)
+            @test F \ bk ≈ xk
+            l, sg = Jabr.logabsdet(F)
+            @test l ≈ log(3) + 2 * log(sc)
+            @test sg ≈ 1
+        end
+        @test Jabr.factorize(Sk) \ bk ≈ xk
+    end
+
+    # the solves index the RHS 1-based under `@inbounds`: offset axes throw
+    ov = _R14OffsetVec([1.0, 2, 3])
+    for F in (Jabr.cholesky(A), Jabr.ldlt(A), Jabr.lu(A), Jabr.qr(A))
+        @test_throws ArgumentError Jabr.ldiv!(F, ov)
+    end
+end
+
+@testset "sparse review round 15 regressions" begin
+    # The Bunch–Kaufman 2×2 block was scaled by its largest entry: with
+    # `|c| ≫ |b|` the scaled `|b/s|²` underflowed and a nonsingular block threw
+    # a false `SingularException` (Float32 from `|c/b| ≳ 1e19`)
+    for (T, c, B) in ((Float32, 1.0f25, 1.0f30), (Float64, 1e170, 1e200))
+        M = T[0 1 0; 1 c B; 0 B 1]
+        S = Jabr.SparseMatrixCSC(M)
+        for m in (:bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+            F = Jabr.ldlt(S; method=m, ordering=:natural)
+            @test Jabr.issuccess(F)
+            @test Jabr.inertia(F) == (2, 1, 0)
+            @test F \ T[0, 1, 0] ≈ T[1, 0, 0]
+            l, sg = Jabr.logabsdet(F)
+            @test abs(l) < sqrt(eps(T))
+            @test sg == -1
+        end
+    end
+    # a tiny/huge but well-conditioned 2×2 (#117)
+    for e in (1e-170, 1e-300, 1e300)
+        S = Jabr.SparseMatrixCSC([0.0 e; e 0.0])
+        for m in (:auto, :bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+            F = Jabr.ldlt(S; method=m, ordering=:natural)
+            @test F \ [1.0, 0.0] ≈ [0.0, 1 / e]
+            @test Matrix(F) ≈ [0.0 e; e 0.0]
+        end
+    end
+
+    # `condition` of a Bunch–Kaufman factor with a zero-diagonal 2×2 block
+    # was `NaN` (`0/0` from the block diagonal); it uses the block eigenvalues
+    for m in (:bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+        @test Jabr.condition(
+            Jabr.ldlt(Jabr.SparseMatrixCSC([0.0 1; 1 0]); method=m, ordering=:natural)
+        ) ≈ 1
+        @test Jabr.condition(
+            Jabr.ldlt(
+                Jabr.SparseMatrixCSC([1.0 0 0; 0 0 4; 0 4 0]); method=m, ordering=:natural
+            ),
+        ) ≈ 4
+    end
+
+    # non-finite input is rejected, never indexed with a missing partner (#114)
+    Sn = Jabr.SparseMatrixCSC([NaN 1.0; 1.0 1.0])
+    for m in (:auto, :bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+        @test_throws ArgumentError Jabr.ldlt(Jabr.hermitian(Sn, :U); method=m)
+        @test_throws ArgumentError Jabr.ldlt(Sn; method=m)
+    end
+
+    # an exactly singular matrix gives a Bunch–Kaufman factor that is not a
+    # success (its zero pivots are counted by `inertia`), and solving with it
+    # throws instead of returning `Inf`/`NaN` (#116)
+    Sz = Jabr.SparseMatrixCSC([1.0 0 0; 0 0 0; 0 0 2.0])
+    Z3 = Jabr.SparseMatrixCSC(zeros(3, 3))
+    for m in (:auto, :bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+        F = Jabr.ldlt(Sz; method=m)
+        @test !Jabr.issuccess(F)
+        @test Jabr.inertia(F) == (2, 0, 1)
+        @test_throws Jabr.SingularException F \ [1.0, 2.0, 3.0]
+        @test_throws Jabr.SingularException Jabr.ldlt(Z3; method=m) \ ones(3)
+    end
+
+    # a Hermitian view uses the real part of its stored diagonal in every
+    # backend (the simplicial/reach Bunch–Kaufman used the complex value, #118)
+    for uplo in (:L, :U)
+        V = Jabr.hermitian(
+            Jabr.SparseMatrixCSC([1], [1], ComplexF64[4.0 + 0.5im], 1, 1), uplo
+        )
+        for m in
+            (:simplicial, :bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+            F = Jabr.ldlt(V; method=m)
+            @test Matrix(F) ≈ fill(4.0 + 0im, 1, 1)
+            @test F \ ComplexF64[1.0] ≈ [0.25 + 0im]
+        end
+        @test Jabr.cholesky(V) \ ComplexF64[1.0] ≈ [0.25 + 0im]
+    end
+    Hc = ComplexF64[4 + 0.5im 1 - 1im 0; 1 + 1im 5 2im; 0 -2im 6 - 0.25im]
+    Hm = Hermitian(Hc, :L)
+    bh = ComplexF64[1, 2im, 3]
+    for m in (:bunch_kaufman, :bunch_kaufman_reach)
+        @test Jabr.ldlt(Jabr.hermitian(Jabr.SparseMatrixCSC(Hc), :L); method=m) \ bh ≈
+            Matrix(Hm) \ bh
+    end
+
+    # `cholesky(method = :dense)` validates as the sparse methods (#119)
+    Au = Jabr.SparseMatrixCSC([4.0 1.0; 0.0 4.0])
+    @test_throws ArgumentError Jabr.cholesky(Au)
+    @test_throws ArgumentError Jabr.cholesky(Au; method=:dense)
+    @test_throws ArgumentError Jabr.cholesky(
+        Jabr.SparseMatrixCSC([4.0 1.0; 2.0 4.0]); method=:dense
+    )
+    @test_throws ArgumentError Jabr.cholesky(
+        Jabr.SparseMatrixCSC(ComplexF64[4.0 + 1im 1.0; 1.0 4.0]); method=:dense
+    )
+    @test Matrix(Jabr.cholesky(Jabr.hermitian(Au, :U); method=:dense)) ≈ [4.0 1.0; 1.0 4.0]
+
+    # negative shift on the dense paths (#120)
+    A2 = Jabr.SparseMatrixCSC([4.0 1.0; 1.0 4.0])
+    @test_throws ArgumentError Jabr.lu_factorize(
+        Jabr.lu_analyze(A2), A2; method=:dense, shift=-1.0
+    )
+    @test_throws ArgumentError Jabr.ldlt(A2; method=:dense, shift=-1.0)
+
+    # indexing: repeated rows, Boolean masks, empty axes (#121)
+    B = Jabr.SparseMatrixCSC([1.0 2.0 0.0; 3.0 0.0 4.0])
+    Bm = Matrix(B)
+    for (I1, J1) in (
+        ([1, 1], [1, 2]),
+        ([2, 1, 2], [3, 1, 1]),
+        ([true, false], [1, 2]),
+        ([false, true], [true, false, true]),
+        (Int[], [1]),
+        ([2], Int[]),
+    )
+        @test Matrix(B[I1, J1]) == Bm[I1, J1]
+    end
+    @test_throws BoundsError B[[true], [1]]
+    @test_throws BoundsError B[[1, 3], [1]]
+    @test Jabr.SparseMatrixCSC(0, 3, [1, 1, 1, 1], Int[], Float64[])[:, 1] == Float64[]
+    @test Jabr.SparseMatrixCSC(3, 0, [1], Int[], Float64[])[1, :] == Float64[]
+    @test_throws BoundsError Jabr.SparseMatrixCSC(0, 3, [1, 1, 1, 1], Int[], Float64[])[
+        :, 4
+    ]
+
+    # diagonal (and triangular/general) solves check the RHS rows (#122), and
+    # `ldiv!` with a matrix RHS uses the sparse structure
+    D = Jabr.SparseMatrixCSC([2.0 0 0; 0 3.0 0; 0 0 4.0])
+    @test_throws DimensionMismatch D \ ones(4)
+    @test_throws DimensionMismatch D \ ones(2)
+    @test_throws DimensionMismatch D \ ones(4, 2)
+    @test_throws DimensionMismatch Jabr.ldiv!(D, ones(4))
+    @test_throws DimensionMismatch Jabr.ldiv!(D, ones(4, 2))
+    @test_throws DimensionMismatch Jabr.SparseMatrixCSC(0, 0, [1], Int[], Float64[]) \
+        ones(3)
+    @test Jabr.ldiv!(D, ones(3, 2)) ≈ repeat([0.5, 1 / 3, 0.25], 1, 2)
+    Lt = Jabr.SparseMatrixCSC([2.0 0 0; 1 3 0; 0 1 4])
+    Ag = Jabr.SparseMatrixCSC([4.0 1 0; 2 5 1; 0 1 6])
+    Bg = [1.0 2; 3 4; 5 6]
+    As = Jabr.SparseMatrixCSC([4.0 1 0; 1 4 1; 0 1 4])
+    Ai = Jabr.SparseMatrixCSC([0.0 1 0; 1 0 1; 0 1 2])
+    for Ms in (Lt, Jabr.SparseMatrixCSC(Matrix(Lt)'), Ag, As, Ai)
+        @test Jabr.ldiv!(Ms, copy(Bg)) ≈ Matrix(Ms) \ Bg
+        @test_throws DimensionMismatch Jabr.ldiv!(Ms, ones(4, 2))
+    end
+
+    # an explicit `method = :simplicial` QR is never rerouted to the
+    # supernodal backend, so `parallel = true` throws for every size (#126)
+    rng = Random.MersenneTwister(1)
+    Mq = rand(rng, 96, 96) + 2I
+    Sq = Jabr.SparseMatrixCSC(Mq)
+    @test_throws ArgumentError Jabr.qr(Sq; method=:simplicial, parallel=true)
+    bq = Mq * ones(96)
+    @test Jabr.qr(Sq; method=:simplicial, parallel=:none) \ bq ≈ ones(96)
+    @test Jabr.qr(Sq) \ bq ≈ ones(96)
+end
+
+@testset "sparse review round 16" begin
+    # Bunch–Kaufman: the ratio test `α·rmax²/σ` underflows for a tiny `rmax`;
+    # a zero diagonal must not then pass as a (zero) 1×1 pivot
+    for T in (Float32, Float64, ComplexF32)
+        s = real(T) === Float32 ? 1.0f-30 : 1.0e-170
+        M = T[0 s 0; s 0 1; 0 1 1//1000]
+        for m in (:bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+            F = Jabr.ldlt(Jabr.SparseMatrixCSC(M); method=m, ordering=:natural)
+            @test Jabr.inertia(F) == (2, 1, 0)
+            @test Matrix(F) ≈ M
+            @test all(isfinite, F \ (M * ones(T, 3)))
+        end
+    end
+    # a subnormal 2×2 block: `Inf` multipliers that reach no pivot throw
+    # instead of a NaN solve reported as a success
+    for T in (Float32, Float64)
+        s = nextfloat(zero(T)) * 64
+        M = T[0 s 0; s 0 1; 0 1 1//1000]
+        for m in (:bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal)
+            @test_throws OverflowError Jabr.ldlt(
+                Jabr.SparseMatrixCSC(M); method=m, ordering=:natural
+            )
+        end
+    end
+
+    # `A[:, J]`, `A[I, :]`, `A[:, :]` are sparse (as `A[I, J]`)
+    B = Jabr.SparseMatrixCSC([1.0 2.0 0.0; 3.0 0.0 4.0])
+    Bm = Matrix(B)
+    @test B[:, [3, 1]] isa Jabr.SparseMatrixCSC
+    @test Matrix(B[:, [3, 1, 3]]) == Bm[:, [3, 1, 3]]
+    @test Matrix(B[[2, 2], :]) == Bm[[2, 2], :]
+    @test Matrix(B[[false, true], :]) == Bm[[false, true], :]
+    @test Matrix(B[:, 1:0]) == Bm[:, 1:0]
+    C = B[:, :]
+    @test C isa Jabr.SparseMatrixCSC && Matrix(C) == Bm && C.nzval !== B.nzval
+    @test_throws BoundsError B[:, [4]]
+
+    # a singular triangular `ldiv!` throws before modifying the RHS
+    Ls = Jabr.SparseMatrixCSC([2.0 0 0; 1 0 0; 1 1 4])
+    for R in (ones(3), ones(3, 2))
+        @test_throws Jabr.SingularException Jabr.ldiv!(Ls, R)
+        @test R == ones(size(R))
+        @test_throws Jabr.SingularException Jabr.ldiv!(Jabr.SparseMatrixCSC(Matrix(Ls)'), R)
+        @test R == ones(size(R))
+    end
+    @test_throws DimensionMismatch Jabr.ldiv!(Ls, ones(4))
+end

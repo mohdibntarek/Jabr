@@ -24,7 +24,7 @@ jabr.matmul(A, B, out=C, alpha=2.0, beta=1.0)
 assert np.allclose(C, 3.0 * (A @ B))
 
 # Zero-copy interop with NumPy layouts: transposes, Fortran arrays and strided
-# views are fed straight to the Zig kernels; other layouts are copied.
+# views are fed straight to the Zig kernels; other layouts raise.
 G = A.T @ A
 assert np.allclose(jabr.matmul(A.T, A), G)
 

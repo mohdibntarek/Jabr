@@ -668,18 +668,37 @@ function Base.getindex(A::SparseMatrixCSC, i::Integer, j::Integer)
     return _getindex(A, Int(i), Int(j))
 end
 
+# An index vector as `Int` positions: a Boolean mask (as `Base`) selects the
+# positions where it is `true` and must match the axis length.
+function _index_positions(I::AbstractVector{Bool}, len::Int)
+    length(I) == len || throw(BoundsError(1:len, I))
+    return findall(I)
+end
+_index_positions(I::AbstractVector{<:Integer}, ::Int) = Int.(I)
+
 function Base.getindex(
     A::SparseMatrixCSC, I::AbstractVector{<:Integer}, J::AbstractVector{<:Integer}
 )
-    Ii = Int.(I)
-    Jj = Int.(J)
+    Ii = _index_positions(I, A.m)
+    Jj = _index_positions(J, A.n)
     @boundscheck checkbounds(A, Ii, Jj)
     A.dense && return SparseMatrixCSC(Matrix(A)[Ii, Jj])
-    # old index -> submatrix index (0 = not selected); O(nnz) extraction instead
-    # of the naive O(|I|·|J|) per-entry search.
-    rowmap = fill(0, A.m)
+    # O(nnz) extraction instead of the naive O(|I|·|J|) per-entry search:
+    # `rowsel[rowptr[i]:(rowptr[i + 1] - 1)]` are the (ascending) submatrix
+    # rows selected from old row `i` (several when `I` repeats `i`).
+    rowptr = fill(0, A.m + 1)
+    @inbounds for i in Ii
+        rowptr[i + 1] += 1
+    end
+    rowptr[1] = 1
+    @inbounds for i in 1:(A.m)
+        rowptr[i + 1] += rowptr[i]
+    end
+    fillpos = rowptr[1:(A.m)]
+    rowsel = Vector{Int}(undef, length(Ii))
     @inbounds for (ii, i) in enumerate(Ii)
-        rowmap[i] = ii
+        rowsel[fillpos[i]] = ii
+        fillpos[i] += 1
     end
     Icoo = Int[]
     Jcoo = Int[]
@@ -690,19 +709,32 @@ function Base.getindex(
     for jj in 1:length(Jj)
         j = Jj[jj]
         @inbounds for p in A.colptr[j]:(A.colptr[j + 1] - 1)
-            ii = rowmap[A.rowval[p]]
-            ii == 0 && continue
-            push!(Icoo, ii)
-            push!(Jcoo, jj)
-            push!(V, A.nzval[p])
+            r = A.rowval[p]
+            for t in rowptr[r]:(rowptr[r + 1] - 1)
+                push!(Icoo, rowsel[t])
+                push!(Jcoo, jj)
+                push!(V, A.nzval[p])
+            end
         end
     end
     return _csc_from_coo(length(Ii), length(Jj), Icoo, Jcoo, V)
 end
 
+# A `:` with an index vector is a sparse submatrix too (as `A[I, J]` and
+# `SparseArrays`); the generic `AbstractArray` fallback would build a dense
+# `Matrix` (O(m·|J|) memory) by per-entry binary searches.
+function Base.getindex(A::SparseMatrixCSC, ::Colon, J::AbstractVector{<:Integer})
+    return A[1:(A.m), J]
+end
+function Base.getindex(A::SparseMatrixCSC, I::AbstractVector{<:Integer}, ::Colon)
+    return A[I, 1:(A.n)]
+end
+Base.getindex(A::SparseMatrixCSC, ::Colon, ::Colon) = copy(A)
+
 # Column / row views (dense), completing the `A[:, j]` / `A[i, :]` API.
 function Base.getindex(A::SparseMatrixCSC, ::Colon, j::Integer)
-    @boundscheck checkbounds(A, 1, j)
+    # `:` (not row 1): a column of a 0-row matrix is an empty vector.
+    @boundscheck checkbounds(A, :, j)
     A.dense && return if A.triangular === :full
         A.nzval[((Int(j) - 1) * A.m + 1):(Int(j) * A.m)]
     else
@@ -718,7 +750,7 @@ function Base.getindex(A::SparseMatrixCSC, ::Colon, j::Integer)
 end
 
 function Base.getindex(A::SparseMatrixCSC, i::Integer, ::Colon)
-    @boundscheck checkbounds(A, i, 1)
+    @boundscheck checkbounds(A, i, :)
     out = fill!(Vector{eltype(A)}(undef, A.n), zero(eltype(A)))
     for j in 1:(A.n)
         out[j] = _getindex(A, Int(i), j)

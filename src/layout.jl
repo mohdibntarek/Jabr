@@ -785,7 +785,19 @@ function _family_defs(fam::String)
             ld::Integer=_inner_of(L, Int(rows), Int(cols)),
         ) where {T,L}
             mem, off = $J._mem_offset(data)
-            return LayoutMatrix{T,L}(mem, off, Int(rows), Int(cols), Int(ld))
+            A = LayoutMatrix{T,L}(mem, off, Int(rows), Int(cols), Int(ld))
+            # The backing Memory may extend past `data` (a short view, or a
+            # Vector shrunk in place): the span must fit in `data` itself.
+            need = $J._layout_storage_len(
+                $J._outer(L, A.rows, A.cols), A.ld, $J._inner(L, A.rows, A.cols)
+            )
+            length(data) >= need || throw(
+                DimensionMismatch(
+                    "a $(A.rows)×$(A.cols) matrix with ld $(A.ld) needs $need elements; " *
+                    "the buffer has $(length(data))",
+                ),
+            )
+            return A
         end
         LayoutMatrix(
             ::L,

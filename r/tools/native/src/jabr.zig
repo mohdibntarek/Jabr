@@ -707,6 +707,12 @@ pub fn Blas3(comptime Real: type) type {
         const Direct = if (use_simd) struct {
             const VW = @Vector(vw, Real);
 
+            /// `nn8` hard-codes an 8-column row as two 4-lane f64 vectors or
+            /// one 8-lane f32 vector (AVX2). With any other vector width
+            /// (SSE/NEON, AVX-512) it would read and write past the 8x8
+            /// tiles, so callers must check this and use the generic path.
+            pub const has_nn8 = (Real == f64 and vw == 4) or (Real == f32 and vw == 8);
+
             /// Fully unrolled 8x8 row-major NN kernel. Avoids the generic
             /// small-GEMM dispatch/loop overhead and keeps the eight (f32) or
             /// two 4-row (f64) accumulator tiles in registers.
@@ -722,6 +728,7 @@ pub fn Blas3(comptime Real: type) type {
                 alpha: Real,
                 beta: Real,
             ) void {
+                if (comptime !has_nn8) @compileError("nn8 needs 4-lane f64 or 8-lane f32 vectors");
                 if (comptime Real == f64) {
                     // Keep a compact runtime k loop (two k steps per
                     // iteration). An inline-for over k here gets fully
@@ -4442,7 +4449,7 @@ pub fn Blas3(comptime Real: type) type {
             const ao = Op.of(transa);
             const bo = Op.of(transb);
             if (comptime use_simd) {
-                if (req == 1 and m == 8 and n == 8 and k == 8 and !ao.isTrans()) {
+                if (Direct.has_nn8 and req == 1 and m == 8 and n == 8 and k == 8 and !ao.isTrans()) {
                     var tmp: [64]Real align(32) = undefined;
                     const bp: [*]const Real = if (bo.isTrans()) blk: {
                         if (comptime Real == f64) {
@@ -4551,8 +4558,8 @@ pub fn Blas3(comptime Real: type) type {
             threads: usize,
         ) Error!void {
             if (comptime use_simd) {
-                if (threads == 1 and ws.max_threads >= 1 and m == 8 and n == 8 and k == 8 and
-                    ldc >= 8 and lda >= 8 and ldb >= 8 and !ops.isZero(alpha))
+                if (Direct.has_nn8 and threads == 1 and ws.max_threads >= 1 and m == 8 and n == 8 and
+                    k == 8 and ldc >= 8 and lda >= 8 and ldb >= 8 and !ops.isZero(alpha))
                 {
                     if (alpha == 1) {
                         Direct.nn8(true, c, ldc, a, lda, b, ldb, k, alpha, beta);
@@ -4593,8 +4600,8 @@ pub fn Blas3(comptime Real: type) type {
             threads: usize,
         ) Error!void {
             if (comptime use_simd) {
-                if (threads == 1 and ws.max_threads >= 1 and m == 8 and n == 8 and k == 8 and
-                    ldc >= 8 and lda >= 8 and ldb >= 8 and !ops.isZero(alpha))
+                if (Direct.has_nn8 and threads == 1 and ws.max_threads >= 1 and m == 8 and n == 8 and
+                    k == 8 and ldc >= 8 and lda >= 8 and ldb >= 8 and !ops.isZero(alpha))
                 {
                     var tmp: [64]Real align(32) = undefined;
                     if (comptime Real == f64) {
@@ -12356,6 +12363,7 @@ pub fn Blas3(comptime Real: type) type {
         ) void {
             @setEvalBranchQuota(200000);
             const W = vw;
+            if (comptime JB % W != 0) @compileError("trsmRightUpperUnitFixed: JB must be a multiple of the vector width");
             const Vec = @Vector(W, Real);
             const xbuf = scratch;
             const cbuf = scratch + 2 * JB * W;
@@ -12437,12 +12445,20 @@ pub fn Blas3(comptime Real: type) type {
         ) void {
             if (comptime use_simd) {
                 if (trans == .no and diag == .unit and upper) {
-                    if (jb == 16) {
-                        trsmRightUpperUnitFixed(16, a, lda, x, ldx, m, c0, scratch);
-                        return;
-                    } else if (jb == 8) {
-                        trsmRightUpperUnitFixed(8, a, lda, x, ldx, m, c0, scratch);
-                        return;
+                    // The unrolled kernel transposes whole vw×vw tiles, so the
+                    // block width must be a multiple of vw (AVX-512 f32 has
+                    // vw = 16: an 8-wide block takes the generic path).
+                    if (comptime 16 % vw == 0) {
+                        if (jb == 16) {
+                            trsmRightUpperUnitFixed(16, a, lda, x, ldx, m, c0, scratch);
+                            return;
+                        }
+                    }
+                    if (comptime 8 % vw == 0) {
+                        if (jb == 8) {
+                            trsmRightUpperUnitFixed(8, a, lda, x, ldx, m, c0, scratch);
+                            return;
+                        }
                     }
                 }
             }
@@ -13961,6 +13977,78 @@ test "blas3 f64 gemm" {
     try std.testing.expectApproxEqAbs(@as(f64, 28), c[1], 1e-12);
     try std.testing.expectApproxEqAbs(@as(f64, 49), c[2], 1e-12);
     try std.testing.expectApproxEqAbs(@as(f64, 64), c[3], 1e-12);
+}
+
+// The unrolled unit-upper right TRSM diagonal kernel needs block widths that
+// are whole vector tiles: on AVX-512 f32 (16 lanes) an 8-wide block must take
+// the generic path (it used to leave rows in 32/16-row batches unsolved).
+test "blas3 right upper unit trsm narrow diagonal blocks" {
+    const allocator = std.testing.allocator;
+    inline for (.{ f32, f64 }) |R| {
+        const B = Blas3(R);
+        var ws = try B.Workspace.init(allocator, std.testing.io, 1);
+        defer ws.deinit();
+        inline for (.{ 8, 16 }) |n| {
+            const m = 40;
+            var u: [n * n]R = undefined;
+            var x: [m * n]R = undefined;
+            var x0: [m * n]R = undefined;
+            for (&u, 0..) |*v, i| v.* = @as(R, @floatFromInt((i * 7) % 11)) / 16 - 0.25;
+            for (&x, 0..) |*v, i| v.* = @as(R, @floatFromInt((i * 5) % 13)) - 6;
+            x0 = x;
+            try B.trsmRaw(&ws, .right, .upper, .no, .unit, &u, n, &x, n, m, n, 1, 1);
+            for (0..m) |i| {
+                for (0..n) |j| {
+                    var s: f64 = x[i * n + j];
+                    for (0..j) |q| s += @as(f64, x[i * n + q]) * u[q * n + j];
+                    try std.testing.expectApproxEqAbs(@as(f64, x0[i * n + j]), s, 1e-3);
+                }
+            }
+        }
+    }
+}
+
+// The unrolled 8x8x8 GEMM kernel assumes 4-lane f64 / 8-lane f32 vectors. On
+// AVX-512 (and SSE/NEON) it used to read past A/B and write past the 8x8 C
+// tile (into the padding or the next rows), so 8x8x8 products were wrong.
+test "blas3 8x8x8 GEMM leaves C padding untouched on every vector width" {
+    const allocator = std.testing.allocator;
+    inline for (.{ f32, f64 }) |R| {
+        const B = Blas3(R);
+        var ws = try B.Workspace.init(allocator, std.testing.io, 1);
+        defer ws.deinit();
+        for ([_]usize{ 8, 11 }) |ld| {
+            for ([_]Trans{ .no, .transpose }) |tb| {
+                for ([_]R{ 0, 1, 0.5 }) |beta| {
+                    const a = try allocator.alloc(R, 8 * ld + 16);
+                    defer allocator.free(a);
+                    const b = try allocator.alloc(R, 8 * ld + 16);
+                    defer allocator.free(b);
+                    const c = try allocator.alloc(R, 8 * ld + 16);
+                    defer allocator.free(c);
+                    const c0 = try allocator.alloc(R, 8 * ld + 16);
+                    defer allocator.free(c0);
+                    for (a, 0..) |*v, i| v.* = @as(R, @floatFromInt((i * 7) % 13)) - 6;
+                    for (b, 0..) |*v, i| v.* = @as(R, @floatFromInt((i * 5) % 11)) - 5;
+                    for (c, 0..) |*v, i| v.* = @as(R, @floatFromInt((i * 3) % 7)) - 3;
+                    @memcpy(c0, c);
+                    try B.gemmRaw(&ws, .no, tb, c.ptr, ld, a.ptr, ld, b.ptr, ld, 8, 8, 8, 1, beta, 1);
+                    for (c, c0, 0..) |got, old, idx| {
+                        const i = idx / ld;
+                        const j = idx % ld;
+                        if (i < 8 and j < 8) {
+                            var s: R = beta * old;
+                            for (0..8) |q| {
+                                const bv = if (tb == .no) b[q * ld + j] else b[j * ld + q];
+                                s += a[i * ld + q] * bv;
+                            }
+                            try std.testing.expectApproxEqAbs(s, got, 1e-3);
+                        } else try std.testing.expectEqual(old, got);
+                    }
+                }
+            }
+        }
+    }
 }
 
 test "blas3 f32 gemm edge" {

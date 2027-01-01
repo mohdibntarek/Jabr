@@ -962,6 +962,220 @@ for (const target of ["frontend", "backend"]) {
     // Hermitian rank-k updates reject a plain transpose of complex data.
     assert.throws(() => jabr.herk(X, { trans: "T" }), /not supported/);
   });
+
+  test(`${target}: trmm/trsm trans flags read the stored triangle`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    // op(A) used to flip the triangle the kernel reads, so transa "T"/"C"
+    // multiplied or solved with the (mostly zero) opposite triangle.
+    const U = [
+      [2, 1, 3],
+      [0, 4, 5],
+      [0, 0, 6],
+    ];
+    const Ut = [
+      [2, 0, 0],
+      [1, 4, 0],
+      [3, 5, 6],
+    ];
+    const X = [
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ];
+    const UtX = [
+      [2, 4],
+      [13, 18],
+      [48, 62],
+    ];
+    const UX = [
+      [20, 26],
+      [37, 46],
+      [30, 36],
+    ];
+    for (const lay of ["rowMajor", "colMajor"]) {
+      const Um = jabr[lay](U);
+      const Xm = jabr[lay](X);
+      closeArray(jabr.BLAS.trmm("L", "U", "T", "N", 1, Um, Xm).toArray(), UtX);
+      closeArray(jabr.BLAS.trmm("L", "U", "C", "N", 1, Um, Xm).toArray(), UtX);
+      closeArray(jabr.trmm(Um.upper(), Xm, { transa: "T" }).toArray(), UtX);
+      closeArray(jabr.trmm(Um, Xm, { uplo: "U", transa: "T" }).toArray(), UtX);
+      closeArray(jabr.BLAS.trsm("L", "U", "T", "N", 1, Um, jabr[lay](UtX)).toArray(), X);
+      closeArray(jabr.trsm(Um.upper(), jabr[lay](UtX), { transa: "T" }).toArray(), X);
+      closeArray(jabr.BLAS.trmm("R", "U", "T", "N", 1, Um, jabr[lay]([[1, 1, 1]])).toArray(), [
+        [6, 9, 6],
+      ]);
+      // uplo names a triangle of a dense view's logical values.
+      const view = jabr[lay](Ut).transpose();
+      closeArray(jabr.trmm(view, Xm, { uplo: "U" }).toArray(), UX);
+      closeArray(jabr.trmm(view, Xm, { uplo: "U", transa: "T" }).toArray(), UtX);
+      closeArray(jabr.trsm(view, jabr[lay](UtX), { uplo: "U", transa: "T" }).toArray(), X);
+      closeArray(
+        jabr.numpy.linalg.solve_triangular(Um, jabr[lay](UtX), { trans: "T" }).toArray(),
+        X,
+      );
+    }
+    // Complex: op "C" conjugates as well as transposes.
+    const c = (re, im) => ({ re, im });
+    const A = jabr.rowMajor(
+      [
+        [c(1, 1), c(2, -1)],
+        [c(0, 0), c(3, 2)],
+      ],
+      { dtype: "c64" },
+    );
+    const x = jabr.rowMajor([[c(1, 0)], [c(0, 1)]], { dtype: "c64" });
+    const got = jabr.trmm(A.upper(), x, { transa: "C" }).toArray().flat();
+    // A^H x = [conj(1+i)*1, conj(2-i)*1 + conj(3+2i)*i] = [1-i, 4+4i]
+    closeArray(
+      got.map((z) => [z.re, z.im]),
+      [
+        [1, -1],
+        [4, 4],
+      ],
+    );
+    // assume_a "sym" is complex symmetric (it was factored as Hermitian).
+    const Sc = jabr.rowMajor(
+      [
+        [c(2, 0), c(1, 1)],
+        [c(1, 1), c(3, 0)],
+      ],
+      { dtype: "c64" },
+    );
+    const bc = jabr.vector([c(1, 0), c(0, 2)], { dtype: "c64" });
+    const want = jabr.numpy.linalg.solve(Sc, bc).toArray();
+    for (const lower of [false, true]) {
+      const got = jabr.numpy.linalg.solve(Sc, bc, { assume_a: "sym", lower }).toArray();
+      closeArray(
+        got.map((z) => [z.re, z.im]),
+        want.map((z) => [z.re, z.im]),
+      );
+    }
+    // BLAS.symm/hemm forwarded their options to a private helper with the
+    // wrong arity and threw a TypeError.
+    const S = jabr.rowMajor([
+      [1, 2],
+      [0, 3],
+    ]);
+    const B = jabr.rowMajor([
+      [1, 0],
+      [0, 1],
+    ]);
+    closeArray(jabr.BLAS.symm("L", "U", 1, S, B).toArray(), [
+      [1, 2],
+      [2, 3],
+    ]);
+    closeArray(jabr.BLAS.hemm("R", "U", 2, S, B).toArray(), [
+      [2, 4],
+      [4, 6],
+    ]);
+  });
+
+  test(`${target}: typed-array dtype conversion and mixed-dtype BLAS`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const B = jabr.BLAS;
+    const c = (re, im) => ({ re, im });
+    // copy: true with a dtype converts values instead of reinterpreting bytes.
+    const w = jabr.rowMajor(new Float32Array([1, 2, 3, 4]), 2, 2, { dtype: "f64", copy: true });
+    assert.equal(w.dtype, "f64");
+    assert.deepEqual(w.toArray(), [
+      [1, 2],
+      [3, 4],
+    ]);
+    const src64 = new Float64Array([1, 2, 3, 4]);
+    const n = jabr.colMajor(src64, 2, 2, { dtype: "f32", copy: true });
+    assert.equal(n.dtype, "f32");
+    assert.deepEqual(n.toArray(), [
+      [1, 3],
+      [2, 4],
+    ]);
+    assert.notEqual(n.storage().buffer, src64.buffer);
+    assert.throws(
+      () => jabr.rowMajor(new Float32Array(3), 2, 2, { dtype: "f64", copy: true }),
+      DimensionMismatch,
+    );
+    // vector/asarray convert a typed array of another element width.
+    const v = jabr.vector(new Float64Array([1, 2]), { dtype: "f32" });
+    assert.ok(v.data instanceof Float32Array);
+    close(B.nrm2(v), Math.sqrt(5), 1e-6);
+    const a = jabr.numpy.asarray(new Float32Array([1, 2]), { dtype: "f64" });
+    assert.ok(a.data instanceof Float64Array);
+    close(B.nrm2(a), Math.sqrt(5), 1e-6);
+    assert.throws(
+      () => jabr.numpy.asarray(new Float32Array([1, 2]), { dtype: "f64", copy: false }),
+      /requires a copy/,
+    );
+    const same = new Float64Array([1, 2]);
+    assert.equal(jabr.numpy.asarray(same, { dtype: "f64" }).data, same); // still zero-copy
+    close(B.dot(new Float64Array([1, 2]), new Float32Array([3, 4])), 11, 1e-6);
+    // swap/rot/axpy update operands in place, so a dtype mismatch is an error.
+    const x = jabr.vector([1, 2]);
+    const y32 = jabr.vector(new Float32Array([3, 4]));
+    assert.throws(
+      () => B.swap(x, y32),
+      (e) => e instanceof InvalidArgument && /swap: y has dtype f32/.test(e.message),
+    );
+    assert.deepEqual(x.toArray(), [1, 2]);
+    assert.throws(() => B.rot(x, y32, 1, 0), InvalidArgument);
+    assert.throws(() => B.axpy(1, x, y32), InvalidArgument);
+    const y64 = jabr.vector([3, 4]);
+    B.swap(x, y64);
+    assert.deepEqual(
+      [x.toArray(), y64.toArray()],
+      [
+        [3, 4],
+        [1, 2],
+      ],
+    );
+    // Level 2 promotes read-only operands to the common dtype.
+    const A = jabr.rowMajor(
+      [
+        [1, 0],
+        [0, 2],
+      ],
+      { dtype: "f64" },
+    );
+    const xc = jabr.vector([c(1, 1), c(0, 0)]);
+    const r = B.symv(A, xc);
+    assert.equal(r.dtype, "c64");
+    assert.deepEqual(r.toArray(), [c(1, 1), c(0, 0)]);
+    const A32 = jabr.rowMajor(
+      [
+        [1, 0],
+        [0, 2],
+      ],
+      { dtype: "f32" },
+    );
+    const r64 = B.symv(A32, jabr.vector([1e39, 0], { dtype: "f64" }));
+    assert.equal(r64.dtype, "f64");
+    assert.deepEqual(r64.toArray(), [1e39, 0]);
+    const G = B.ger(1, jabr.vector(new Float32Array([1, 2])), jabr.vector([1, 1]));
+    assert.equal(G.dtype, "f64");
+    assert.deepEqual(G.toArray(), [
+      [1, 1],
+      [2, 2],
+    ]);
+    const P = jabr.packedSymmetric(
+      [
+        [1, 0],
+        [0, 2],
+      ],
+      { dtype: "f32" },
+    );
+    const sp = B.spmv(1, P, jabr.vector([1e39, 1]));
+    assert.equal(sp.dtype, "f64");
+    assert.deepEqual(sp.toArray(), [1e39, 2]);
+    // In-place level-2 operands must already have the promoted dtype.
+    assert.throws(() => B.trmv(A, jabr.vector([1, 1], { dtype: "f32" })), InvalidArgument);
+    assert.deepEqual(B.trmv(A32, jabr.vector([1, 1])).toArray(), [1, 2]);
+    assert.throws(() => B.syr(A32, 1, jabr.vector([1, 1])), InvalidArgument);
+    assert.throws(() => B.symv(A, xc, { y: jabr.vector([0, 0]) }), InvalidArgument);
+  });
 }
 
 function resetViewTest(S, jabr) {
@@ -1084,6 +1298,25 @@ for (const target of ["frontend", "backend"]) {
     assert.deepEqual(out.toArray(), [
       [7, 10],
       [15, 22],
+    ]);
+    // out= is written directly: its dtype must match the result exactly (no
+    // narrowing f64 into f32), for matrix and vector results alike.
+    const out32 = np.zeros([2, 2], { dtype: "f32" });
+    assert.throws(() => np.matmul(A, A, { out: out32 }), /never casts/);
+    assert.deepEqual(out32.toArray(), [
+      [0, 0],
+      [0, 0],
+    ]);
+    assert.throws(() => np.matmul(A, v, { out: new Float32Array(2) }), /never casts/);
+    const vout = new Float64Array(2);
+    np.matmul(A, v, { out: vout });
+    assert.deepEqual(Array.from(vout), [5, 11]);
+    // A transposed view is a valid destination (written through its layout).
+    const outT = np.zeros([2, 2]);
+    np.matmul(A, A, { out: outT.transpose() });
+    assert.deepEqual(outT.toArray(), [
+      [7, 15],
+      [10, 22],
     ]);
 
     assert.deepEqual(np.dot(A, A).toArray(), [
@@ -1394,6 +1627,29 @@ for (const target of ["frontend", "backend"]) {
       [1, 3],
     ]);
     close(LA.norm(A), Math.sqrt(27), 1e-12);
+    // In-place lmul/rmul: triangular views multiply in place (TRMM); a general
+    // matrix would need a hidden temporary and throws. ldivInto never narrows.
+    const Bm = jabr.rowMajor([
+      [1, 2],
+      [3, 4],
+    ]);
+    assert.throws(() => jabr.lmul(A, Bm), /temporary/);
+    const U = jabr.rowMajor([
+      [2, 1],
+      [0, 3],
+    ]);
+    assert.equal(jabr.lmul(U.upper(), Bm), Bm);
+    assert.deepEqual(Bm.toArray(), [
+      [5, 8],
+      [9, 12],
+    ]);
+    jabr.rmul(Bm, U.upper());
+    assert.deepEqual(Bm.toArray(), [
+      [10, 29],
+      [18, 45],
+    ]);
+    const b32 = jabr.vector(new Float32Array([1, 2]));
+    assert.throws(() => jabr.lu(A).ldivInto(b32), /never narrows/);
     assert.equal(jabr.norm([3, 4]), 5);
     assert.equal(jabr.norm(A, 1), 5);
     assert.equal(LA.dot([1, 2], [3, 4]), 11);

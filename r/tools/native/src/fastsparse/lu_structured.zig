@@ -5392,17 +5392,11 @@ pub fn luScale(allocator: Allocator, m: *const matrices.Mat) !Scaling {
     errdefer allocator.free(C);
     @memset(R, 1.0);
     @memset(C, 1.0);
-    var j: usize = 1;
-    while (j <= n) : (j += 1) {
-        const se = mcolptr(m, j);
-        var s: Real = 0;
-        var p = se[0];
-        while (p < se[1]) : (p += 1) s += @abs(m.nzval[p]);
-        if (s != 0) C[j] = 1.0 / s;
-    }
+    // Row sums first, then the column sums of the row-scaled matrix (Julia
+    // `_lu_scale`), so `R·A·C` has O(1) entries instead of ~1/|A|.
     const rowsum = try luTempArena().alloc(Real, n + 1);
     @memset(rowsum, 0);
-    j = 1;
+    var j: usize = 1;
     while (j <= n) : (j += 1) {
         const se = mcolptr(m, j);
         var p = se[0];
@@ -5410,9 +5404,44 @@ pub fn luScale(allocator: Allocator, m: *const matrices.Mat) !Scaling {
     }
     var i: usize = 1;
     while (i <= n) : (i += 1) {
-        if (rowsum[i] != 0) R[i] = 1.0 / rowsum[i];
+        if (rowsum[i] != 0) R[i] = invScale(rowsum[i]);
+    }
+    j = 1;
+    while (j <= n) : (j += 1) {
+        const se = mcolptr(m, j);
+        var s: Real = 0;
+        var p = se[0];
+        while (p < se[1]) : (p += 1) s += @abs(m.nzval[p]) * R[@intCast(m.rowval[p])];
+        if (s != 0) C[j] = invScale(s);
     }
     return .{ .R = R, .C = C };
+}
+
+/// Scale factor for a positive sum `s`: the power of two `2^-e` with
+/// `s·2^-e ∈ [1, 2)`, its exponent clamped to the finite range (Julia
+/// `_inv_scale`, LAPACK geequb style). A sum that overflowed (entries near
+/// `floatmax`) or a subnormal sum still gives a finite, nonzero, exact factor,
+/// so scaling never rounds and exactly singular matrices stay singular.
+fn invScale(s: Real) Real {
+    const emax: i32 = std.math.floatExponentMax(Real);
+    if (std.math.isNan(s)) return s;
+    if (std.math.isInf(s)) return std.math.ldexp(@as(Real, 1.0), -emax);
+    const e = std.math.ilogb(s);
+    return std.math.ldexp(@as(Real, 1.0), std.math.clamp(-e, -emax, emax));
+}
+
+test "invScale is an exact clamped power of two" {
+    const emax: i32 = std.math.floatExponentMax(Real);
+    const one: Real = 1.0;
+    try std.testing.expectEqual(@as(Real, 0.5), invScale(3.0));
+    try std.testing.expectEqual(one, invScale(1.0));
+    try std.testing.expectEqual(std.math.ldexp(one, -emax), invScale(std.math.inf(Real)));
+    try std.testing.expectEqual(std.math.ldexp(one, -emax), invScale(std.math.floatMax(Real)));
+    try std.testing.expectEqual(std.math.ldexp(one, emax), invScale(std.math.floatTrueMin(Real)));
+    const big = std.math.floatMax(Real) / 4;
+    try std.testing.expect(std.math.isFinite(big * invScale(big)));
+    const tiny = std.math.floatTrueMin(Real) * 8;
+    try std.testing.expect(tiny * invScale(tiny) > 0);
 }
 
 pub fn scaleMatrix(allocator: Allocator, m: *const matrices.Mat, R: []const Real, C: []const Real) !matrices.Mat {

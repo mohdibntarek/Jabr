@@ -342,6 +342,17 @@ function permParity(p: ArrayLike<number>, n: number): number {
   return parity;
 }
 
+// An in-place operand must already have the result dtype: writing a converted
+// result back would narrow it (f64 into f32, complex into real).
+function requireInplaceDtype(have: Dtype, want: Dtype, name: string): void {
+  if (have !== want)
+    throw new InvalidArgument(
+      `${name}: the right-hand side has dtype ${have} but the solution has dtype ${want}; ` +
+        "it is updated in place and Jabr never narrows or converts results. Pass " +
+        `rhs.astype("${want}") (or matching dtypes) and use it`,
+    );
+}
+
 function copyLogicalInto(src: MatrixLike | JabrVector, dst: MatrixLike): void {
   if (isJabrVector(src)) {
     if (dst.cols !== 1 || dst.rows !== src.length) {
@@ -468,6 +479,12 @@ export abstract class DenseFactorization {
   }
 
   ldivInto(rhs: MatrixLike | JabrVector, opts?: OperationOptions): any {
+    if (!isJabrVector(rhs) && !isMatrixLike(rhs))
+      throw new InvalidArgument(
+        "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; " +
+          "use solve() for a new result",
+      );
+    requireInplaceDtype(rhs.dtype, this.dtype, "ldivInto");
     const sol = this.solve(rhs, opts);
     if (isJabrVector(rhs)) {
       if (!isJabrVector(sol)) throw new InvalidArgument("internal: expected vector solution");
@@ -2877,8 +2894,10 @@ export class Jabr implements JabrOwner {
     const ws = this._workspaceHandle(tag, threads, opts.ws);
     const ra = this._coerceResolved(this._resolve(A as MatrixLike), tag);
     const rb = this._coerceResolved(this._resolve(B as MatrixLike), tag);
-    if (C instanceof JabrMatrix && ra.kind === "dense" && rb.kind === "dense") {
-      const cref = C._denseInfo().ref;
+    if (ra.kind === "dense" && rb.kind === "dense") {
+      // A dense destination or transposed dense view is written directly; a
+      // conjugated view or structured destination throws (no hidden copy).
+      const cref = this._outputRef(C, tag);
       this._abi.gemm(
         tag,
         ws,
@@ -2906,13 +2925,25 @@ export class Jabr implements JabrOwner {
     return C;
   }
 
+  // In-place B = A*B (lmul) / B = B*A (rmul) is only defined for triangular A,
+  // computed in place with TRMM. A general A would overwrite B while the
+  // product still reads it, needing a hidden temporary copy: that throws.
+  private _triInplace(A: MatrixLike, B: MatrixLike, side: "L" | "R", name: string, opts: any) {
+    if (!isMatrixLike(A) || !isMatrixLike(B))
+      throw new InvalidArgument(`${name}: A and B must be matrices`);
+    if (this._resolve(A).kind !== "tri")
+      throw new InvalidArgument(
+        `${name}: an in-place product with a general (non-triangular) matrix overwrites an ` +
+          "operand it still reads, so it would need a hidden temporary and Jabr never copies " +
+          "silently. Use mul()/mulInto() with a separate destination, or pass a triangular view",
+      );
+    if (B.rows !== (side === "L" ? A.cols : B.rows) || B.cols !== (side === "R" ? A.rows : B.cols))
+      throw new DimensionMismatch(`${name}: B must have the shape of the product`);
+    return this.trmmInto(A, B, { ...opts, side });
+  }
+
   lmul(A: MatrixLike, B: MatrixLike, opts: OperationOptions = {}): MatrixLike {
-    const result = this.mul(A, B, opts);
-    if (!isMatrixLike(result) || result.rows !== B.rows || result.cols !== B.cols) {
-      throw new DimensionMismatch("lmul: B must have the shape of A*B");
-    }
-    copyLogicalInto(result, B);
-    return B;
+    return this._triInplace(A, B, "L", "lmul", opts);
   }
 
   lmulInto(A: MatrixLike, B: MatrixLike, opts: OperationOptions = {}): MatrixLike {
@@ -2920,12 +2951,7 @@ export class Jabr implements JabrOwner {
   }
 
   rmul(B: MatrixLike, A: MatrixLike, opts: OperationOptions = {}): MatrixLike {
-    const result = this.mul(B, A, opts);
-    if (!isMatrixLike(result) || result.rows !== B.rows || result.cols !== B.cols) {
-      throw new DimensionMismatch("rmul: B must have the shape of B*A");
-    }
-    copyLogicalInto(result, B);
-    return B;
+    return this._triInplace(A, B, "R", "rmul", opts);
   }
 
   rmulInto(B: MatrixLike, A: MatrixLike, opts: OperationOptions = {}): MatrixLike {
@@ -3000,16 +3026,19 @@ export class Jabr implements JabrOwner {
   }
 
   ldivInto(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
+    if (!isJabrVector(B) && !isMatrixLike(B))
+      throw new InvalidArgument(
+        "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; " +
+          "use ldiv() for a new result",
+      );
     const sol = this.ldiv(A, B, opts);
+    requireInplaceDtype(B.dtype, sol.dtype, "ldivInto");
     if (isJabrVector(B)) {
       for (let i = 0; i < B.length; i++) B.set(i, (sol as JabrVector).get(i));
       return B;
     }
-    if (isMatrixLike(B)) {
-      for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
-      return B;
-    }
-    return sol;
+    for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
+    return B;
   }
 
   solve(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
@@ -3396,20 +3425,22 @@ export class Jabr implements JabrOwner {
       opA = triOpCode(ra.tri);
       unitFlag = unitFlag || ra.tri.unit;
       if (trans !== "N") {
+        // The op composes with the view's; the stored triangle the kernel
+        // reads (`upper` of the descriptor, before op) does not change.
         const reqTr = trans === "T" || trans === "C";
         const reqCj = trans === "C";
         opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
-        if (reqTr !== ra.tri.transpose) upper = !upper;
       }
     } else if (ra.kind === "dense") {
       ref = ra.info.ref;
-      upper = upperDefault;
+      // `uplo` names a triangle of the logical (viewed) matrix; a transposed
+      // view stores it as the opposite triangle of its base.
+      upper = upperDefault !== ra.info.transpose;
       opA = denseOpCode(ra.info);
       if (trans !== "N") {
         const reqTr = trans === "T" || trans === "C";
         const reqCj = trans === "C";
         opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
-        if (reqTr !== ra.info.transpose) upper = !upper;
       }
     } else {
       throw new InvalidArgument("trmm requires a triangular or dense operand");
@@ -3446,20 +3477,22 @@ export class Jabr implements JabrOwner {
       opA = triOpCode(ra.tri);
       unitFlag = unitFlag || ra.tri.unit;
       if (trans !== "N") {
+        // The op composes with the view's; the stored triangle the kernel
+        // reads (`upper` of the descriptor, before op) does not change.
         const reqTr = trans === "T" || trans === "C";
         const reqCj = trans === "C";
         opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
-        if (reqTr !== ra.tri.transpose) upper = !upper;
       }
     } else if (ra.kind === "dense") {
       ref = ra.info.ref;
-      upper = upperDefault;
+      // `uplo` names a triangle of the logical (viewed) matrix; a transposed
+      // view stores it as the opposite triangle of its base.
+      upper = upperDefault !== ra.info.transpose;
       opA = denseOpCode(ra.info);
       if (trans !== "N") {
         const reqTr = trans === "T" || trans === "C";
         const reqCj = trans === "C";
         opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
-        if (reqTr !== ra.info.transpose) upper = !upper;
       }
     } else {
       throw new InvalidArgument("trsm requires a triangular or dense operand");

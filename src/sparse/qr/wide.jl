@@ -263,6 +263,7 @@ end
 
 function _rect_solve(F::WideQrFactor, b::AbstractVector; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(b)
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the wide QR factor",
@@ -285,6 +286,7 @@ end
 
 function _rect_solve(F::WideQrFactor, B::AbstractMatrix; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(B)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     T = promote_type(eltype(F), eltype(B))

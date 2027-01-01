@@ -70,8 +70,11 @@ Array-like methods shared by `JabrMatrix`/`JabrVector`: `shape`, `ndim`,
 `matmul` options: `{ alpha = 1, beta = 0, out, threads, ws }`. `alpha`
 scales the product; `beta` and `out` follow `out = alpha * a @ b + beta * out`
 (without `out`, `beta` is ignored). `out` must be a `JabrVector`/`JabrMatrix`
-of the expected shape, is written in place and returned; when its dtype
-differs, values are cast on copy. Third positional argument `out` (a matrix or
+of the expected shape (a `Float64Array`/`Float32Array` is also accepted for
+vector results), is written directly by GEMM/GEMV and returned. Its dtype must
+equal the result dtype exactly: Jabr never casts results (no narrowing of
+`f64` into `f32`), so a mismatch throws `InvalidArgument` before anything is
+written. Third positional argument `out` (a matrix or
 vector) is accepted as shorthand for `{ out }`.
 
 ```js
@@ -104,7 +107,7 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
 
 | Call | Result |
 |---|---|
-| `linalg.solve(a, b, { assume_a, lower, check, threads, ws })` | solves `a @ x = b` for a 1-D vector or 2-D matrix `b`; `assume_a` defaults to general LU, `"pos"`/`"spd"` uses Cholesky, `"sym"`/`"her"` uses LDLᵀ |
+| `linalg.solve(a, b, { assume_a, lower, check, threads, ws })` | solves `a @ x = b` for a 1-D vector or 2-D matrix `b`; `assume_a` defaults to general LU, `"pos"`/`"spd"` uses Cholesky, `"sym"` uses symmetric and `"her"` Hermitian LDLᵀ (reading the `lower` or upper triangle) |
 | `linalg.inv(a, opts?)` | inverse matrix via LU solve |
 | `linalg.det(a, opts?)` | determinant via LU (scalar, `{ re, im }` for complex) |
 | `linalg.slogdet(a, opts?)` | `[sign, logabsdet]`; for a singular matrix returns `[0, -Infinity]` |

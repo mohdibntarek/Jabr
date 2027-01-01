@@ -507,14 +507,16 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
     if (opts.copy === true) {
-      const Ctor = typedArrayFor(dtype);
-      data = new Ctor(required);
-      const src = new (opts.dtype === undefined ? (raw.constructor as any) : Ctor)(
-        raw.buffer,
-        raw.byteOffset,
-        raw.length,
-      );
-      for (let i = 0; i < Math.min(src.length, data.length); i++) data[i] = src[i];
+      // Copy (and convert) the source values component by component. The
+      // source is read through its own element type, so a dtype of another
+      // width converts the numbers instead of reinterpreting the raw bytes.
+      if (raw.length < required) {
+        throw new DimensionMismatch(
+          `${target.constructor.name}: buffer has ${raw.length / components(dtype)} scalar elements, need at least ${required / components(dtype)}`,
+        );
+      }
+      data = new (typedArrayFor(dtype))(required);
+      for (let i = 0; i < required; i++) data[i] = raw[i];
     } else {
       data = ensureTypedArray(dtype, raw, required, target.constructor.name);
     }
@@ -1121,8 +1123,12 @@ export class JabrVector {
         throw new RangeError("vector length must be a non-negative integer");
       data = new (typedArrayFor(dtype))(len * components(dtype));
     } else if (isFlatTypedArray(first)) {
-      data = first;
       dtype = opts.dtype ?? (first instanceof Float32Array ? "f32" : "f64");
+      checkDtype(dtype);
+      // A buffer of the dtype's element width is wrapped zero-copy (complex
+      // data interleaved); an explicit dtype of another width converts the
+      // component values instead of relabelling the buffer.
+      data = typedArrayMatches(dtype, first) ? first : typedArrayFor(dtype).from(first);
       len = args[1] && typeof args[1] === "number" ? args[1] : data.length / components(dtype);
       if (typeof args[1] === "number" && typeof args[2] === "object") Object.assign(opts, args[2]);
       offset = opts.offset ?? 0;

@@ -62,18 +62,31 @@ rejected explicitly.
 
 Operations accept anything that can be converted to a NumPy array:
 
-- **NumPy ndarrays** (including `np.matrix`, views and non-contiguous
-  transposes/slices) — zero-copy whenever the layout has a C ABI descriptor.
-  C-contiguous arrays map to row-major, F-contiguous arrays to column-major;
-  transposes (`A.T`) and unit-inner-stride slices are handled zero-copy.
-  Other layouts are copied internally and, for outputs, copied back.
-- **PyTorch CPU tensors** (`torch.Tensor`) — read through `Tensor.numpy()`
-  (zero-copy for ordinary CPU tensors; gradient/conjugation/negation views and
-  non-CPU tensors are detached/converted). Results are NumPy arrays; use
-  `torch.from_numpy(result)` (zero-copy for CPU) to return to PyTorch.
-- **SciPy sparse matrices/arrays** — densified with `toarray()`; dense results
-  plug straight into `scipy.linalg` and the SciPy BLAS wrappers.
-- **CuPy arrays** — copied to host with `.get()`.
+- **NumPy ndarrays** (including `np.matrix` and views) — always passed to
+  libjabr zero-copy; Jabr never copies a caller array behind your back.
+  A matrix needs unit stride along one axis and a positive whole-element
+  stride along the other that is at least that axis' length (row-major or
+  column-major with a leading dimension): C/F-contiguous arrays, transposes
+  (`A.T`) and slices such as `A[::2, :3]` or `A[:, 1:3]` qualify. A vector
+  may have any nonzero whole-element stride, including negative ones
+  (`x[::-2]`). Layouts the C ABI cannot describe raise `jabr.InvalidArgument`
+  naming the explicit fix: doubly-strided (`A[::2, ::2]`), negative-stride or
+  broadcast matrices and zero-stride vectors (`np.ascontiguousarray(x)`),
+  non-native byte order (`x.astype(x.dtype.newbyteorder('='))`) and
+  misaligned or packed-record fields (`np.ascontiguousarray(x)`). For an
+  operand updated in place, work on the converted array and copy the result
+  back yourself.
+- **PyTorch CPU tensors** (`torch.Tensor`) — viewed through `Tensor.numpy()`
+  without copying (tensors that require grad are detached, which shares
+  storage), so in-place updates reach the tensor. CUDA/other-device tensors
+  raise (`t.cpu()` explicitly), as do lazy conjugate and negative views
+  (`t.resolve_conj()` / `t.resolve_neg()`), since materializing them would
+  copy and silently lose an update. Results are NumPy arrays; use
+  `torch.from_numpy(result)` (zero-copy) to return to PyTorch.
+- **SciPy sparse matrices/arrays** — densified with `toarray()` when passed to
+  a dense operation; dense results plug straight into `scipy.linalg` and the
+  SciPy BLAS wrappers.
+- **CuPy arrays** — rejected (device memory); call `.get()` explicitly.
 - **JAX arrays, Python lists/tuples, `memoryview`, `array.array`, `bytes`** —
   converted with `numpy.asarray`.
 
@@ -81,8 +94,8 @@ Operations accept anything that can be converted to a NumPy array:
 import numpy as np
 import jabr
 
-# Fortran-order, transposed and strided views are fed to Zig without copies
-# when representable by a row/column-major descriptor or vector stride.
+# Fortran-order, transposed and leading-dimension views are fed to Zig without
+# copies; layouts the C ABI cannot describe raise jabr.InvalidArgument.
 F = np.asfortranarray(np.array([[1.0, 2.0], [3.0, 4.0]]))
 assert np.allclose(jabr.matmul(F, F.T), F @ F.T)
 
@@ -90,8 +103,9 @@ assert np.allclose(jabr.matmul(F, F.T), F @ F.T)
 x = np.arange(5.0)[::-1]
 assert np.isclose(jabr.dot(x, x), x @ x)
 
-# NumPy-style out= supports Fortran/strided outputs and casts back safely.
-out = np.zeros((2, 2), dtype=np.float32)
+# out= is written directly: it must have exactly the result dtype (no
+# same_kind casting) and a describable layout such as Fortran order.
+out = np.zeros((2, 2), order="F")
 jabr.matmul(F, F, out=out)
 ```
 

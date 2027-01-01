@@ -10,6 +10,18 @@ export declare class BLAS {
     private ws;
     private vec;
     private mat;
+    /** The dtype an operand has on its own (before any promotion). */
+    private vdt;
+    private mdt;
+    /**
+     * A vector operand BLAS updates in place. Its storage must already hold
+     * `tag` data: a converted copy would leave the caller's vector unchanged, so
+     * a mismatch is an error instead of a silent promotion. (A plain JS array
+     * always gets fresh storage, returned as the result, so it may convert.)
+     */
+    private inplaceVec;
+    /** A matrix operand BLAS updates in place (see inplaceVec). */
+    private inplaceMat;
     private checkVec;
     dotu(x: any, y: any): number | Complex;
     dotc(x: any, y: any): number | Complex;

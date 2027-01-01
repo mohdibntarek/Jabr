@@ -14,6 +14,14 @@ using Jabr: Zig
     @test all(t -> t in Jabr._ZIG_TYPE_TAGS, Jabr._PREF_ZIG_TYPES)
     @test Jabr._normalize_zig_types("all") == collect(Jabr._ZIG_TYPE_TAGS)
     @test Jabr._normalize_zig_types("f32, f64, f32") == ["f32", "f64"]
+    # Same separators as the native `-Dtypes` parser (commas, ASCII whitespace).
+    @test Jabr._normalize_zig_types("F64 f32\n") == ["f32", "f64"]
+    @test Jabr._normalize_zig_types("f32,\r\n\tc64") == ["f32", "c64"]
+    @test_throws ArgumentError Jabr._normalize_zig_types(["f32 f64"])
+    @test_throws ArgumentError Jabr._normalize_zig_types("")
+    # A `libjabr.types` record with an empty spec names every type.
+    @test Jabr._normalize_zig_types(""; empty_all=true) == collect(Jabr._ZIG_TYPE_TAGS)
+    @test Jabr._normalize_zig_types("f64"; empty_all=true) == ["f64"]
     # Canonical order: the same set always names the same build.
     @test Jabr._normalize_zig_types(["c64", "f64", "f32"]) == ["f32", "f64", "c64"]
     @test_throws ArgumentError Jabr._normalize_zig_types(["not-a-type"])
@@ -92,6 +100,8 @@ end
     mktempdir() do d
         lib = Zig._lib_in(d)
         mkpath(dirname(lib))
+        # On Windows the library is in `bin/` but the records are in `lib/`.
+        mkpath(dirname(Zig._types_record(d)))
         @test !Zig._lib_is_fresh(d, ["f64"])
         write(lib, "")
         @test !Zig._lib_is_fresh(d, ["f64"])            # no records
@@ -125,11 +135,14 @@ function run_jabr(
         write(
             joinpath(d, "Project.toml"), "[extras]\nJabr = \"$(Base.PkgId(Jabr).uuid)\"\n"
         )
-        write(joinpath(d, "LocalPreferences.toml"), "[Jabr]\n" * prefs)
+        # Each preference set is a fresh precompile; skip the GEMM workload
+        # there (the main test environment still runs it) unless a test sets it.
+        wl = occursin("precompile_workload", prefs) ? "" : "precompile_workload = false\n"
+        write(joinpath(d, "LocalPreferences.toml"), "[Jabr]\n" * wl * prefs)
         cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`
         e = copy(ENV)
         delete!(e, "JABR_LIB")
-        e["JULIA_LOAD_PATH"] = d * (Sys.iswindows() ? ";" : ":") * "@:@stdlib"
+        e["JULIA_LOAD_PATH"] = join([d, "@", "@stdlib"], Sys.iswindows() ? ";" : ":")
         merge!(e, env)
         out, err = IOBuffer(), IOBuffer()
         ok = success(pipeline(setenv(cmd, e); stdout=out, stderr=err))
@@ -234,6 +247,7 @@ end
             lib = Zig._lib_in(prefix)
             mkpath(dirname(lib))
             cp(Zig.libpath(), lib)
+            mkpath(dirname(Zig._types_record(prefix)))
             write(Zig._types_record(prefix), join(types, ","))
         end
         ok, out, err = run_jabr(

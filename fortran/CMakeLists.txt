@@ -560,6 +560,12 @@ if(JABR_BUILD_TESTS)
   add_executable(jabr_fortran_numpy_test tests/test_numpy.f90)
   target_link_libraries(jabr_fortran_numpy_test PRIVATE jabr_fortran)
   add_test(NAME jabr_fortran_numpy_test COMMAND jabr_fortran_numpy_test)
+  # Undescribable array sections stop with an explicit message (no copy).
+  add_executable(jabr_fortran_layout_error_test tests/test_layout_error.f90)
+  target_link_libraries(jabr_fortran_layout_error_test PRIVATE jabr_fortran)
+  add_test(NAME jabr_fortran_layout_error_test COMMAND jabr_fortran_layout_error_test)
+  set_tests_properties(jabr_fortran_layout_error_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "argument a is an array section.*cannot describe")
 endif()
 
 include(GNUInstallDirs)

@@ -212,6 +212,7 @@ end
 
 function _rect_solve(F::LqFactor, b::AbstractVector; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(b)
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the LQ factor"
@@ -240,6 +241,7 @@ end
 
 function _rect_solve(F::LqFactor, B::AbstractMatrix; parallel=:auto)
     _resolve_serial(parallel, "the sparse solve")
+    Base.require_one_based_indexing(B)
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     T = promote_type(eltype(F), eltype(B))
@@ -281,6 +283,7 @@ function _rect_solve(
 )
     _resolve_serial(parallel, "the sparse solve")
     F = A.parent
+    Base.require_one_based_indexing(b)
     length(b) == F.n || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.n) columns of the LQ factor"
@@ -302,6 +305,7 @@ function _rect_solve(
 )
     _resolve_serial(parallel, "the sparse solve")
     F = A.parent
+    Base.require_one_based_indexing(B)
     size(B, 1) == F.n ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.n)"))
     W = copy(B)

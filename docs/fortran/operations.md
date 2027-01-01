@@ -40,8 +40,11 @@ return factor objects with `success()`/`info()`.
   `copy`, `swap`, `rot`, `rotg`.
 
 Optional scalar, operation (`JABR_OP_N/T/J/C`) and logical-flag arguments take
-natural defaults. `workspace` methods copy assumed-shape arrays into
-contiguous buffers for the C ABI; use one workspace per concurrent caller.
+natural defaults. `workspace` methods pass assumed-shape arrays (including
+column blocks and strided vector sections) to libjabr without copies and
+stop with an explicit message for sections the C ABI cannot describe (see
+[Array sections](matrices.md#array-sections-zero-copy)); use one workspace
+per concurrent caller.
 
 ```fortran
 real(c_double), allocatable :: x(:), y(:)

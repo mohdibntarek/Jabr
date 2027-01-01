@@ -477,45 +477,107 @@ contains
     buf(len(tag)+1:len(tag)+1) = c_null_char
   end function c_string
 
-  subroutine matrix_desc(data, desc)
+  ! Address of one array element (the dummy has TARGET, so the address is
+  ! that of the caller's storage).
+  integer(c_intptr_t) function elem_addr(x) result(addr)
+    real(c_double), target, intent(in) :: x
+    addr = transfer(c_loc(x), 0_c_intptr_t)
+  end function elem_addr
+
+  ! Describe a caller matrix in place (zero copy). `data` is assumed-shape
+  ! without the CONTIGUOUS attribute, so a section such as a(1:m, 2:n) arrives
+  ! as a descriptor of the caller's storage: no copy-in happens. Its element
+  ! strides are read from element addresses. One dimension must have unit
+  ! stride (column-major with leading dimension = column stride, or row-major
+  ! for a pointer with unit column stride); anything else (e.g. a(1:m:2, :),
+  ! or reversed sections) cannot be described by the C ABI and stops with an
+  ! explicit message instead of being copied.
+  subroutine matrix_desc(data, desc, op, what)
     real(c_double), target, intent(in) :: data(:,:)
     type(c_jabr_matrix), intent(out) :: desc
-    desc%rows = int(size(data, 1), c_size_t)
-    desc%cols = int(size(data, 2), c_size_t)
-    desc%ld = desc%rows
+    character(len=*), intent(in), optional :: op, what
+    integer(c_intptr_t) :: base, rs, cs
+    integer(c_intptr_t), parameter :: es = c_sizeof(0.0_c_double)
+    integer(c_size_t) :: rows, cols
+    rows = int(size(data, 1), c_size_t)
+    cols = int(size(data, 2), c_size_t)
+    desc%rows = rows
+    desc%cols = cols
+    desc%ld = max(rows, 1_c_size_t)
     desc%layout = JABR_COL_MAJOR
     if (size(data) == 0) then
       desc%data = c_null_ptr
+      return
+    end if
+    base = elem_addr(data(1, 1))
+    rs = es; cs = int(rows, c_intptr_t) * es
+    if (rows > 1) rs = elem_addr(data(2, 1)) - base
+    if (cols > 1) cs = elem_addr(data(1, 2)) - base
+    desc%data = c_loc(data(1, 1))
+    if (rs == es .and. (cols == 1 .or. (cs > 0 .and. mod(cs, es) == 0 .and. &
+        cs / es >= int(rows, c_intptr_t)))) then
+      desc%layout = JABR_COL_MAJOR
+      desc%ld = max(rows, 1_c_size_t)
+      if (cols > 1) desc%ld = int(cs / es, c_size_t)
+    else if (cs == es .and. (rows == 1 .or. (rs > 0 .and. mod(rs, es) == 0 .and. &
+             rs / es >= int(cols, c_intptr_t)))) then
+      desc%layout = JABR_ROW_MAJOR
+      desc%ld = max(cols, 1_c_size_t)
+      if (rows > 1) desc%ld = int(rs / es, c_size_t)
     else
-      desc%data = c_loc(data(1, 1))
+      call layout_fail(op, what, rs / es, cs / es)
     end if
   end subroutine matrix_desc
 
+  subroutine layout_fail(op, what, rs, cs)
+    character(len=*), intent(in), optional :: op, what
+    integer(c_intptr_t), intent(in) :: rs, cs
+    character(len=64) :: name, arg
+    name = "jabr"; if (present(op)) name = op
+    arg = "matrix"; if (present(what)) arg = what
+    print '(5a,i0,a,i0,a)', "jabr: ", trim(name), ": argument ", trim(arg), &
+      " is an array section with element strides (", rs, ", ", cs, &
+      ") that libjabr cannot describe"
+    print '(a)', "jabr: one dimension must have unit stride and the other a positive " // &
+      "stride >= that extent (e.g. a(1:m, 2:n) is fine; a(1:m:2, :) or reversed " // &
+      "sections are not)."
+    print '(a)', "jabr: Jabr never copies silently; copy the section into a " // &
+      "contiguous array explicitly (tmp = a(...)), pass tmp and copy results back."
+    call fail(trim(name), JABR_INVALID_ARGUMENT)
+  end subroutine layout_fail
+
+  ! Describe a caller vector in place (zero copy): any element stride of an
+  ! array section, including negative ones, maps to the signed `inc`.
   subroutine vector_desc(data, desc)
     real(c_double), target, intent(in) :: data(:)
     type(c_jabr_vector), intent(out) :: desc
-    desc%len = int(size(data), c_size_t)
+    integer(c_intptr_t), parameter :: es = c_sizeof(0.0_c_double)
+    integer(c_intptr_t) :: inc
+    integer :: n
+    n = size(data)
+    desc%len = int(n, c_size_t)
     desc%inc = 1
-    if (size(data) == 0) then
+    if (n == 0) then
       desc%data = c_null_ptr
-    else
-      desc%data = c_loc(data(1))
+      return
+    end if
+    desc%data = c_loc(data(1))
+    if (n > 1) then
+      inc = (elem_addr(data(2)) - elem_addr(data(1))) / es
+      desc%inc = inc
+      ! The C ABI wants the lowest-addressed element for a negative stride.
+      if (inc < 0) desc%data = c_loc(data(n))
     end if
   end subroutine vector_desc
 
-  subroutine copy_target(src, dst)
-    real(c_double), intent(in) :: src(:,:)
-    real(c_double), allocatable, target, intent(out) :: dst(:,:)
-    allocate(dst(size(src, 1), size(src, 2)))
-    dst = src
-  end subroutine copy_target
-
-  subroutine copy_vector(src, dst)
-    real(c_double), intent(in) :: src(:)
-    real(c_double), allocatable, target, intent(out) :: dst(:)
-    allocate(dst(size(src)))
-    dst = src
-  end subroutine copy_vector
+  ! Whether a vector occupies contiguous, ascending storage (for C entry points
+  ! that take a plain pointer, such as the sparse solve).
+  logical function vector_contiguous(data) result(ok)
+    real(c_double), target, intent(in) :: data(:)
+    ok = .true.
+    if (size(data) > 1) ok = elem_addr(data(2)) - elem_addr(data(1)) == &
+      c_sizeof(0.0_c_double)
+  end function vector_contiguous
 
   ! ------------------------------------------------------------------
   ! Level 3 BLAS and high-level workspace API
@@ -523,11 +585,10 @@ contains
 
   subroutine ws_gemm(self, c, a, b, alpha, beta, op_a, op_b, threads)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: c(:,:)
-    real(c_double), intent(in) :: a(:,:), b(:,:)
+    real(c_double), intent(inout), target :: c(:,:)
+    real(c_double), intent(in), target :: a(:,:), b(:,:)
     real(c_double), intent(in), optional :: alpha, beta
     integer, intent(in), optional :: op_a, op_b, threads
-    real(c_double), allocatable, target :: at(:,:), bt(:,:), ct(:,:)
     type(c_jabr_matrix) :: ad, bd, cd
     real(c_double) :: al, be
     integer :: oa, ob, th
@@ -539,22 +600,21 @@ contains
     oa = JABR_OP_N; if (present(op_a)) oa = op_a
     ob = JABR_OP_N; if (present(op_b)) ob = op_b
     th = 1; if (present(threads)) th = threads
-    call copy_target(a, at); call copy_target(b, bt); call copy_target(c, ct)
-    call matrix_desc(at, ad); call matrix_desc(bt, bd); call matrix_desc(ct, cd)
+    call matrix_desc(a, ad, "gemm", "a")
+    call matrix_desc(b, bd, "gemm", "b")
+    call matrix_desc(c, cd, "gemm", "c")
     st = c_gemm(self%ptr, cd, ad, int(oa, c_int), bd, int(ob, c_int), al, be, &
                 int(th, c_size_t))
     call check_status("gemm", st)
-    c = ct
   end subroutine ws_gemm
 
   subroutine ws_gemmt(self, c, a, b, alpha, beta, upper, op_a, op_b, threads)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: c(:,:)
-    real(c_double), intent(in) :: a(:,:), b(:,:)
+    real(c_double), intent(inout), target :: c(:,:)
+    real(c_double), intent(in), target :: a(:,:), b(:,:)
     real(c_double), intent(in), optional :: alpha, beta
     logical, intent(in), optional :: upper
     integer, intent(in), optional :: op_a, op_b, threads
-    real(c_double), allocatable, target :: at(:,:), bt(:,:), ct(:,:)
     type(c_jabr_matrix) :: ad, bd, cd
     real(c_double) :: al, be
     integer :: oa, ob, th, up
@@ -567,23 +627,22 @@ contains
     ob = JABR_OP_N; if (present(op_b)) ob = op_b
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     th = 1; if (present(threads)) th = threads
-    call copy_target(a, at); call copy_target(b, bt); call copy_target(c, ct)
-    call matrix_desc(at, ad); call matrix_desc(bt, bd); call matrix_desc(ct, cd)
+    call matrix_desc(a, ad, "gemmt", "a")
+    call matrix_desc(b, bd, "gemmt", "b")
+    call matrix_desc(c, cd, "gemmt", "c")
     st = c_gemmt(self%ptr, cd, int(up, c_int), ad, int(oa, c_int), bd, &
                  int(ob, c_int), al, be, int(th, c_size_t))
     call check_status("gemmt", st)
-    c = ct
   end subroutine ws_gemmt
 
   subroutine ws_rankk(self, c, a, b, alpha, beta, upper, hermitian, op_a, op_b, threads)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: c(:,:)
-    real(c_double), intent(in) :: a(:,:)
-    real(c_double), intent(in), optional :: b(:,:)
+    real(c_double), intent(inout), target :: c(:,:)
+    real(c_double), intent(in), target :: a(:,:)
+    real(c_double), intent(in), target, optional :: b(:,:)
     real(c_double), intent(in), optional :: alpha, beta
     logical, intent(in), optional :: upper, hermitian
     integer, intent(in), optional :: op_a, op_b, threads
-    real(c_double), allocatable, target :: at(:,:), bt(:,:), ct(:,:)
     type(c_jabr_matrix) :: ad, bd, cd
     real(c_double) :: al, be
     integer :: oa, ob, th, up, herm
@@ -597,11 +656,10 @@ contains
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     herm = 0; if (present(hermitian)) then; if (hermitian) herm = 1; end if
     th = 1; if (present(threads)) th = threads
-    call copy_target(a, at); call copy_target(c, ct)
-    call matrix_desc(at, ad); call matrix_desc(ct, cd)
+    call matrix_desc(a, ad, "rankk", "a")
+    call matrix_desc(c, cd, "rankk", "c")
     if (present(b)) then
-      call copy_target(b, bt)
-      call matrix_desc(bt, bd)
+      call matrix_desc(b, bd, "rankk", "b")
       st = c_rankk(self%ptr, cd, int(up, c_int), int(herm, c_int), ad, &
                    int(oa, c_int), bd, int(ob, c_int), al, be, int(th, c_size_t))
     else
@@ -610,18 +668,16 @@ contains
                         int(th, c_size_t))
     end if
     call check_status("rankk", st)
-    c = ct
   end subroutine ws_rankk
 
   subroutine ws_symm(self, c, a, b, alpha, beta, upper, hermitian, conj_a, op_b, &
                      side_left, threads)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: c(:,:)
-    real(c_double), intent(in) :: a(:,:), b(:,:)
+    real(c_double), intent(inout), target :: c(:,:)
+    real(c_double), intent(in), target :: a(:,:), b(:,:)
     real(c_double), intent(in), optional :: alpha, beta
     logical, intent(in), optional :: upper, hermitian, conj_a, side_left
     integer, intent(in), optional :: op_b, threads
-    real(c_double), allocatable, target :: at(:,:), bt(:,:), ct(:,:)
     type(c_jabr_matrix) :: ad, bd, cd
     real(c_double) :: al, be
     integer :: ob, th, up, herm, ca, sl
@@ -636,23 +692,22 @@ contains
     ca = 0; if (present(conj_a)) then; if (conj_a) ca = 1; end if
     sl = 1; if (present(side_left)) then; if (.not. side_left) sl = 0; end if
     th = 1; if (present(threads)) th = threads
-    call copy_target(a, at); call copy_target(b, bt); call copy_target(c, ct)
-    call matrix_desc(at, ad); call matrix_desc(bt, bd); call matrix_desc(ct, cd)
+    call matrix_desc(a, ad, "symm", "a")
+    call matrix_desc(b, bd, "symm", "b")
+    call matrix_desc(c, cd, "symm", "c")
     st = c_symm(self%ptr, cd, ad, int(up, c_int), int(herm, c_int), &
                 int(ca, c_int), bd, int(ob, c_int), al, be, int(sl, c_int), &
                 int(th, c_size_t))
     call check_status("symm", st)
-    c = ct
   end subroutine ws_symm
 
   subroutine ws_trmm(self, a, x, alpha, upper, op_a, unit, side_left, threads)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
-    real(c_double), intent(inout) :: x(:,:)
+    real(c_double), intent(in), target :: a(:,:)
+    real(c_double), intent(inout), target :: x(:,:)
     real(c_double), intent(in), optional :: alpha
     logical, intent(in), optional :: upper, unit, side_left
     integer, intent(in), optional :: op_a, threads
-    real(c_double), allocatable, target :: at(:,:), xt(:,:)
     type(c_jabr_matrix) :: ad, xd
     real(c_double) :: al
     integer :: oa, th, up, un, sl
@@ -665,22 +720,20 @@ contains
     un = 0; if (present(unit)) then; if (unit) un = 1; end if
     sl = 1; if (present(side_left)) then; if (.not. side_left) sl = 0; end if
     th = 1; if (present(threads)) th = threads
-    call copy_target(a, at); call copy_target(x, xt)
-    call matrix_desc(at, ad); call matrix_desc(xt, xd)
+    call matrix_desc(a, ad, "trmm", "a")
+    call matrix_desc(x, xd, "trmm", "x")
     st = c_trmm(self%ptr, ad, int(up, c_int), int(oa, c_int), int(un, c_int), &
                 xd, al, int(sl, c_int), int(th, c_size_t))
     call check_status("trmm", st)
-    x = xt
   end subroutine ws_trmm
 
   subroutine ws_trsm(self, a, x, alpha, upper, op_a, unit, side_left, threads)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
-    real(c_double), intent(inout) :: x(:,:)
+    real(c_double), intent(in), target :: a(:,:)
+    real(c_double), intent(inout), target :: x(:,:)
     real(c_double), intent(in), optional :: alpha
     logical, intent(in), optional :: upper, unit, side_left
     integer, intent(in), optional :: op_a, threads
-    real(c_double), allocatable, target :: at(:,:), xt(:,:)
     type(c_jabr_matrix) :: ad, xd
     real(c_double) :: al
     integer :: oa, th, up, un, sl
@@ -693,78 +746,72 @@ contains
     un = 0; if (present(unit)) then; if (unit) un = 1; end if
     sl = 1; if (present(side_left)) then; if (.not. side_left) sl = 0; end if
     th = 1; if (present(threads)) th = threads
-    call copy_target(a, at); call copy_target(x, xt)
-    call matrix_desc(at, ad); call matrix_desc(xt, xd)
+    call matrix_desc(a, ad, "trsm", "a")
+    call matrix_desc(x, xd, "trsm", "x")
     st = c_trsm(self%ptr, ad, int(up, c_int), int(oa, c_int), int(un, c_int), &
                 xd, al, int(sl, c_int), int(th, c_size_t))
     call check_status("trsm", st)
-    x = xt
   end subroutine ws_trsm
 
   subroutine ws_dot(self, x, y, out)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: x(:), y(:)
+    real(c_double), intent(in), target :: x(:), y(:)
     real(c_double), intent(out) :: out
-    real(c_double), allocatable, target :: xt(:), yt(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "dot")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_dotu(xd, yd, out)
     call check_status("dot", st)
   end subroutine ws_dot
 
   subroutine ws_dotc(self, x, y, out)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: x(:), y(:)
+    real(c_double), intent(in), target :: x(:), y(:)
     real(c_double), intent(out) :: out
-    real(c_double), allocatable, target :: xt(:), yt(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "dotc")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_dotc(xd, yd, out)
     call check_status("dotc", st)
   end subroutine ws_dotc
 
   subroutine ws_nrm2(self, x, out)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: x(:)
+    real(c_double), intent(in), target :: x(:)
     real(c_double), intent(out) :: out
-    real(c_double), allocatable, target :: xt(:)
     type(c_jabr_vector) :: xd
     integer(c_int) :: st
     call require_open(self, "nrm2")
-    call copy_vector(x, xt); call vector_desc(xt, xd)
+    call vector_desc(x, xd)
     st = c_nrm2(xd, out)
     call check_status("nrm2", st)
   end subroutine ws_nrm2
 
   subroutine ws_asum(self, x, out)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: x(:)
+    real(c_double), intent(in), target :: x(:)
     real(c_double), intent(out) :: out
-    real(c_double), allocatable, target :: xt(:)
     type(c_jabr_vector) :: xd
     integer(c_int) :: st
     call require_open(self, "asum")
-    call copy_vector(x, xt); call vector_desc(xt, xd)
+    call vector_desc(x, xd)
     st = c_asum(xd, out)
     call check_status("asum", st)
   end subroutine ws_asum
 
   subroutine ws_iamax(self, x, out)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: x(:)
+    real(c_double), intent(in), target :: x(:)
     integer, intent(out) :: out
-    real(c_double), allocatable, target :: xt(:)
     type(c_jabr_vector) :: xd
     integer(c_size_t) :: tmp
     integer(c_int) :: st
     call require_open(self, "iamax")
-    call copy_vector(x, xt); call vector_desc(xt, xd)
+    call vector_desc(x, xd)
     st = c_iamax(xd, tmp)
     call check_status("iamax", st)
     out = int(tmp)
@@ -772,90 +819,78 @@ contains
 
   subroutine ws_axpy(self, alpha, x, y)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: alpha, x(:)
-    real(c_double), intent(inout) :: y(:)
-    real(c_double), allocatable, target :: xt(:), yt(:)
+    real(c_double), intent(in), target :: alpha, x(:)
+    real(c_double), intent(inout), target :: y(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "axpy")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_axpy(alpha, xd, yd)
     call check_status("axpy", st)
-    y = yt
   end subroutine ws_axpy
 
   subroutine ws_axpby(self, alpha, x, beta, y)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: alpha, beta, x(:)
-    real(c_double), intent(inout) :: y(:)
-    real(c_double), allocatable, target :: xt(:), yt(:)
+    real(c_double), intent(in), target :: alpha, beta, x(:)
+    real(c_double), intent(inout), target :: y(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "axpby")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_axpby(alpha, xd, beta, yd)
     call check_status("axpby", st)
-    y = yt
   end subroutine ws_axpby
 
   subroutine ws_scal(self, alpha, x)
     class(workspace), intent(in) :: self
     real(c_double), intent(in) :: alpha
-    real(c_double), intent(inout) :: x(:)
-    real(c_double), allocatable, target :: xt(:)
+    real(c_double), intent(inout), target :: x(:)
     type(c_jabr_vector) :: xd
     integer(c_int) :: st
     call require_open(self, "scal")
-    call copy_vector(x, xt); call vector_desc(xt, xd)
+    call vector_desc(x, xd)
     st = c_scal(alpha, xd)
     call check_status("scal", st)
-    x = xt
   end subroutine ws_scal
 
   subroutine ws_copy(self, x, y)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: x(:)
-    real(c_double), intent(inout) :: y(:)
-    real(c_double), allocatable, target :: xt(:), yt(:)
+    real(c_double), intent(in), target :: x(:)
+    real(c_double), intent(inout), target :: y(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "copy")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_copy(xd, yd)
     call check_status("copy", st)
-    y = yt
   end subroutine ws_copy
 
   subroutine ws_swap(self, x, y)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: x(:), y(:)
-    real(c_double), allocatable, target :: xt(:), yt(:)
+    real(c_double), intent(inout), target :: x(:), y(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "swap")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_swap(xd, yd)
     call check_status("swap", st)
-    x = xt; y = yt
   end subroutine ws_swap
 
   subroutine ws_rot(self, x, y, c, s)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: x(:), y(:)
+    real(c_double), intent(inout), target :: x(:), y(:)
     real(c_double), intent(in) :: c, s
-    real(c_double), allocatable, target :: xt(:), yt(:)
     type(c_jabr_vector) :: xd, yd
     integer(c_int) :: st
     call require_open(self, "rot")
-    call copy_vector(x, xt); call copy_vector(y, yt)
-    call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_rot(xd, yd, c, s)
     call check_status("rot", st)
-    x = xt; y = yt
   end subroutine ws_rot
 
   subroutine ws_rotg(self, a, b, c, s)
@@ -871,11 +906,10 @@ contains
 
   subroutine ws_gemv(self, a, x, y, alpha, beta, op_a)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:), x(:)
-    real(c_double), intent(inout) :: y(:)
+    real(c_double), intent(in), target :: a(:,:), x(:)
+    real(c_double), intent(inout), target :: y(:)
     real(c_double), intent(in), optional :: alpha, beta
     integer, intent(in), optional :: op_a
-    real(c_double), allocatable, target :: at(:,:), xt(:), yt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd, yd
     real(c_double) :: al, be
@@ -885,20 +919,19 @@ contains
     al = 1.0_c_double; if (present(alpha)) al = alpha
     be = 0.0_c_double; if (present(beta)) be = beta
     oa = JABR_OP_N; if (present(op_a)) oa = op_a
-    call copy_target(a, at); call copy_vector(x, xt); call copy_vector(y, yt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call matrix_desc(a, ad, "gemv", "a")
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_gemv(ad, int(oa, c_int), xd, yd, al, be)
     call check_status("gemv", st)
-    y = yt
   end subroutine ws_gemv
 
   subroutine ws_symv(self, a, x, y, alpha, beta, upper, hermitian, conj_a)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:), x(:)
-    real(c_double), intent(inout) :: y(:)
+    real(c_double), intent(in), target :: a(:,:), x(:)
+    real(c_double), intent(inout), target :: y(:)
     real(c_double), intent(in), optional :: alpha, beta
     logical, intent(in), optional :: upper, hermitian, conj_a
-    real(c_double), allocatable, target :: at(:,:), xt(:), yt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd, yd
     real(c_double) :: al, be
@@ -910,20 +943,19 @@ contains
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     herm = 0; if (present(hermitian)) then; if (hermitian) herm = 1; end if
     ca = 0; if (present(conj_a)) then; if (conj_a) ca = 1; end if
-    call copy_target(a, at); call copy_vector(x, xt); call copy_vector(y, yt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call matrix_desc(a, ad, "symv", "a")
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_symv(ad, int(up, c_int), int(herm, c_int), int(ca, c_int), xd, yd, al, be)
     call check_status("symv", st)
-    y = yt
   end subroutine ws_symv
 
   subroutine ws_trmv(self, a, x, upper, op_a, unit)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
-    real(c_double), intent(inout) :: x(:)
+    real(c_double), intent(in), target :: a(:,:)
+    real(c_double), intent(inout), target :: x(:)
     logical, intent(in), optional :: upper, unit
     integer, intent(in), optional :: op_a
-    real(c_double), allocatable, target :: at(:,:), xt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd
     integer :: up, oa, un
@@ -932,20 +964,18 @@ contains
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     oa = JABR_OP_N; if (present(op_a)) oa = op_a
     un = 0; if (present(unit)) then; if (unit) un = 1; end if
-    call copy_target(a, at); call copy_vector(x, xt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd)
+    call matrix_desc(a, ad, "trmv", "a")
+    call vector_desc(x, xd)
     st = c_trmv(ad, int(up, c_int), int(oa, c_int), int(un, c_int), xd)
     call check_status("trmv", st)
-    x = xt
   end subroutine ws_trmv
 
   subroutine ws_trsv(self, a, x, upper, op_a, unit)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
-    real(c_double), intent(inout) :: x(:)
+    real(c_double), intent(in), target :: a(:,:)
+    real(c_double), intent(inout), target :: x(:)
     logical, intent(in), optional :: upper, unit
     integer, intent(in), optional :: op_a
-    real(c_double), allocatable, target :: at(:,:), xt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd
     integer :: up, oa, un
@@ -954,20 +984,18 @@ contains
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     oa = JABR_OP_N; if (present(op_a)) oa = op_a
     un = 0; if (present(unit)) then; if (unit) un = 1; end if
-    call copy_target(a, at); call copy_vector(x, xt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd)
+    call matrix_desc(a, ad, "trsv", "a")
+    call vector_desc(x, xd)
     st = c_trsv(ad, int(up, c_int), int(oa, c_int), int(un, c_int), xd)
     call check_status("trsv", st)
-    x = xt
   end subroutine ws_trsv
 
   subroutine ws_ger(self, a, x, y, alpha, conj_y)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: a(:,:)
-    real(c_double), intent(in) :: x(:), y(:)
+    real(c_double), intent(inout), target :: a(:,:)
+    real(c_double), intent(in), target :: x(:), y(:)
     real(c_double), intent(in), optional :: alpha
     logical, intent(in), optional :: conj_y
-    real(c_double), allocatable, target :: at(:,:), xt(:), yt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd, yd
     real(c_double) :: al
@@ -976,20 +1004,19 @@ contains
     call require_open(self, "ger")
     al = 1.0_c_double; if (present(alpha)) al = alpha
     cy = 0; if (present(conj_y)) then; if (conj_y) cy = 1; end if
-    call copy_target(a, at); call copy_vector(x, xt); call copy_vector(y, yt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call matrix_desc(a, ad, "ger", "a")
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_ger(ad, xd, yd, al, int(cy, c_int))
     call check_status("ger", st)
-    a = at
   end subroutine ws_ger
 
   subroutine ws_syr(self, a, x, alpha, upper, hermitian)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: a(:,:)
-    real(c_double), intent(in) :: x(:)
+    real(c_double), intent(inout), target :: a(:,:)
+    real(c_double), intent(in), target :: x(:)
     real(c_double), intent(in), optional :: alpha
     logical, intent(in), optional :: upper, hermitian
-    real(c_double), allocatable, target :: at(:,:), xt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd
     real(c_double) :: al
@@ -999,20 +1026,18 @@ contains
     al = 1.0_c_double; if (present(alpha)) al = alpha
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     herm = 0; if (present(hermitian)) then; if (hermitian) herm = 1; end if
-    call copy_target(a, at); call copy_vector(x, xt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd)
+    call matrix_desc(a, ad, "syr", "a")
+    call vector_desc(x, xd)
     st = c_syr(ad, int(up, c_int), int(herm, c_int), xd, al)
     call check_status("syr", st)
-    a = at
   end subroutine ws_syr
 
   subroutine ws_syr2(self, a, x, y, alpha, upper, hermitian)
     class(workspace), intent(in) :: self
-    real(c_double), intent(inout) :: a(:,:)
-    real(c_double), intent(in) :: x(:), y(:)
+    real(c_double), intent(inout), target :: a(:,:)
+    real(c_double), intent(in), target :: x(:), y(:)
     real(c_double), intent(in), optional :: alpha
     logical, intent(in), optional :: upper, hermitian
-    real(c_double), allocatable, target :: at(:,:), xt(:), yt(:)
     type(c_jabr_matrix) :: ad
     type(c_jabr_vector) :: xd, yd
     real(c_double) :: al
@@ -1022,11 +1047,11 @@ contains
     al = 1.0_c_double; if (present(alpha)) al = alpha
     up = 1; if (present(upper)) then; if (.not. upper) up = 0; end if
     herm = 0; if (present(hermitian)) then; if (hermitian) herm = 1; end if
-    call copy_target(a, at); call copy_vector(x, xt); call copy_vector(y, yt)
-    call matrix_desc(at, ad); call vector_desc(xt, xd); call vector_desc(yt, yd)
+    call matrix_desc(a, ad, "syr2", "a")
+    call vector_desc(x, xd)
+    call vector_desc(y, yd)
     st = c_syr2(ad, int(up, c_int), int(herm, c_int), xd, yd, al)
     call check_status("syr2", st)
-    a = at
   end subroutine ws_syr2
 
   function ws_mul(self, a, b) result(c)
@@ -1040,9 +1065,10 @@ contains
 
   function ws_cholesky(self, a) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     type(cholesky_factor) :: f
-    real(c_double), allocatable, target :: at(:,:), raw(:,:)
+
+    real(c_double), allocatable, target :: raw(:,:)
     type(c_jabr_matrix) :: ad, fd
     integer :: n
     integer(c_size_t) :: info
@@ -1058,10 +1084,10 @@ contains
       f%factor = 0.0_c_double
       return
     end if
-    call copy_target(a, at)
     allocate(raw(n, n))
     raw = 0.0_c_double
-    call matrix_desc(at, ad); call matrix_desc(raw, fd)
+    call matrix_desc(a, ad, "cholesky", "a")
+    call matrix_desc(raw, fd)
     st = c_cholesky(self%ptr, ad, fd, 1_c_int, 1_c_int, 1_c_int, &
                     1_c_size_t, info)
     f%raw_status = st
@@ -1071,7 +1097,7 @@ contains
 
   function ws_lu(self, a, check) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     !> With check = .false. a singular matrix is factored to completion and
     !> reported through info() instead of status JABR_SINGULAR. Either way the
     !> factor is complete, so det() of a singular matrix is 0 (or NaN when a
@@ -1079,7 +1105,8 @@ contains
     logical, intent(in), optional :: check
     type(lu_factor) :: f
     integer(c_int) :: check_flag
-    real(c_double), allocatable, target :: at(:,:), raw(:,:)
+
+    real(c_double), allocatable, target :: raw(:,:)
     integer(c_size_t), allocatable :: cpiv(:)
     type(c_jabr_matrix) :: ad, od
     integer :: m, n, k, i, q
@@ -1096,11 +1123,11 @@ contains
     do i = 1, m
       f%perm(i) = i - 1
     end do
-    call copy_target(a, at)
     allocate(raw(m, n), cpiv(max(1, k)))
     raw = 0.0_c_double
     cpiv = 0
-    call matrix_desc(at, ad); call matrix_desc(raw, od)
+    call matrix_desc(a, ad, "lu", "a")
+    call matrix_desc(raw, od)
     check_flag = 1_c_int
     if (present(check)) then
       if (.not. check) check_flag = 0_c_int
@@ -1126,10 +1153,11 @@ contains
 
   function ws_qr(self, a, pivot) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     logical, intent(in), optional :: pivot
     type(qr_factor) :: f
-    real(c_double), allocatable, target :: at(:,:), raw(:,:), ctau(:)
+
+    real(c_double), allocatable, target :: raw(:,:), ctau(:)
     integer(c_size_t), allocatable :: cpiv(:)
     type(c_jabr_matrix) :: ad, od
     integer :: m, n, k, i
@@ -1143,10 +1171,10 @@ contains
     f%m = m; f%n = n; f%pivoted = piv
     allocate(f%factor(max(1, m), max(1, n)), f%tau(max(1, k)), f%piv(max(1, n)))
     f%factor = 0.0_c_double; f%tau = 0.0_c_double; f%piv = 0
-    call copy_target(a, at)
     allocate(raw(m, n), ctau(max(1, k)), cpiv(max(1, n)))
     raw = 0.0_c_double; ctau = 0.0_c_double; cpiv = 0
-    call matrix_desc(at, ad); call matrix_desc(raw, od)
+    call matrix_desc(a, ad, "qr", "a")
+    call matrix_desc(raw, od)
     st = c_qr(self%ptr, ad, od, ctau, cpiv, merge(1_c_int, 0_c_int, piv), &
               1_c_size_t, info)
     f%raw_status = st
@@ -1162,10 +1190,11 @@ contains
 
   function ws_ldlt(self, a, unpivoted) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     logical, intent(in), optional :: unpivoted
     type(ldlt_factor) :: f
-    real(c_double), allocatable, target :: at(:,:), lraw(:,:), draw(:,:)
+
+    real(c_double), allocatable, target :: lraw(:,:), draw(:,:)
     integer(c_size_t), allocatable :: cperm(:)
     integer(c_signed_char), allocatable :: cblock(:)
     type(c_jabr_matrix) :: ad, ld, dd
@@ -1186,10 +1215,11 @@ contains
       f%raw_status = JABR_DIMENSION_MISMATCH
       return
     end if
-    call copy_target(a, at)
     allocate(lraw(n, n), draw(n, n), cperm(max(1, n)), cblock(max(1, n)))
     lraw = 0.0_c_double; draw = 0.0_c_double; cperm = 0; cblock = 0
-    call matrix_desc(at, ad); call matrix_desc(lraw, ld); call matrix_desc(draw, dd)
+    call matrix_desc(a, ad, "ldlt", "a")
+    call matrix_desc(lraw, ld)
+    call matrix_desc(draw, dd)
     if (unpiv) then
       st = c_ldlt_unpivoted(self%ptr, ad, ld, dd, cperm, cblock, 1_c_int, &
                             0_c_int, 1_c_int, 1_c_size_t, info)
@@ -1226,10 +1256,11 @@ contains
   ! `vectors = .false.` computes eigenvalues only.
   function ws_eigen_sym(self, a, lower, vectors) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     logical, intent(in), optional :: lower, vectors
     type(sym_eigen_factor) :: f
-    real(c_double), allocatable, target :: at(:,:), vraw(:,:)
+
+    real(c_double), allocatable, target :: vraw(:,:)
     type(c_jabr_matrix), target :: ad, vd
     type(c_ptr) :: vp
     integer :: n
@@ -1247,8 +1278,7 @@ contains
       f%raw_status = JABR_DIMENSION_MISMATCH
       return
     end if
-    call copy_target(a, at)
-    call matrix_desc(at, ad)
+    call matrix_desc(a, ad, "eigen_sym", "a")
     vp = c_null_ptr
     if (f%has_vectors) then
       allocate(vraw(n, n))
@@ -1265,10 +1295,9 @@ contains
   ! General eigendecomposition with complex eigenvalues and eigenvectors.
   function ws_eigen(self, a, vectors) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     logical, intent(in), optional :: vectors
     type(eigen_factor) :: f
-    real(c_double), allocatable, target :: at(:,:)
     complex(c_double_complex), allocatable, target :: vraw(:,:)
     type(c_jabr_matrix), target :: ad, vd
     type(c_ptr) :: vp
@@ -1285,8 +1314,7 @@ contains
       f%raw_status = JABR_DIMENSION_MISMATCH
       return
     end if
-    call copy_target(a, at)
-    call matrix_desc(at, ad)
+    call matrix_desc(a, ad, "eigen", "a")
     vp = c_null_ptr
     if (f%has_vectors) then
       allocate(vraw(n, n))
@@ -1306,10 +1334,11 @@ contains
   ! `vectors = .false.`.
   function ws_svd(self, a, full, vectors) result(f)
     class(workspace), intent(in) :: self
-    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), target :: a(:,:)
     logical, intent(in), optional :: full, vectors
     type(svd_factor) :: f
-    real(c_double), allocatable, target :: at(:,:), uraw(:,:), vraw(:,:)
+
+    real(c_double), allocatable, target :: uraw(:,:), vraw(:,:)
     type(c_jabr_matrix), target :: ad, ud, vd
     type(c_ptr) :: up, vp
     integer :: m, n, k
@@ -1322,13 +1351,13 @@ contains
     f%m = m; f%n = n
     allocate(f%s_data(k))
     f%s_data = 0.0_c_double
-    call copy_target(a, at)
-    call matrix_desc(at, ad)
+    call matrix_desc(a, ad, "svd", "a")
     up = c_null_ptr; vp = c_null_ptr
     if (f%has_vectors) then
       allocate(uraw(m, merge(m, k, f%is_full)), vraw(merge(n, k, f%is_full), n))
       uraw = 0.0_c_double; vraw = 0.0_c_double
-      call matrix_desc(uraw, ud); call matrix_desc(vraw, vd)
+      call matrix_desc(uraw, ud)
+      call matrix_desc(vraw, vd)
       up = c_loc(ud); vp = c_loc(vd)
     end if
     f%raw_status = c_svd(self%ptr, ad, up, f%s_data, vp, merge(1_c_int, 0_c_int, f%is_full), &
@@ -2768,40 +2797,47 @@ contains
     if (associated(self%handle)) live = c_associated(self%handle%p)
   end function sparse_live
 
+  ! Solve into `x` (length cols) without copying: the sparse solve entry point
+  ! takes plain pointers, so `b` must be contiguous (an array section with a
+  ! stride stops with an explicit message rather than being copied in).
+  subroutine sparse_solve_into(self, b, x)
+    class(sparse_factor), intent(in) :: self
+    real(c_double), intent(in), target :: b(:)
+    real(c_double), intent(inout), target :: x(:)
+    integer(c_int) :: st
+    if (size(b) /= self%rows) call fail("sparse.solve", JABR_DIMENSION_MISMATCH)
+    if (self%cols == 0) return
+    if (.not. vector_contiguous(b)) then
+      print '(a)', "jabr: sparse.solve: the right-hand side is a strided array section, " // &
+        "but the sparse solve ABI takes contiguous vectors and Jabr never copies " // &
+        "silently; pass a contiguous array (e.g. tmp = b(...))."
+      call fail("sparse.solve", JABR_INVALID_ARGUMENT)
+    end if
+    st = c_sparse_solve(self%handle%p, b, x)
+    call check_status("sparse.solve", st)
+  end subroutine sparse_solve_into
+
   function sparse_solve_vec(self, b) result(x)
     class(sparse_factor), intent(in) :: self
-    real(c_double), intent(in) :: b(:)
-    real(c_double), allocatable :: x(:)
-    real(c_double), allocatable, target :: bt(:), xt(:)
-    integer(c_int) :: st
+    real(c_double), intent(in), target :: b(:)
+    real(c_double), allocatable, target :: x(:)
 
     call require_sparse_success(self, "sparse.solve")
-    if (size(b) /= self%rows) call fail("sparse.solve", JABR_DIMENSION_MISMATCH)
     allocate(x(self%cols))
-    if (self%cols == 0) return
-    allocate(bt(max(1, self%rows)), xt(max(1, self%cols)))
-    bt = 0.0_c_double
-    xt = 0.0_c_double
-    if (self%rows > 0) bt(1:self%rows) = b
-    st = c_sparse_solve(self%handle%p, bt, xt)
-    call check_status("sparse.solve", st)
-    x = xt(1:self%cols)
+    call sparse_solve_into(self, b, x)
   end function sparse_solve_vec
 
   function sparse_solve_mat(self, b) result(x)
     class(sparse_factor), intent(in) :: self
-    real(c_double), intent(in) :: b(:,:)
-    real(c_double), allocatable :: x(:,:), col(:)
-    integer :: i, j
+    real(c_double), intent(in), target :: b(:,:)
+    real(c_double), allocatable, target :: x(:,:)
+    integer :: j
 
     call require_sparse_success(self, "sparse.solve")
     if (size(b, 1) /= self%rows) call fail("sparse.solve", JABR_DIMENSION_MISMATCH)
     allocate(x(self%cols, size(b, 2)))
     do j = 1, size(b, 2)
-      col = self%solve_vec(b(:, j))
-      do i = 1, self%cols
-        x(i, j) = col(i)
-      end do
+      call sparse_solve_into(self, b(:, j), x(:, j))
     end do
   end function sparse_solve_mat
 

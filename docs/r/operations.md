@@ -14,7 +14,7 @@ namespace in [NumPy-style API](numpy.md).
 |---|---|
 | `jabr_mul(A, B, alpha = 1)` | Scaled matrix/vector product, including matrix-matrix, matrix-vector, vector-matrix and vector-vector forms. |
 | `jabr_transpose(A)`, `jabr_adjoint(A)` | Transpose / conjugate transpose copies. |
-| `jabr_ldiv(A, B, assume_a = "gen", lower = FALSE, check = TRUE, threads = NULL, workspace = NULL)` | Solve `A X = B` (Julia `ldiv` style); accepts a matrix or factor; `assume_a = "pos"`/`"spd"` uses Cholesky, `"sym"`/`"herm"` uses LDLT. |
+| `jabr_ldiv(A, B, assume_a = "gen", lower = FALSE, check = TRUE, threads = NULL, workspace = NULL)` | Solve `A X = B` (Julia `ldiv` style); accepts a matrix or factor; `assume_a = "pos"`/`"spd"` uses Cholesky, `"sym"` uses symmetric LDLT and `"herm"` Hermitian LDLT (they differ only for complex `A`). |
 | `jabr_rdiv(B, A, check = TRUE, threads = NULL, workspace = NULL)` | Solve `X A = B` (Julia `rdiv` style); requires a matrix `B`. |
 | `jabr_inv(A, assume_a = "gen", lower = FALSE, check = TRUE, threads = NULL, workspace = NULL)` | Inverse via solve. |
 | `jabr_det(A, check = TRUE, threads = NULL, workspace = NULL)` | Determinant of a square matrix or factor. |

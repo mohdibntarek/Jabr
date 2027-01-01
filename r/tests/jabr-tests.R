@@ -275,6 +275,20 @@ check("ldiv pos", {
   sol <- jabr_ldiv(M, b, assume_a = "pos")
   same(ref_mul(M, matrix(sol, ncol = 1)), matrix(b, ncol = 1))
 })
+check("ldiv assume_a sym is complex symmetric", {
+  # "sym" factored a complex symmetric matrix as Hermitian.
+  S <- matrix(c(2, 1 + 1i, 1 + 1i, 3), 2)
+  H <- matrix(c(2, 1 - 1i, 1 + 1i, 3), 2)
+  rhs <- c(1, 2i)
+  ok <- TRUE
+  for (lower in c(FALSE, TRUE)) {
+    xs <- jabr_ldiv(S, rhs, assume_a = "sym", lower = lower)
+    xh <- jabr_ldiv(H, rhs, assume_a = "herm", lower = lower)
+    ok <- ok && same(ref_mul(S, matrix(xs, ncol = 1)), matrix(rhs, ncol = 1)) &&
+      same(ref_mul(H, matrix(xh, ncol = 1)), matrix(rhs, ncol = 1))
+  }
+  ok && same(ref_mul(S, jabr_inv(S, assume_a = "sym")), diag(2))
+})
 check("rdiv", {
   B <- matrix(c(1, 2, 3, 4), 2, 2)
   sol <- jabr_rdiv(B, M)

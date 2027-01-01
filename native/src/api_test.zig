@@ -732,3 +732,27 @@ test "packed and strided shape arithmetic reports overflow" {
     var y = [_]f64{ 0, 0 };
     try testing.expectError(error.DimensionMismatch, V.gemv(band, false, false, jabr.vector(@as([]const f64, &x)), 1, 0, jabr.vector(&y)));
 }
+
+test "ergonomic factorizations: failed LU/LDLT factors refuse solve and undefined det" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+    // Singular: the second column is twice the first.
+    var s_buf = [_]f64{ 1, 2, 2, 4 };
+    const Sm = try jabr.colMajor(&s_buf, 2, 2);
+    const Fl = try ws.lu(al, Sm, .{ .check = false });
+    defer Fl.free(al);
+    try testing.expect(!Fl.issuccess());
+    var b_buf = [_]f64{ 1, 2 };
+    try testing.expectError(error.Singular, Fl.solve(&ws, al, jabr.vector(&b_buf), .{}));
+    try testing.expectEqual(@as(f64, 0), try Fl.det());
+    // Nonsingular but with a zero leading pivot: the unpivoted LDLT fails,
+    // so its D does not give the determinant (-1) and the solve is refused.
+    var h_buf = [_]f64{ 0, 1, 1, 0 };
+    const Hm = try jabr.colMajor(&h_buf, 2, 2);
+    const Fu = try ws.ldlt(al, Hm, .{ .pivot = false, .check = false });
+    defer Fu.free(al);
+    try testing.expect(!Fu.issuccess());
+    try testing.expectError(error.Singular, Fu.det());
+    try testing.expectError(error.Singular, Fu.solve(&ws, al, jabr.vector(&b_buf), .{}));
+}

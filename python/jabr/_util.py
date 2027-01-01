@@ -14,6 +14,44 @@ from ._lib import (
     normalize_dtype,
 )
 from ._array import asarray, result_array, to_numpy
+from ._errors import InvalidArgument
+
+
+def has_caller_storage(value, orig):
+    """Whether ``value`` owns storage an in-place update must reach.
+
+    A writable ndarray (or an object NumPy views without copying, such as a
+    CPU tensor or memoryview) is updated in place; lists, tuples and read-only
+    arrays have no caller storage to update, so a new result is returned.
+    """
+    return (
+        isinstance(orig, np.ndarray)
+        and orig.flags.writeable
+        and not isinstance(value, (list, tuple))
+    )
+
+
+def inplace_dtype_error(name, what, orig, dtype):
+    dtype = np.dtype(dtype)
+    have = orig.dtype if orig.dtype.isnative else f"non-native {orig.dtype}"
+    return InvalidArgument(
+        f"{name}: {what} has dtype {have} but the operation works in {dtype} "
+        f"(promoted from the other operands, alpha/beta or dtype=); {what} is "
+        "updated in place, so it cannot be converted without losing the update "
+        f"or narrowing the result. Pass {what}.astype({dtype.name!r}) (or "
+        "matching operand dtypes) and use the returned array"
+    )
+
+
+def check_inplace_dtype(value, dtype, name, what):
+    """Raise unless an in-place operand with caller storage has ``dtype``."""
+    orig = to_numpy(value)
+    if orig is None:
+        return
+    if has_caller_storage(value, orig) and (
+        orig.dtype != np.dtype(dtype) or not orig.dtype.isnative
+    ):
+        raise inplace_dtype_error(name, what, orig, dtype)
 
 
 def parse_uplo(value):
@@ -151,3 +189,52 @@ def _copy_back_rhs(original, work, rows):
     else:
         raise ValueError("right-hand side must be a vector or a 2-D matrix")
     return original
+
+
+def _overlaps(a, b):
+    b = to_numpy(b)
+    return b is not None and isinstance(b, np.ndarray) and np.shares_memory(a, b)
+
+
+def check_out(out, shape, dtype, name, avoid=()):
+    """Validate a caller ``out=`` array and return it as an ndarray view.
+
+    ``out`` must be a writable array of exactly ``shape`` and the result dtype
+    (native byte order); libjabr writes it directly, so Jabr neither casts the
+    result (NumPy's ``same_kind`` would narrow f64 into f32) nor computes in a
+    temporary. An ``out`` overlapping one of ``avoid`` (the inputs) raises,
+    since the C ABI forbids outputs aliasing inputs. The layout itself is
+    checked by the descriptor when the call is made.
+    """
+    dtype = np.dtype(dtype)
+    if isinstance(out, (list, tuple)):
+        raise TypeError(f"{name}: out must be an array, got {type(out).__name__}")
+    target = to_numpy(out)
+    if target is None or not isinstance(target, np.ndarray):
+        raise TypeError(f"{name}: out must be an array")
+    if tuple(target.shape) != tuple(shape):
+        raise ValueError(f"{name}: out must have shape {tuple(shape)}")
+    if not target.flags.writeable:
+        raise ValueError(f"{name}: out array is read-only")
+    if target.dtype != dtype or not target.dtype.isnative:
+        have = target.dtype if target.dtype.isnative else f"non-native {target.dtype}"
+        raise InvalidArgument(
+            f"{name}: out has dtype {have} but the result has dtype {dtype}; "
+            "libjabr writes out directly and Jabr never casts results (no "
+            f"same_kind narrowing). Pass out=np.empty({tuple(shape)}, "
+            f"dtype={dtype.name!r}) (or matching operand dtypes/dtype=) and "
+            "convert explicitly afterwards if needed"
+        )
+    for v in avoid:
+        if v is not None and _overlaps(target, v):
+            raise InvalidArgument(
+                f"{name}: out overlaps an input; libjabr requires outputs not to "
+                "alias inputs and Jabr never copies silently. Pass a separate out "
+                "array (or copy the input explicitly first)"
+            )
+    return target
+
+
+def out_result(out, target):
+    """What an ``out=`` call returns: ``out`` itself when it is an ndarray."""
+    return out if isinstance(out, np.ndarray) else result_array(target)

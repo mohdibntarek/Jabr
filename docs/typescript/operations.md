@@ -21,7 +21,7 @@ A.ldiv(jabr.rowMajor([[1], [2], [3]])); // solve A \ B (LU for dense, TRSM for t
 |---|---|
 | `A.mul(B)`, `jabr.mul(A, B, opts)` | product `A * B` (matrix or vector) |
 | `jabr.mulInto(C, A, B, alpha=1, beta=0, opts)` | `C = alpha A B + beta C` in place |
-| `jabr.lmul(A, B)`, `jabr.rmul(B, A)` | in-place `B = A B` or `B = B A` |
+| `jabr.lmul(A, B)`, `jabr.rmul(B, A)` | in-place `B = A B` or `B = B A` with a triangular view `A` (TRMM); a general `A` would need a hidden temporary and throws `InvalidArgument` |
 | `A.ldiv(B)`, `jabr.ldiv(A, B, opts)` | solve `A \ B` (triangular TRSM or dense LU solve) |
 | `jabr.ldivInto(A, B, opts)` | in-place/output solve into `B` |
 | `B.rdiv(A)`, `jabr.rdiv(B, A, opts)` | solve `X A = B` (TRSM for triangular `A`; transpose solve for dense) |
@@ -97,7 +97,11 @@ jabr.trsmInto(jabr.lower(A), B, { side: "L", uplo: "L", transa: "N", diag: "N" }
 Options:
 
 - `alpha`, `beta` — scalars (defaults 1 and 0).
-- `uplo` — `"U"`/`"L"` (accepts lower-case strings or booleans).
+- `uplo` — `"U"`/`"L"` (accepts lower-case strings or booleans): the
+  triangle of `A` as you see it (a transposed view's upper triangle is its
+  base's lower one). `transa` then applies `op` to that triangular matrix, so
+  `trmm(A, B, { uplo: "U", transa: "T" })` is `triu(A)ᵀ B`. Triangular views
+  carry their own triangle and ignore `uplo`.
 - `trans`, `transa`, `transb` — `"N"`, `"T"` or `"C"` (conjugate transpose).
 - `side` — `"L"` or `"R"` for `symm`, `hemm`, `trmm`, `trsm`.
 - `diag` — `"N"` or `"U"` (unit diagonal).

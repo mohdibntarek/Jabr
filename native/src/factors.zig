@@ -319,6 +319,9 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
         },
         .lu => {
             if (self.m != self.n) return error.DimensionMismatch;
+            // A failed factorization (`check = false`) has a zero pivot: the
+            // solve would return Inf/NaN instead of an answer.
+            if (self.info != 0) return error.Singular;
             var k: usize = 0;
             while (k < @min(self.m, self.n)) : (k += 1) {
                 const pvt = self.ipiv[k];
@@ -328,6 +331,8 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
             try solveTri(T, ws, self.U(), rhs.mat, threads);
         },
         .ldlt => {
+            // A failed factorization (`check = false`) holds a partial factor.
+            if (self.info != 0) return error.Singular;
             const n = self.Lmat.rows;
             const nrhs = rhs.cols();
             const permuted = !permIsIdentity(self.p);
@@ -701,6 +706,9 @@ pub fn LdltFactor(comptime T: type) type {
         uplo: Uplo = .upper,
         /// Hermitian (`true`) or complex-symmetric (`false`) semantics.
         herm: bool = true,
+        /// Bunch-Kaufman pivoting: a failed pivot then means a singular
+        /// matrix (a zero pivot column); without pivoting it does not.
+        pivoted: bool = true,
 
         pub const Scalar = T;
         pub const kind: FactorKind = .ldlt;
@@ -968,6 +976,7 @@ pub fn ldlt(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.A
         .info = info,
         .uplo = if (inp.upper) .upper else .lower,
         .herm = inp.herm,
+        .pivoted = opts.pivot,
     };
 }
 
@@ -1270,6 +1279,11 @@ fn detFactor(comptime F: type, self: F) Error!F.Scalar {
             return ops.mul(d, d);
         },
         .ldlt => {
+            // A failed unpivoted factor is a partial factorization of a
+            // matrix that need not be singular: its D does not give the
+            // determinant. (A failed pivoted one has a zero pivot column, so
+            // the matrix is singular and the product 0 is right.)
+            if (self.info != 0 and !self.pivoted) return error.Singular;
             const n = self.Lmat.rows;
             var d = ops.one();
             var k: usize = 0;

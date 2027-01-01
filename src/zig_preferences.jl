@@ -22,22 +22,34 @@ const _ZIG_TYPE_TAGS = (
     "f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128"
 )
 
-function _normalize_zig_types(raw)
+# Separators of the native `-Dtypes` parser (`native/src/types_spec.zig`):
+# commas and ASCII whitespace.
+const _ZIG_TYPE_SEPARATORS = (',', ' ', '\t', '\r', '\n', '\v', '\f')
+
+# `empty_all=true` follows the native parser for the `libjabr.types` record a
+# build writes verbatim, where an empty spec means every type; a preference
+# that lists no type is an error instead.
+function _normalize_zig_types(raw; empty_all::Bool=false)
     names = if raw isa AbstractString
-        split(raw, ',')
+        split(raw, _ZIG_TYPE_SEPARATORS; keepempty=false)
     elseif raw isa AbstractVector || raw isa Tuple
         raw
     else
         throw(
             ArgumentError(
-                "Jabr preference `zig_types` must be a vector of type tags or a comma-separated string; got $(repr(raw))",
+                "Jabr preference `zig_types` must be a vector of type tags or a string of tags separated by commas or whitespace; got $(repr(raw))",
             ),
         )
     end
     out = String[]
     for x in names
-        s = lowercase(strip(string(x)))
+        s = lowercase(strip(in(_ZIG_TYPE_SEPARATORS), string(x)))
         isempty(s) && continue
+        any(in(_ZIG_TYPE_SEPARATORS), s) && throw(
+            ArgumentError(
+                "Jabr preference `zig_types`: $(repr(s)) is not a single type tag; list each tag as its own vector element",
+            ),
+        )
         if s == "all" || s == "*"
             for t in _ZIG_TYPE_TAGS
                 t in out || push!(out, t)
@@ -51,6 +63,7 @@ function _normalize_zig_types(raw)
         )
         s in out || push!(out, s)
     end
+    isempty(out) && empty_all && return collect(String, _ZIG_TYPE_TAGS)
     isempty(out) && throw(
         ArgumentError(
             "Jabr preference `zig_types` must list at least one scalar type ($(join(_ZIG_TYPE_TAGS, ", ")) or \"all\")",

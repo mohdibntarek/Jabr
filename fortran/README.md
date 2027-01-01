@@ -63,8 +63,10 @@ module files (`*.mod`) and static archive.
 ## API overview
 
 Fortran arrays are column-major; `real(c_double)` matrices/vectors are passed
-by assumed-shape arrays, and the wrapper copies into contiguous buffers where
-needed for the C ABI.
+by assumed-shape arrays and handed to libjabr without copies: column blocks
+use the parent's leading dimension, vector sections (even reversed) a signed
+stride, and sections the C ABI cannot describe (strided in both dimensions)
+stop with an explicit message instead of being copied.
 
 - **`jabr` module (LinearAlgebra style)**: `workspace` with `init([max_threads])`,
   `destroy()`, `is_initialized()`, `max_threads()`, BLAS levels 1–3

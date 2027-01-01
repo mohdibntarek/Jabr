@@ -11,6 +11,58 @@
 
 const _BK_ALPHA = (1 + sqrt(17.0)) / 8
 
+# Overflow/underflow-safe 2×2 pivot block `[a b̄; b c]`. The plain
+# `det = a·c - |b|²` overflows (Float64 entries ≳ 1e154: `Inf`, then NaN
+# factors/solves of a factor reported as a success) or underflows (entries
+# ≲ 1e-154: a false `SingularException`). As LAPACK's `sytf2`, the block is
+# scaled by its off-diagonal: by the power of two `s` at the magnitude of `b`
+# (exact, so an exactly singular block still has a zero scaled determinant).
+# A Bunch–Kaufman 2×2 block has `|a·c| < α²·|b|²`, so `det/s²` then lies in
+# about `[-4, -0.59]` whatever the spread of `a`, `b`, `c` (scaling by the
+# largest entry instead underflows `|b/s|²` when `|c| ≫ |b|`: a false
+# `SingularException` for a nonsingular block). A block with `b == 0`, or
+# whose `a/s`, `c/s` overflow, is scaled by its largest entry.
+# Returns `(s, a/s, b/s, c/s, det/s²)`; `det/s²` carries the sign and the zero
+# test of `det`.
+@inline function _bk2_scaled(a, b, c)
+    mb = abs(b)
+    s = _bk2_scale(iszero(mb) ? max(abs(a), abs(c)) : mb)
+    a_s = a / s
+    c_s = c / s
+    if !(isfinite(a_s) && isfinite(c_s))
+        s = _bk2_scale(max(abs(a), mb, abs(c)))
+        a_s = a / s
+        c_s = c / s
+    end
+    b_s = b / s
+    return s, a_s, b_s, c_s, a_s * c_s - abs2(b_s)
+end
+function _bk2_scale(m::AbstractFloat)
+    (iszero(m) || !isfinite(m)) && return one(m)
+    return ldexp(one(m), exponent(m))
+end
+_bk2_scale(m::Real) = iszero(m) ? one(m) : m
+
+# `1/det = 1/(s·det/s²)` when it is a normal number (the multipliers are then
+# one multiplication per entry), else `nothing` (divide by `s` and `det/s²`).
+@inline function _bk2_detinv(s, dets)
+    w = inv(s * dets)
+    return _bk2_normal(abs(w)) ? w : nothing
+end
+_bk2_normal(x::AbstractFloat) = isfinite(x) && x >= floatmin(x)
+_bk2_normal(x::Real) = isfinite(x) && !iszero(x)
+
+# The two multipliers `[l1 l2] = [x y]·inv([a b̄; b c])` of a row with updated
+# entries `x` (column k) and `y` (column k+1), from `_bk2_scaled`/`_bk2_detinv`.
+@inline function _bk2_mult(x, y, s, a_s, b_s, c_s, dets, w)
+    return (
+        _bk2_apply(c_s * x - b_s * y, s, dets, w),
+        _bk2_apply(a_s * y - conj(b_s) * x, s, dets, w),
+    )
+end
+# `z·s/det` (`z` a combination of the scaled block entries).
+@inline _bk2_apply(z, s, dets, w) = w === nothing ? (z / s) / dets : z * w
+
 # Speculative unpivoted fast path for BK-reach inputs (n >= 32, Float32/Float64).
 # Runs the packed right-looking LDLᵀ (fundamental supernodes, no pivoting) and
 # accepts it only when every column is finite, nonsingular and satisfies the
@@ -207,7 +259,10 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
                 t > rowmax && (rowmax = t)
             end
             σ = max(rmax, rowmax)
-            if abs(x[k]) * σ >= α * rmax * rmax
+            # `!iszero`: `α·rmax²/σ` underflows to zero for tiny `rmax` (e.g.
+            # `[0 s 0; s 0 1; …]`, `s = 1f-30`), and a zero `x[k]` would then
+            # pass as a (zero) 1×1 pivot instead of the nonsingular 2×2 block.
+            if !iszero(x[k]) && abs(x[k]) >= α * rmax * (rmax / σ)
                 # 1×1 pivot at k after all (Bunch–Kaufman case 2); without this
                 # test the 2×2 block below is not guaranteed well-conditioned.
                 fill!(y, zero(T))
@@ -238,7 +293,9 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
 
         if !need_2x2
             # ---- 1×1 pivot at k ----
-            d = x[k]
+            # A Hermitian pivot is real (`x[k]` only carries rounding in its
+            # imaginary part), as in the supernodal backend and `_bk_inertia`.
+            d = T(real(x[k]))
             Ddiag[k] = d
             block2[k] = false
             push!(Li, k)
@@ -270,12 +327,12 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
                 end
             end
 
-            a = x[k]
+            a = T(real(x[k]))
             b = x[k + 1]
-            c = y[k + 1]
-            det = a * c - abs2(b)
-            iszero(det) && throw(SingularException(k))
-            detinv = inv(det)
+            c = T(real(y[k + 1]))
+            s2, a_s, b_s, c_s, dets = _bk2_scaled(a, b, c)
+            iszero(dets) && throw(SingularException(k))
+            w2 = _bk2_detinv(s2, dets)
             Ddiag[k] = a
             Ddiag[k + 1] = c
             Dsub[k] = b
@@ -284,7 +341,7 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
             push!(Li, k)
             push!(Lx, one(T))
             for i in (k + 2):n
-                lv = (c * x[i] - b * y[i]) * detinv
+                lv = _bk2_apply(c_s * x[i] - b_s * y[i], s2, dets, w2)
                 if !iszero(lv)
                     push!(Li, i)
                     push!(Lx, lv)
@@ -295,7 +352,7 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
             push!(Li, k + 1)
             push!(Lx, one(T))
             for i in (k + 2):n
-                lv = (a * y[i] - conj(b) * x[i]) * detinv
+                lv = _bk2_apply(a_s * y[i] - conj(b_s) * x[i], s2, dets, w2)
                 if !iszero(lv)
                     push!(Li, i)
                     push!(Lx, lv)
@@ -463,7 +520,10 @@ function bunch_kaufman_reach_ldlt(
                 t > rowmax && (rowmax = t)
             end
             σ = max(rmax, rowmax)
-            if abs(x[k]) * σ >= α * rmax * rmax
+            # `!iszero`: `α·rmax²/σ` underflows to zero for tiny `rmax` (e.g.
+            # `[0 s 0; s 0 1; …]`, `s = 1f-30`), and a zero `x[k]` would then
+            # pass as a (zero) 1×1 pivot instead of the nonsingular 2×2 block.
+            if !iszero(x[k]) && abs(x[k]) >= α * rmax * (rmax / σ)
                 # 1×1 pivot at k after all (Bunch–Kaufman case 2); without this
                 # test the 2×2 block below is not guaranteed well-conditioned.
                 for j in 1:ny
@@ -517,7 +577,9 @@ function bunch_kaufman_reach_ldlt(
 
         if !need_2x2
             # ---- 1×1 pivot ----
-            d = x[k]
+            # A Hermitian pivot is real (`x[k]` only carries rounding in its
+            # imaginary part), as in the supernodal backend and `_bk_inertia`.
+            d = T(real(x[k]))
             Ddiag[k] = d
             block2[k] = false
             push!(Li, k)
@@ -575,12 +637,12 @@ function bunch_kaufman_reach_ldlt(
             rowpos[k + 1], rowpos[r] = rowpos[r], rowpos[k + 1] # COV_EXCL_LINE
             rowcols[k + 1], rowcols[r] = rowcols[r], rowcols[k + 1] # COV_EXCL_LINE
 
-            a = x[k] # COV_EXCL_LINE
+            a = T(real(x[k])) # COV_EXCL_LINE
             b = x[k + 1] # COV_EXCL_LINE
-            c = y[k + 1] # COV_EXCL_LINE
-            det = a * c - abs2(b) # COV_EXCL_LINE
-            iszero(det) && throw(SingularException(k)) # COV_EXCL_LINE
-            detinv = inv(det) # COV_EXCL_LINE
+            c = T(real(y[k + 1])) # COV_EXCL_LINE
+            s2, a_s, b_s, c_s, dets = _bk2_scaled(a, b, c) # COV_EXCL_LINE
+            iszero(dets) && throw(SingularException(k)) # COV_EXCL_LINE
+            w2 = _bk2_detinv(s2, dets) # COV_EXCL_LINE
             Ddiag[k] = a # COV_EXCL_LINE
             Ddiag[k + 1] = c # COV_EXCL_LINE
             Dsub[k] = b # COV_EXCL_LINE
@@ -610,7 +672,7 @@ function bunch_kaufman_reach_ldlt(
             push!(Lx, one(T)) # COV_EXCL_LINE
             for j in 1:nc # COV_EXCL_LINE
                 i = upat[j] # COV_EXCL_LINE
-                lv = (c * x[i] - b * y[i]) * detinv # COV_EXCL_LINE
+                lv = _bk2_apply(c_s * x[i] - b_s * y[i], s2, dets, w2) # COV_EXCL_LINE
                 if !iszero(lv) # COV_EXCL_LINE
                     push!(Li, i) # COV_EXCL_LINE
                     push!(Lx, lv) # COV_EXCL_LINE
@@ -628,7 +690,7 @@ function bunch_kaufman_reach_ldlt(
             push!(Lx, one(T)) # COV_EXCL_LINE
             for j in 1:nc # COV_EXCL_LINE
                 i = upat[j] # COV_EXCL_LINE
-                lv = (a * y[i] - conj(b) * x[i]) * detinv # COV_EXCL_LINE
+                lv = _bk2_apply(a_s * y[i] - conj(b_s) * x[i], s2, dets, w2) # COV_EXCL_LINE
                 has_col_k = !isempty(rowcols[i]) && rowcols[i][end] == k # COV_EXCL_LINE
                 if !iszero(lv) || has_col_k # COV_EXCL_LINE
                     has_col_k || push!(rowcols[i], k) # COV_EXCL_LINE
@@ -695,7 +757,8 @@ function _bk_inertia(Ddiag, Dsub, block2, n)
             a = real(Ddiag[k])
             c = real(Ddiag[k + 1])
             b = Dsub[k]
-            det = a * c - abs2(b)
+            # the sign of the (scaled, overflow-safe) determinant
+            det = _bk2_scaled(a, b, c)[5]
             if det < 0
                 pos += 1
                 neg += 1

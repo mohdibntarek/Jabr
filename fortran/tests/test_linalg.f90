@@ -26,6 +26,7 @@ program test_linalg
   complex(c_double_complex), allocatable :: wgen(:), crec(:,:)
   integer :: i, j
   real(c_double) :: r, co, so
+  real(c_double), allocatable :: big(:,:), cbig(:,:), vbig(:)
 
   call ws%init(2)
   call check(jabr_version() == 4, "ABI version")
@@ -389,6 +390,30 @@ program test_linalg
   call check(sp_chol%status() == JABR_OK .and. sp_chol%info() == 2 .and. &
              .not. sp_chol%success(), "sparse unchecked cholesky info")
   call sp_chol%free()
+
+  ! Zero-copy array sections: a column block of a larger matrix is described
+  ! with its leading dimension and updated in place; vector sections map to
+  ! a signed stride (including reversed sections).
+  allocate(big(5, 4), cbig(4, 3), vbig(6))
+  a = reshape([1.0_c_double, 4.0_c_double, 2.0_c_double, 5.0_c_double, 3.0_c_double, 6.0_c_double], [2, 3])
+  b = reshape([1.0_c_double, 0.0_c_double, 1.0_c_double, 0.0_c_double, 1.0_c_double, 1.0_c_double], [3, 2])
+  x = [1.0_c_double, 2.0_c_double, 3.0_c_double]
+  big = 0.0_c_double
+  big(2:3, 2:4) = a
+  cbig = -1.0_c_double
+  cbig(2:3, 1:2) = 0.0_c_double
+  call ws%gemm(cbig(2:3, 1:2), big(2:3, 2:4), b)
+  call check(all(cbig(2:3, 1:2) == matmul(a, b)), "gemm on array sections")
+  call check(all(cbig(1, :) == -1.0_c_double) .and. all(cbig(4, :) == -1.0_c_double) &
+             .and. all(cbig(:, 3) == -1.0_c_double), "gemm leaves the rest untouched")
+  vbig = 0.0_c_double
+  call ws%axpy(1.0_c_double, x, vbig(6:2:-2))
+  call check(vbig(6) == x(1) .and. vbig(4) == x(2) .and. vbig(2) == x(3) .and. &
+             vbig(1) == 0.0_c_double .and. vbig(3) == 0.0_c_double, "axpy on a reversed section")
+  big = 0.0_c_double
+  call ws%ger(big(1:1, 1:3:2), [2.0_c_double], x(1:2))
+  call check(big(1, 1) == 2.0_c_double .and. big(1, 3) == 4.0_c_double .and. &
+             big(1, 2) == 0.0_c_double, "ger on a row section")
 
   call ws%destroy()
   call check(.not. ws%is_initialized(), "workspace destroyed")

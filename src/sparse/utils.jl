@@ -155,11 +155,13 @@ function logabsdet(F::LdltBunchKaufmanFactor)
             a = F.Ddiag[k]
             c = F.Ddiag[k + 1]
             b = F.Dsub[k]
-            dval = a * c - abs2(b)
+            # det = s²·dval with the overflow-safe scaled determinant (see
+            # `_bk2_scaled`).
+            sc, _, _, _, dval = _bk2_scaled(a, b, c)
             # A singular block contributes a zero eigenvalue: det = 0, so
             # log|det| = -Inf and the sign is zero (no NaN from 0/0).
             iszero(dval) && return (oftype(logd, -Inf), zero(s))
-            logd += log(abs(dval))
+            logd += log(abs(dval)) + 2 * log(sc)
             s *= dval / abs(dval)
             k += 2
         else
@@ -289,6 +291,18 @@ function condition(F::AbstractSupernodal)
     return (dmax / dmin)^2
 end
 
+# Eigenvalue magnitudes `(|λ_big|, |λ_small|)` of a Hermitian 2×2 block
+# `[a b̄; b c]`, from the scaled block (`_bk2_scaled`, no overflow): the small
+# one as `|det|/|λ_big|` (no cancellation).
+function _bk2_eigabs(a, b, c)
+    s, a_s, b_s, c_s, dets = _bk2_scaled(real(a), b, real(c))
+    m = (a_s + c_s) / 2
+    r = hypot((a_s - c_s) / 2, abs(b_s))
+    big = abs(m) + r
+    iszero(big) && return (zero(big), zero(big))
+    return (big * s, (abs(dets) / big) * s)
+end
+
 function condition(F::AbstractLdlt)
     (p, nz, z) = inertia(F)
     z > 0 && return Inf
@@ -302,8 +316,19 @@ function condition(F::AbstractLdlt)
             end # COV_EXCL_LINE
         end # COV_EXCL_LINE
     elseif !(F isa LdltSimplicialFactor)
-        for k in 1:size(F, 1)
-            push!(d, abs(F.Ddiag[k]))
+        # Bunch–Kaufman: the eigenvalue magnitudes of each 1×1/2×2 block (the
+        # diagonal of a 2×2 block can be zero, e.g. `[0 b̄; b 0]`, which gave
+        # `NaN`/`Inf` for a nonsingular factor).
+        k = 1
+        while k <= size(F, 1)
+            if F.block2[k]
+                λ1, λ2 = _bk2_eigabs(F.Ddiag[k], F.Dsub[k], F.Ddiag[k + 1])
+                push!(d, λ1, λ2)
+                k += 2
+            else
+                push!(d, abs(F.Ddiag[k]))
+                k += 1
+            end
         end
     end
     isempty(d) && return 1.0

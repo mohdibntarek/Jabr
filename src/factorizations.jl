@@ -54,7 +54,25 @@ abstract type AbstractDenseFactorization{T} <: AbstractFactorization{T} end
 
 _family_src_dense(A) = _family_src(A)
 _is_zig_dense(A) = _family_src_dense(A) isa Zig.LayoutMatrix
-_real_type(::Type{T}) where {T} = typeof(real(zero(T)))
+# The real type of `T`; an abstract element type (e.g. `Real`) keeps its
+# abstract real type (`typeof(real(zero(Real)))` would be `Int`, and storing a
+# pivot magnitude in it throws `InexactError`).
+function _real_type(::Type{T}) where {T}
+    return isconcretetype(T) ? typeof(real(zero(T))) : (T <: Real ? T : Real)
+end
+
+# Dense factorizations divide by pivots: an integer matrix would throw an
+# `InexactError` from deep inside a kernel. Reject it up front (convert
+# explicitly rather than promote silently).
+function _check_factor_eltype(::Type{T}, name::Symbol) where {T}
+    T <: Union{Integer,Complex{<:Integer}} && throw(
+        ArgumentError(
+            "Jabr.$name needs a floating-point (or other field) element type, got $T; " *
+            "convert explicitly, e.g. `Jabr.$name(float.(A))`",
+        ),
+    )
+    return nothing
+end
 
 # A leading-dimension pad of one cache line (64 bytes) for the factor storage.
 # Factorization updates operate on subviews of a single column-major matrix;
@@ -168,6 +186,91 @@ function _sym_source(A::AbstractMatrix, uplo)
         return A, true, P isa AbstractPackedHermitian
     end
     return A, _parse_uplo(uplo) === :U, true
+end
+
+# Exact (by value) symmetry tests of a plain matrix, as LinearAlgebra's
+# `ishermitian`/`issymmetric`, except that two NaNs count as equal: a NaN entry
+# is reported by the factorization (failed pivot), not as an asymmetry.
+@inline _sym_eq(x, y) = x == y || (isnan(x) && isnan(y))
+function _dense_is_herm(A::AbstractMatrix)
+    n = size(A, 1)
+    @inbounds for j in 1:n
+        d = A[j, j]
+        (isreal(d) || isnan(d)) || return false
+        for i in (j + 1):n
+            _sym_eq(A[i, j], conj(A[j, i])) || return false
+        end
+    end
+    return true
+end
+function _dense_is_sym(A::AbstractMatrix)
+    n = size(A, 1)
+    @inbounds for j in 1:n, i in (j + 1):n
+        _sym_eq(A[i, j], A[j, i]) || return false
+    end
+    return true
+end
+
+@noinline function _throw_dense_not_sym(A::AbstractMatrix, name::Symbol)
+    n = size(A, 1)
+    lo = any(!iszero(A[i, j]) for j in 1:n for i in (j + 1):n)
+    up = any(!iszero(A[i, j]) for j in 1:n for i in 1:(j - 1))
+    what = if lo && !up
+        "stores only its lower triangle"
+    elseif up && !lo
+        "stores only its upper triangle"
+    else
+        "is not " * (name === :cholesky ? "Hermitian" : "Hermitian or symmetric")
+    end
+    ul = (lo && !up) ? ":L" : ":U"
+    wrap = if name === :cholesky
+        "`Jabr.hermitian(A, $ul)`"
+    else
+        "`Jabr.hermitian(A, $ul)` or `Jabr.symmetric(A, $ul)`"
+    end
+    throw(
+        ArgumentError(
+            "Jabr.$name: the matrix $what; pass the full matrix, or wrap it " *
+            "with $wrap (or a LinearAlgebra `Hermitian`/`Symmetric`) to use one triangle",
+        ),
+    )
+end
+
+# `(source, upper, herm)` of the operand of `cholesky`/`ldlt`:
+#   * symmetric/Hermitian (and packed) views as `_sym_source`;
+#   * triangular views (Jabr or LinearAlgebra, packed): the stored triangle,
+#     read as Hermitian (`cholesky`; `ldlt` of a complex one throws, since a
+#     triangle does not say whether it is symmetric or Hermitian);
+#   * any other matrix must be Hermitian by value (`cholesky`), or Hermitian
+#     or complex symmetric by value (`ldlt`, as LinearAlgebra's
+#     `bunchkaufman`); it is never reinterpreted from one triangle.
+function _fact_sym_source(A::AbstractMatrix, uplo, name::Symbol)
+    upu = _parse_uplo(uplo) === :U
+    T = eltype(A)
+    k = _kind(A)
+    (k === :sym || k === :psym) && return _sym_source(A, uplo)
+    if k === :tri || k === :ptri
+        T <: Real ||
+            name === :cholesky ||
+            throw(
+                ArgumentError(
+                    "Jabr.$name of a complex triangular view is ambiguous; wrap the " *
+                    "matrix with `Jabr.hermitian(A, uplo)` or `Jabr.symmetric(A, uplo)`",
+                ),
+            )
+        if k === :tri
+            _, u, t, _ = _tri_expr(A, :U)
+            up = (t == 'T' || t == 'C') ? u !== :U : u === :U
+        else
+            P, cj = _pk_parts(A)
+            _, _, upst, tr, _, _ = _pk_args(P, cj)
+            up = tr ? !upst : upst
+        end
+        return A, up, true
+    end
+    _dense_is_herm(A) && return A, upu, true
+    name !== :cholesky && T <: Complex && _dense_is_sym(A) && return A, upu, false
+    return _throw_dense_not_sym(A, name)
 end
 
 @inline function _sym_read(P::AbstractMatrix, i::Int, j::Int, upper::Bool, herm::Bool)
@@ -311,6 +414,9 @@ struct LDLTFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     info::Int
     uplo::Symbol
     herm::Bool
+    # Bunch-Kaufman pivoting: a failed pivot then means a singular matrix
+    # (the whole pivot column is zero); without pivoting it does not.
+    pivoted::Bool
 end
 function LDLTFactor(
     L::M,
@@ -320,8 +426,9 @@ function LDLTFactor(
     block2::Vector{Bool},
     info::Int,
     uplo::Symbol,
+    herm::Bool=true,
 ) where {T,M<:AbstractLayoutMatrix{T}}
-    return LDLTFactor{T,M}(L, Ddiag, Dsub, p, block2, info, uplo, true)
+    return LDLTFactor{T,M}(L, Ddiag, Dsub, p, block2, info, uplo, herm, true)
 end
 Base.size(F::LDLTFactor) = size(F.Lmat)
 Base.size(F::LDLTFactor, d::Integer) = size(F.Lmat, d)
@@ -349,7 +456,7 @@ Base.getproperty(F::LDLTFactor, s::Symbol) =
     end
 function Base.propertynames(::LDLTFactor, private::Bool=false)
     return if private
-        (:Lmat, :Ddiag, :Dsub, :Dmat, :p, :block2, :info, :uplo, :herm)
+        (:Lmat, :Ddiag, :Dsub, :Dmat, :p, :block2, :info, :uplo, :herm, :pivoted)
     else
         (:L, :D, :p, :block2, :uplo, :info, :herm)
     end
@@ -950,6 +1057,14 @@ function _factor_solve(
         size(B, 1) == n ||
             throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $n"))
     end
+    # A factorization built with `check=false` that failed holds a partial
+    # factor: solving with it gives finite garbage (Cholesky) or Inf/NaN, so
+    # refuse instead of returning a silently wrong solution.
+    if F isa CholeskyFactor || F isa LUFactor || F isa LDLTFactor
+        info = getfield(F, :info)
+        info == 0 ||
+            throw(F isa CholeskyFactor ? PosDefException(info) : SingularException(info))
+    end
     _check_zig_args(_factor_storage(F), B)
     w = _dense_factor_workspace(_factor_storage(F), T, ws, threads)
     Bmat = _factor_rhs_matrix(F, B)
@@ -1097,7 +1212,30 @@ function _det_parts(F::LQFactor)
     return vals, s
 end
 
+# A failed Cholesky (or unpivoted LDLT) factor is a partial factorization of
+# a matrix that may well be nonsingular: its pivots do not give the
+# determinant, so refuse instead of returning a wrong value. A failed LU or
+# Bunch-Kaufman factor has an exactly zero pivot column, i.e. a singular
+# matrix, and its determinant 0 (logabsdet -Inf) is correct, as in
+# LinearAlgebra.
+function _check_det_factor(F::AbstractDenseFactorization)
+    if F isa CholeskyFactor
+        info = getfield(F, :info)
+        info == 0 || throw(PosDefException(info))
+    elseif F isa LDLTFactor && !getfield(F, :pivoted)
+        info = getfield(F, :info)
+        info == 0 || throw(
+            ArgumentError(
+                "det of a failed unpivoted LDLT factor (zero pivot $info) is undefined: " *
+                "the matrix need not be singular; use pivot=true",
+            ),
+        )
+    end
+    return nothing
+end
+
 function _factor_det(F::AbstractDenseFactorization)
+    _check_det_factor(F)
     vals, s = _det_parts(F)
     d = one(eltype(F))
     for v in vals
@@ -1107,6 +1245,7 @@ function _factor_det(F::AbstractDenseFactorization)
 end
 
 function _factor_logabsdet(F::AbstractDenseFactorization)
+    _check_det_factor(F)
     vals, s = _det_parts(F)
     R = _real_type(eltype(F))
     la = zero(float(R))
@@ -1648,6 +1787,25 @@ function _jl_lu!(
     return _jl_lu_generic!(F, p, ipiv, check, threads, ws)
 end
 
+# Scale the multipliers F[k+1:m, k] by the (nonzero) pivot F[k, k].
+function _lu_scale_col!(F::AbstractMatrix, k::Int, m::Int)
+    @inbounds begin
+        pk = F[k, k]
+        if _f_tiny(_f_absmax(pk))
+            # inv(pk) would overflow for a subnormal pivot: divide.
+            for i in (k + 1):m
+                F[i, k] /= pk
+            end
+        else
+            invp = inv(pk)
+            for i in (k + 1):m
+                F[i, k] *= invp
+            end
+        end
+    end
+    return nothing
+end
+
 function _jl_lu_generic!(
     F::AbstractMatrix{T},
     p::Vector{Int},
@@ -1670,11 +1828,12 @@ function _jl_lu_generic!(
         # Factor panel columns j:j2 with partial pivoting; row swaps apply to
         # all columns 1:n; panel trailing updates are applied within panel.
         for k in j:j2
-            # Pivot search in column k, rows k:m.
+            # Pivot search in column k, rows k:m, by |re| + |im| like
+            # LAPACK's i?amax (and the fast path); a NaN never wins.
             piv = k
-            amax = abs(F[k, k])
+            amax = _f_abs1(F[k, k])
             @inbounds for i in (k + 1):m
-                a = abs(F[i, k])
+                a = _f_abs1(F[i, k])
                 if a > amax
                     amax = a
                     piv = i
@@ -1692,26 +1851,11 @@ function _jl_lu_generic!(
                 if check
                     throw(SingularException(k))
                 end
-                # leave column below untouched/zero multipliers
-                @inbounds for i in (k + 1):m
-                    F[i, k] = zero(T)
-                end
-                continue
-            end
-            # Scale multipliers
-            @inbounds begin
-                pk = F[k, k]
-                if _f_tiny(_f_absmax(pk))
-                    # inv(pk) would overflow for a subnormal pivot: divide.
-                    for i in (k + 1):m
-                        F[i, k] /= pk
-                    end
-                else
-                    invp = inv(pk)
-                    for i in (k + 1):m
-                        F[i, k] *= invp
-                    end
-                end
+                # As LAPACK getf2: the column below is left unscaled (it is
+                # zero, or NaN, which then propagates through the updates
+                # below instead of being dropped).
+            else
+                _lu_scale_col!(F, k, m)
             end
             # Update remaining panel columns k+1:j2 (rank-1, small panel)
             if k < j2
@@ -2273,9 +2417,12 @@ end
 """
     Jabr.cholesky(A; uplo=:U, check=true, threads=..., ws=nothing) -> CholeskyFactor
 
-Compute the dense Cholesky factorization `A = L*L'` (Hermitian positive-
-definite `A`, read from triangle `uplo`; a complex symmetric wrapper throws
-`ArgumentError`).  For `Jabr.Julia` matrices
+Compute the dense Cholesky factorization `A = L*L'` of a Hermitian positive-
+definite `A`. A plain matrix must be Hermitian by value (else
+`ArgumentError`); wrap it with `Jabr.hermitian(A, uplo)` (or a
+`LinearAlgebra` `Hermitian`/`Symmetric`) to use one triangle. A triangular
+view uses its stored triangle; a complex symmetric wrapper throws
+`ArgumentError`. Integer element types throw `ArgumentError`.  For `Jabr.Julia` matrices
 the pure-Julia blocked algorithm on top of the Julia BLAS kernels is used; for
 `Jabr.Zig` matrices the native Zig factorization on top of the Zig BLAS kernels
 is used.
@@ -2291,7 +2438,8 @@ function cholesky(
         throw(DimensionMismatch("cholesky requires a square matrix, got $(size(A))"))
     T = eltype(A)
     n = size(A, 1)
-    P, upper, herm = _sym_source(A, uplo)
+    _check_factor_eltype(T, :cholesky)
+    P, upper, herm = _fact_sym_source(A, uplo, :cholesky)
     T <: Complex &&
         !herm &&
         throw(
@@ -2304,13 +2452,29 @@ function cholesky(
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
+        info = _chol_check_finite(Fz, info, check)
         return CholeskyFactor(_tight_factor(Fz), info)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         _copy_lower_sym!(F, P, upper, herm)
         info = _jl_cholesky!(F, check, threads, w)
+        info = _chol_check_finite(F, info, check)
         return CholeskyFactor(_tight_factor(F), info)
     end
+end
+
+# A NaN pivot fails the factorization, but an infinite diagonal entry passes
+# the `d > 0` test and yields a "successful" factor with an infinite `L[k,k]`
+# (and zero multipliers below it). Report it as a failed pivot instead.
+function _chol_check_finite(F::AbstractMatrix, info::Int, check::Bool)
+    info == 0 || return info
+    @inbounds for k in 1:size(F, 1)
+        if !isfinite(F[k, k])
+            check && throw(PosDefException(k))
+            return k
+        end
+    end
+    return info
 end
 
 function cholesky!(
@@ -2359,7 +2523,10 @@ end
 """
     Jabr.ldlt(A; uplo=:U, pivot=true, check=true, threads=..., ws=nothing) -> LDLTFactor
 
-Compute a dense LDLᵀ factorization of a symmetric/Hermitian matrix.  With
+Compute a dense LDLᵀ factorization of a symmetric/Hermitian matrix: a
+symmetric/Hermitian wrapper, a real triangular view (its stored triangle), or
+a plain matrix that is Hermitian or complex symmetric by value (as
+`LinearAlgebra.bunchkaufman`; anything else throws `ArgumentError`).  With
 `pivot=true` (default) Bunch–Kaufman 1×1/2×2 pivoting is used; with
 `pivot=false` an unpivoted diagonal-D factorization is computed.  The factor
 satisfies `A[p,p] ≈ L*D*L'` (Hermitian: `L*D*Lᴴ`).
@@ -2376,7 +2543,8 @@ function ldlt(
         throw(DimensionMismatch("ldlt requires a square matrix, got $(size(A))"))
     T = eltype(A)
     n = size(A, 1)
-    P, upper, herm = _sym_source(A, uplo)
+    _check_factor_eltype(T, :ldlt)
+    P, upper, herm = _fact_sym_source(A, uplo, :ldlt)
     L = _dense_factor_alloc_like(A, T, n, n)
     Ddiag = Vector{T}(undef, n)
     Dsub = Vector{T}(undef, n)
@@ -2396,7 +2564,7 @@ function ldlt(
             )
             _ldlt_compact_from_dense!(Ddiag, Dsub, Dz, block2)
         end
-        return LDLTFactor(_tight_factor(Lz), Ddiag, Dsub, p, block2, info, :L, herm)
+        return LDLTFactor(_tight_factor(Lz), Ddiag, Dsub, p, block2, info, :L, herm, pivot)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivot
@@ -2431,7 +2599,7 @@ function ldlt(
                 end
             end
         end
-        return LDLTFactor(_tight_factor(L), Ddiag, Dsub, p, block2, info, :L, herm)
+        return LDLTFactor(_tight_factor(L), Ddiag, Dsub, p, block2, info, :L, herm, pivot)
     end
 end
 
@@ -2477,6 +2645,7 @@ function lu(
 )
     m, n = size(A)
     T = eltype(A)
+    _check_factor_eltype(T, :lu)
     k = min(m, n)
     F = _dense_factor_alloc_like(A, T, m, n)
     p = collect(1:m)
@@ -2525,6 +2694,7 @@ function qr(
 )
     m, n = size(A)
     T = eltype(A)
+    _check_factor_eltype(T, :qr)
     k = min(m, n)
     F = _dense_factor_alloc_like(A, T, m, n)
     tau = zeros(T, k)
@@ -2653,6 +2823,7 @@ function _qr_factor_inplace(At::AbstractMatrix{T}; threads::Integer, ws=nothing)
 end
 
 function lq(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)
+    _check_factor_eltype(eltype(A), :lq)
     At = _dense_adjoint_copy(A)
     Fqr = _qr_factor_inplace(At; threads=threads, ws=ws)
     return LQFactor(Fqr, size(A, 1), size(A, 2))
@@ -2691,7 +2862,7 @@ function _dense_solve(A::AbstractMatrix, B::AbstractVecOrMat)
     T0 = promote_type(eltype(A), eltype(B))
     # Solve in the division type (Int -> Float64, Rational stays Rational),
     # like LinearAlgebra's lu, so integer matrices do not hit InexactError.
-    T = typeof(zero(T0) / oneunit(T0))
+    T = _solve_type(T0)
     if eltype(A) !== T || eltype(B) !== T
         if eltype(A) !== T && k === :sym
             # Converting the wrapper would give a plain matrix, which ldlt

@@ -2720,8 +2720,9 @@ function _f_lu_base!(
             if check
                 throw(SingularException(gj))
             end
+            # LAPACK getf2: record the zero pivot, leave the column below
+            # unscaled, and still run the trailing update so NaNs propagate.
             info[] == 0 && (info[] = gj)
-            continue
         end
         if pvt != row0
             ra = row0 - 1
@@ -2761,7 +2762,7 @@ function _f_lu_base!(
         len = m - j - 1
         if len > 0
             below = _fpadd(colj, row0)
-            _f_scale_by_inv!(below, _fg(colj, row0 - 1), len)
+            iszero(pv) || _f_scale_by_inv!(below, _fg(colj, row0 - 1), len)
             if j + 1 < n
                 c = j + 1
                 while c + 3 <= n - 1
@@ -3485,7 +3486,12 @@ end
     return nothing
 end
 
-const _F_QR_THREAD_WORK = 1 << 15
+# Each reflector column is its own parallel region (the next pivot depends on
+# the norms this column updates, so columns cannot share one region). Below
+# about 2^16 multiply-adds a column is cheaper than the wake/join: at 2^15,
+# n = 256 pivoted QR with 4 threads ran ~12% slower than at 2^16 on both the
+# pinned pool and the `Threads.@spawn` fallback (i5-1135G7); larger n unchanged.
+const _F_QR_THREAD_WORK = 1 << 16
 
 function _f_qr_fcol_compute!(
     ::Type{T},

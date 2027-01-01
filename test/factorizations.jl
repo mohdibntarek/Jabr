@@ -114,7 +114,10 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
             for j in 1:n, i in 1:(j - 1)
                 Ag[i, j] = T(1e3)
             end
-            Fl = Jabr.cholesky(wrap(fam, Ag); uplo=:L)
+            # A plain matrix must be Hermitian by value (it used to be read
+            # silently from triangle `uplo`); a `hermitian` view selects one.
+            n > 1 && @test_throws ArgumentError Jabr.cholesky(wrap(fam, Ag); uplo=:L)
+            Fl = Jabr.cholesky(hermitian(wrap(fam, Ag), :L))
             @test isapprox(Matrix(Fl), A; rtol=tol * 100, atol=tol * 100)
         end
         N = -eye_like(T, 3)
@@ -170,6 +173,8 @@ end
         @test_throws Jabr.SingularException Jabr.lu(wrap(fam, Z))
         Fz = Jabr.lu(wrap(fam, Z); check=false)
         @test !Jabr.issuccess(Fz)
+        # Solving with a failed factor throws instead of returning Inf/NaN.
+        @test_throws Jabr.SingularException Fz \ rhs(fam, ones(T, 3))
         @test length(Fz.ipiv) == 3
         @test all(i -> 1 <= i <= 3, Fz.ipiv)
         @test sort(Fz.p) == collect(1:3)
@@ -322,6 +327,7 @@ end
         @test_throws Jabr.SingularException Jabr.ldlt(wrap(fam, Z); pivot=true)
         Fz = Jabr.ldlt(wrap(fam, Z); pivot=true, check=false)
         @test !Jabr.issuccess(Fz)
+        @test_throws Jabr.SingularException Fz \ rhs(fam, ones(T, 2))
         # A NaN diagonal in the last column is a singular pivot (it must not
         # fall through to a 2x2 pivot past the end of the matrix).
         for n in (1, 3, 66)
@@ -399,6 +405,83 @@ end
     @test Matrix(Jabr.lu(A)) ≈ A rtol = 1e-12
     @test Matrix(Jabr.qr(A)) ≈ A rtol = 1e-12
     @test Matrix(Jabr.cholesky(A)) ≈ A rtol = 1e-12
+    # Pivoted LDLT used `Int` for the pivot magnitudes of `Real` (#92).
+    @test Matrix(Jabr.ldlt(A; pivot=true)) ≈ A rtol = 1e-12
+    @test Matrix(Jabr.ldlt(A; pivot=false)) ≈ A rtol = 1e-12
+end
+
+@testset "Review round 5 ($fam)" for fam in FAMILIES
+    # Plain matrices must be Hermitian (symmetric) by value; a view or a
+    # LinearAlgebra wrapper selects one triangle.
+    A = [4.0 1; 2 3]
+    @test_throws ArgumentError Jabr.cholesky(wrap(fam, A))
+    @test_throws ArgumentError Jabr.ldlt(wrap(fam, A))
+    @test_throws ArgumentError Jabr.bunchkaufman(wrap(fam, A))
+    @test_throws ArgumentError Jabr.cholesky(wrap(fam, [4.0 1; 0 3]))
+    @test Matrix(Jabr.cholesky(hermitian(wrap(fam, A), :L))) ≈ [4 2; 2 3]
+    @test Matrix(Jabr.cholesky(LinearAlgebra.Symmetric(A))) ≈ [4 1; 1 3]
+    @test Matrix(Jabr.cholesky(Jabr.upper(A))) ≈ [4 1; 1 3]
+    @test Matrix(Jabr.cholesky(Jabr.lower(A))) ≈ [4 2; 2 3]
+    @test Matrix(Jabr.cholesky(transpose(LinearAlgebra.UpperTriangular(A)))) ≈ [4 1; 1 3]
+    @test Matrix(Jabr.ldlt(Jabr.lower(A))) ≈ [4 2; 2 3]
+    # Complex: cholesky needs Hermitian; ldlt takes Hermitian or complex
+    # symmetric by value (as LinearAlgebra's bunchkaufman), never reinterprets.
+    Cs = ComplexF64[4 1 + im; 1 + im 3]
+    Ch = ComplexF64[4 1 + im; 1 - im 3]
+    @test_throws ArgumentError Jabr.cholesky(wrap(fam, Cs))
+    @test_throws ArgumentError Jabr.cholesky(wrap(fam, ComplexF64[4 + im 0; 0 3]))
+    Fs = Jabr.ldlt(wrap(fam, Cs))
+    @test !Fs.herm && Matrix(Fs) ≈ Cs
+    Fh = Jabr.ldlt(wrap(fam, Ch))
+    @test Fh.herm && Matrix(Fh) ≈ Ch
+    @test_throws ArgumentError Jabr.ldlt(wrap(fam, ComplexF64[4 1 + im; 2 3]))
+    @test_throws ArgumentError Jabr.ldlt(Jabr.upper(Ch))
+    # NaN entries are reported by the factorization, not as an asymmetry.
+    @test_throws Jabr.PosDefException Jabr.cholesky(wrap(fam, [4.0 NaN; NaN 3]))
+    # An infinite diagonal no longer gives a "successful" factor.
+    @test_throws Jabr.PosDefException(1) Jabr.cholesky(wrap(fam, [Inf 1; 1 4.0]))
+    @test Jabr.cholesky(wrap(fam, [4.0 1; 1 Inf]); check=false).info == 2
+    # det/logdet of a failed Cholesky or unpivoted LDLT factor throw (their
+    # pivots are of a partial factorization); a failed LU / Bunch-Kaufman
+    # factor is exactly singular, with determinant 0.
+    Fc = Jabr.cholesky(wrap(fam, [1.0 2; 2 1]); check=false)
+    @test_throws Jabr.PosDefException(2) Jabr.det(Fc)
+    @test_throws Jabr.PosDefException(2) Jabr.logdet(Fc)
+    @test_throws Jabr.PosDefException(2) Jabr.logabsdet(Fc)
+    Fu = Jabr.ldlt(wrap(fam, [0.0 1; 1 0]); pivot=false, check=false)
+    @test Fu.info == 1
+    @test_throws ArgumentError Jabr.det(Fu)
+    @test_throws Jabr.SingularException Fu \ rhs(fam, [1.0, 2.0])
+    @test Jabr.det(Jabr.ldlt(wrap(fam, [0.0 1; 1 0]))) ≈ -1
+    @test Jabr.det(Jabr.ldlt(wrap(fam, zeros(2, 2)); check=false)) == 0
+    @test Jabr.logabsdet(Jabr.lu(wrap(fam, [1.0 1; 1 1]); check=false))[1] == -Inf
+    @test_throws Jabr.SingularException Jabr.lu(wrap(fam, [1.0 1; 1 1]); check=false) \
+        rhs(fam, [1.0, 2.0])
+end
+
+@testset "Review round 5: element types and generic LU" begin
+    # Integer matrices: a clear error instead of an InexactError from a kernel.
+    for f in (Jabr.cholesky, Jabr.ldlt, Jabr.lu, Jabr.qr, Jabr.lq)
+        @test_throws ArgumentError f([4 1; 1 3])
+    end
+    @test_throws ArgumentError Jabr.lu(Complex{Int}[4 1; 1 3])
+    @test_throws ArgumentError Jabr.lu(Bool[1 0; 0 1])
+    @test Matrix(Jabr.lu(Rational{Int}[2 1; 1 3])) == [2 1; 1 3]
+    # `\` still solves integer systems in the division type.
+    @test Jabr.colmajor([2 1; 1 3]) \ [1, 0] ≈ [0.6, -0.2]
+    # Triangular integer solves promote to the division type too (#125).
+    @test Jabr.lower([2 0; 1 3]) \ [1, 0] ≈ [0.5, -1 / 6]
+    @test (Jabr.lower([2 0; 1 3]) \ [1, 0]) isa Vector{Float64}
+    @test [1 0] / Jabr.lower([2 0; 1 3]) ≈ [0.5 0]
+    @test Jabr.upper(Rational{Int}[2 1; 0 4]) \ Rational{Int}[1, 1] == [3 // 8, 1 // 4]
+    # Generic LU (#101): a NaN below a zero pivot propagates (as LAPACK)
+    # instead of being zeroed, and complex pivots use |re| + |im|.
+    F = Jabr.lu(BigFloat[0 1 2 7; NaN 1 3 8; 0 4 5 9]; check=false)
+    @test F.info == 1
+    @test any(isnan, Matrix(F.data))
+    Fc = Jabr.lu(Complex{BigFloat}[1.2 1; 0.8 + 0.8im 2])
+    @test Fc.p == [2, 1]  # |0.8+0.8i|₁ = 1.6 > 1.2 > |0.8+0.8i| ≈ 1.13
+    @test Fc.p == Jabr.lu(ComplexF64[1.2 1; 0.8 + 0.8im 2]).p
 end
 
 @testset "dense solves and helpers" begin
@@ -452,6 +535,10 @@ end
     S = X * X' + 40 * eye_like(Float64, 40)
     S[35, 35] = -1e6
     @test Jabr.cholesky(wrap(fam, S); check=false).info == 35
+    # Solving with a failed Cholesky factor throws (its partial factor would
+    # give a finite, wrong solution).
+    @test_throws Jabr.PosDefException(35) Jabr.cholesky(wrap(fam, S); check=false) \
+        rhs(fam, ones(40))
     @test_throws Jabr.PosDefException(35) Jabr.cholesky(wrap(fam, S))
     # Inputs that are not layout matrices or `Matrix` (here a SubArray) use
     # the generic copy, which must fill the lower triangle.
@@ -720,6 +807,19 @@ Base.promote_rule(::Type{MyR}, ::Type{<:Real}) = MyR
     A = MyR.([4.0 1 2; 1 3 0; 2 0 5])
     @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A)).R)[1, 1].v) ≈ sqrt(21)
     @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A); pivot=true).R)[1, 1].v) ≈ sqrt(29)
+end
+
+@testset "LU propagates a NaN below a zero pivot like LAPACK getf2 (#101)" begin
+    for T in (Float64, Float32),
+        A in (T[0 1 2 7; NaN 1 3 8; 0 4 5 9], T[0 1 2; NaN 1 3; 0 4 5])
+
+        F = Jabr.lu(A; check=false)
+        G = LinearAlgebra.lu(A; check=false)
+        @test F.info == G.info == 1
+        @test any(isnan, F.U) && any(isnan, G.U)
+    end
+    S = [1.0 2 3; 2 4 6; 1 0 1]
+    @test isapprox(Jabr.lu(S; check=false).U, LinearAlgebra.lu(S; check=false).U; nans=true)
 end
 
 end # module

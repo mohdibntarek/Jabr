@@ -28,6 +28,10 @@ const builtin = @import("builtin");
 /// lies below floatMin/eps, and kernels `leave` before their final
 /// rescaling/extraction so outputs are never flushed.
 const FlushSubnormals = struct {
+    /// MXCSR access needs the LLVM backend: the self-hosted x86 backend
+    /// rejects the memory operand, and flushing is only a speedup.
+    const supported = builtin.cpu.arch == .x86_64 and builtin.zig_backend == .stage2_llvm;
+
     saved: u32 = 0,
     active: bool = false,
 
@@ -35,19 +39,19 @@ const FlushSubnormals = struct {
     /// `rows x cols` block `p` (leading dimension `ld`; only rows
     /// `i <= j + band` of column `j`) is below floatMin/eps.
     fn enterUnlessTiny(comptime T: type, p: [*]const T, rows: usize, cols: usize, ld: usize, band: usize) FlushSubnormals {
-        if (comptime builtin.cpu.arch != .x86_64) return .{};
+        if (comptime !supported) return .{};
         return enterIf(!hasTinyEntry(T, p, rows, cols, ld, band));
     }
 
     /// `enterUnlessTiny` for a tridiagonal/bidiagonal pair `d`, `e`.
     fn enterUnlessTinyPair(comptime R: type, d: []const R, e: []const R) FlushSubnormals {
-        if (comptime builtin.cpu.arch != .x86_64) return .{};
+        if (comptime !supported) return .{};
         return enterIf(!hasTinyEntry(R, d.ptr, d.len, 1, d.len, d.len) and
             !hasTinyEntry(R, e.ptr, e.len, 1, e.len, e.len));
     }
 
     fn enterIf(ok: bool) FlushSubnormals {
-        if (comptime builtin.cpu.arch != .x86_64) return .{};
+        if (comptime !supported) return .{};
         if (!ok) return .{};
         var g = FlushSubnormals{ .active = true };
         asm volatile ("stmxcsr (%[p])"
@@ -65,7 +69,7 @@ const FlushSubnormals = struct {
     /// Restores the saved MXCSR; idempotent, so an early explicit `leave`
     /// before output rescaling can coexist with a `defer` for error paths.
     fn leave(self: *FlushSubnormals) void {
-        if (comptime builtin.cpu.arch != .x86_64) return;
+        if (comptime !supported) return;
         if (!self.active) return;
         self.active = false;
         var v = self.saved;
