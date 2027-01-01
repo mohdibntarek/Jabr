@@ -409,9 +409,6 @@ pub const QrFactor = struct {
     /// V-space row permutation: `iprow[p]` is the original row at V-space
     /// position `p` (the qr_pinv row permutation for the simplicial backend).
     iprow: []Idx,
-    /// Scratch buffer (length `m`) used to apply the row permutation around
-    /// the in-place Householder sweep without per-call allocation.
-    work: []Real,
     /// Original allocation lengths for `ri`/`rx` when they were trimmed in
     /// place after R compaction (0 = use the slice length).
     ri_alloc_len: usize = 0,
@@ -459,7 +456,6 @@ pub const QrFactor = struct {
         self.allocator.free(self.q);
         self.allocator.free(self.iq);
         self.allocator.free(self.iprow);
-        self.allocator.free(self.work);
         self.* = undefined;
     }
 
@@ -1280,10 +1276,6 @@ fn simplicialQr(
         iq[ix(v)] = @intCast(i);
     }
 
-    const work = try fac_alloc.alloc(Real, m);
-    errdefer fac_alloc.free(work);
-    @memset(work, 0);
-
     return .{
         .allocator = allocator,
         .m = m,
@@ -1299,7 +1291,6 @@ fn simplicialQr(
         .q = qo,
         .iq = iq,
         .iprow = iprow,
-        .work = work,
         .arena = fa.take(),
     };
 }
@@ -2518,10 +2509,6 @@ fn supernodalQr(
         qo[i] = v;
         iq[ix(v)] = @intCast(i);
     }
-    const work = try fac_alloc.alloc(Real, m);
-    errdefer fac_alloc.free(work);
-    @memset(work, 0);
-
     return .{
         .allocator = allocator,
         .m = m,
@@ -2537,7 +2524,6 @@ fn supernodalQr(
         .q = qo,
         .iq = iq,
         .iprow = iprow,
-        .work = work,
         .ri_alloc_len = r_alloc_len,
         .rx_alloc_len = r_alloc_len,
         .arena = fa.take(),
@@ -2828,13 +2814,14 @@ fn applyQPermVec(f: *const QrFactor, y: []Real, rev: bool) void {
 /// Public `Q` operator: `Q = P^{-1} Q_perm` with `iprow` the V-space row
 /// permutation (`(P b)[p] = b[iprow[p]]`), so `Q R = A[:, q]` and
 /// `Q^T b = Q_perm^T P b`. `rev = true` applies `Q`, `rev = false` `Q^T`.
-pub fn applyQVec(f: *const QrFactor, y: []Real, rev: bool) void {
-    std.debug.assert(y.len == f.m);
+/// `buf` is caller scratch of length `>= m` (the factor holds no mutable
+/// workspace, so concurrent applications on one factor are race-free).
+pub fn applyQVec(f: *const QrFactor, y: []Real, rev: bool, noalias buf: []Real) void {
+    std.debug.assert(y.len == f.m and buf.len >= f.m);
     if (f.iprow_identity) {
         applyQPermVec(f, y, rev);
         return;
     }
-    const buf = f.work;
     if (rev) {
         @memcpy(buf[0..f.m], y);
         applyQPermVec(f, buf[0..f.m], true);
@@ -2851,11 +2838,13 @@ pub fn applyQVec(f: *const QrFactor, y: []Real, rev: bool) void {
 /// permutation.
 pub fn buildQ(allocator: std.mem.Allocator, f: *const QrFactor, cols: usize) ![]Real {
     std.debug.assert(cols <= f.m);
+    const buf = try allocator.alloc(Real, f.m);
+    defer allocator.free(buf);
     const out = try allocator.alloc(Real, f.m * cols);
     @memset(out, 0);
     for (0..cols) |c| {
         out[c * f.m + c] = 1;
-        applyQVec(f, out[c * f.m .. (c + 1) * f.m], true);
+        applyQVec(f, out[c * f.m .. (c + 1) * f.m], true, buf);
     }
     return out;
 }
@@ -3073,8 +3062,8 @@ pub fn lqOptions(allocator: std.mem.Allocator, a: Csc, opts: Options) !LqFactor 
 }
 
 /// In-place-output minimum-norm wide LQ solve writing directly into `x`
-/// (`len f.n`) using caller scratch `work` (`len f.n`, used only when the
-/// column permutation is non-identity). `b` and `x` may alias.
+/// (`len f.n`) using caller scratch `work` (`len f.n`). `b` and `x` may
+/// alias.
 pub fn lqSolveInto(
     f: *const LqFactor,
     b: []const Real,
@@ -3082,6 +3071,7 @@ pub fn lqSolveInto(
     noalias work: []Real,
 ) !void {
     if (b.len != f.m or x.len != f.n) return error.DimensionMismatch;
+    if (work.len < f.n) return error.BadWorkspace;
     if (x.ptr != b.ptr) {
         @memset(x, 0);
         @memcpy(x[0..f.m], b);
@@ -3107,9 +3097,8 @@ pub fn lqSolveInto(
             x[j] = (x[j] - s) / d;
         }
     }
-    applyQVec(&f.qr, x, true);
+    applyQVec(&f.qr, x, true, work[0..f.n]);
     if (f.q_identity) return;
-    if (work.len < f.n) return error.BadWorkspace;
     for (f.q, 0..) |dst, k| work[ix(dst)] = x[k];
     @memcpy(x, work[0..f.n]);
 }

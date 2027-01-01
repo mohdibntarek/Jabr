@@ -2730,6 +2730,54 @@ test "supernodal: serial and threaded factors are bitwise identical" {
     }
 }
 
+test "supernodal: threaded factorizations from several user threads" {
+    // Each user thread runs level-parallel factorizations (spin-pool phases,
+    // serialized per pool size) on its own matrix; every factor must equal
+    // the serial one bitwise.
+    if (comptime @import("builtin").single_threaded) return error.SkipZigTest;
+    const allocator = std.heap.c_allocator;
+    const amd_mod = @import("amd.zig");
+    const sizes = [_]u64{ 24, 28, 32 };
+    var mats: [sizes.len]matrices.Mat = undefined;
+    var refs: [sizes.len]SupernodalFactor = undefined;
+    for (sizes, 0..) |N, i| {
+        var m = try matrices.build(allocator, .lap2d, N);
+        defer m.deinit(allocator);
+        var perm = try amd_mod.amd(allocator, &m);
+        defer perm.deinit(allocator);
+        mats[i] = try amd_mod.permuteSym(allocator, &m, perm.p);
+        refs[i] = try factorizeBuilt(allocator, &mats[i], .chol, 4, 1, default_min_level_elems, default_min_parallel_elems, true, null, null);
+    }
+    defer for (&mats, &refs) |*m, *r| {
+        r.deinit(allocator);
+        m.deinit(allocator);
+    };
+    const Worker = struct {
+        fn run(m: *const matrices.Mat, ref: *const SupernodalFactor, nthreads: usize, bad: *std.atomic.Value(bool)) void {
+            for (0..6) |_| {
+                var stats = SuperStats{};
+                var sf = factorizeBuilt(std.heap.c_allocator, m, .chol, 4, nthreads, 0, 0, true, &stats, null) catch {
+                    bad.store(true, .monotonic);
+                    return;
+                };
+                defer sf.deinit(std.heap.c_allocator);
+                if (!stats.threaded) bad.store(true, .monotonic);
+                expectIdenticalFactors(ref, &sf) catch bad.store(true, .monotonic);
+            }
+        }
+    };
+    var bad = std.atomic.Value(bool).init(false);
+    // Two threads per matrix: the same pool size contends for one spin pool,
+    // the other size gets its own.
+    var threads: [2 * sizes.len]std.Thread = undefined;
+    for (&threads, 0..) |*t, k| {
+        const i = k % sizes.len;
+        t.* = try std.Thread.spawn(.{}, Worker.run, .{ &mats[i], &refs[i], @as(usize, if (k < sizes.len) 4 else 3), &bad });
+    }
+    for (threads) |t| t.join();
+    try testing.expect(!bad.load(.monotonic));
+}
+
 test "supernodal: packed block invariants and residual" {
     const allocator = testing.allocator;
     var m = try matrices.buildLap2d(allocator, 8);

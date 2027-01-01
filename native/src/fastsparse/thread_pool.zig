@@ -107,7 +107,7 @@ const ThreadedPool = struct {
                 return;
             };
             self.mutex.unlock(io);
-            job.runFn(job.ctx, index, self.nthreads);
+            callJob(job, index, self.nthreads);
             self.mutex.lockUncancelable(io);
             self.completed += 1;
             if (self.completed == self.nthreads - 1) self.done_cond.signal(io);
@@ -117,13 +117,15 @@ const ThreadedPool = struct {
     /// Runs `job` on the pool; the calling thread executes worker 0 while the
     /// parked workers execute 1..nthreads-1. Blocks until all workers finish.
     pub fn run(self: *ThreadedPool, job: Job) void {
-        if (self.nthreads <= 1) {
+        // A nested region (called from inside a job of any thread pool) runs
+        // serially: waiting on a `run_lock` from a job could deadlock on this
+        // pool (held by the job's own caller) or in a cycle across pools.
+        if (self.nthreads <= 1 or job_depth != 0) {
             job.runFn(job.ctx, 0, 1);
             return;
         }
         const io = self.io;
-        // Not re-entrant: a pool worker must not call `run` on this same
-        // pool. Concurrent external callers are serialized here.
+        // Concurrent external callers are serialized here.
         self.run_lock.lockUncancelable(io);
         defer self.run_lock.unlock(io);
         self.mutex.lockUncancelable(io);
@@ -133,7 +135,7 @@ const ThreadedPool = struct {
         self.job_cond.broadcast(io);
         self.mutex.unlock(io);
 
-        job.runFn(job.ctx, 0, self.nthreads);
+        callJob(job, 0, self.nthreads);
 
         self.mutex.lockUncancelable(io);
         while (self.completed < self.nthreads - 1) {
@@ -142,6 +144,21 @@ const ThreadedPool = struct {
         self.mutex.unlock(io);
     }
 };
+
+/// Nesting depth of thread-pool job callbacks on the calling thread.
+threadlocal var job_depth: usize = 0;
+
+/// True inside a thread-pool job callback (on a worker or on the caller
+/// running worker 0); nested parallel regions then run serially.
+pub fn inJob() bool {
+    return job_depth != 0;
+}
+
+fn callJob(job: Job, worker: usize, nworkers: usize) void {
+    job_depth += 1;
+    defer job_depth -= 1;
+    job.runFn(job.ctx, worker, nworkers);
+}
 
 const Pool = if (builtin.single_threaded) SerialPool else ThreadedPool;
 
@@ -231,4 +248,63 @@ test "serial pool path is a plain call" {
     try std.testing.expectEqual(@as(usize, 1), pool.nthreads);
     pool.run(.{ .ctx = @ptrCast(&hits), .runFn = Ctx.run });
     try std.testing.expectEqual(@as(usize, 1), hits);
+}
+
+test "nested run from inside a job runs serially instead of deadlocking" {
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
+    const Ctx = struct {
+        hits: [4]std.atomic.Value(usize) = @splat(.init(0)),
+        nested_workers: std.atomic.Value(usize) = .init(0),
+
+        fn inner(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ctx)));
+            std.debug.assert(worker == 0);
+            _ = self.nested_workers.fetchAdd(nworkers, .monotonic);
+        }
+
+        fn outer(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ctx)));
+            // Same pool (its run lock is held by this job's caller) and
+            // another pool: both must complete serially.
+            get(4).run(.{ .ctx = ctx, .runFn = inner });
+            get(3).run(.{ .ctx = ctx, .runFn = inner });
+            _ = self.hits[worker].fetchAdd(1, .monotonic);
+        }
+    };
+    var c: Ctx = .{};
+    const pool = get(4);
+    try std.testing.expectEqual(@as(usize, 4), pool.nthreads);
+    pool.run(.{ .ctx = @ptrCast(&c), .runFn = Ctx.outer });
+    for (&c.hits) |*h| try std.testing.expectEqual(@as(usize, 1), h.load(.monotonic));
+    // 4 outer workers x 2 nested serial regions, each with nworkers == 1.
+    try std.testing.expectEqual(@as(usize, 8), c.nested_workers.load(.monotonic));
+    try std.testing.expect(!inJob());
+}
+
+test "concurrent callers from several user threads share one pool" {
+    if (comptime builtin.single_threaded) return error.SkipZigTest;
+    const Ctx = struct {
+        sums: [4]u64 = @splat(0),
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ctx)));
+            self.sums[worker] += worker + nworkers;
+        }
+
+        fn caller(bad: *std.atomic.Value(bool)) void {
+            for (0..200) |_| {
+                var c: @This() = .{};
+                get(4).run(.{ .ctx = @ptrCast(&c), .runFn = run });
+                for (c.sums, 0..) |s, w| {
+                    if (s != w + 4) bad.store(true, .monotonic);
+                }
+            }
+        }
+    };
+    var bad = std.atomic.Value(bool).init(false);
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Ctx.caller, .{&bad});
+    for (threads) |t| t.join();
+    try std.testing.expect(!bad.load(.monotonic));
 }
