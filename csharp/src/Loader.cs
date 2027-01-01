@@ -387,11 +387,14 @@ internal static class Loader
     // open interacts with fcntl locks on macOS and NFS. On Windows it is
     // FileStream.Lock (LockFile). The OS drops the lock when the holder exits,
     // so there is no timeout; Dispose releases it. The file is never
-    // truncated or deleted. Locks belong to the process, not a thread:
-    // EnsureLibrary only runs under Native's Gate lock.
+    // truncated or deleted. Record locks belong to the process, not a thread:
+    // EnsureLibrary only runs under Native's Gate lock, and a flock on
+    // .jabr-build-threads.lock (held per open file) excludes copies of this
+    // assembly in other AssemblyLoadContexts, which have their own Gate.
     private sealed class BuildLock : IDisposable
     {
         private const int F_LOCK = 1, F_TLOCK = 2; // the same on Linux and macOS
+        private const int LOCK_EX = 2, LOCK_NB = 4; // the same on Linux and macOS
         private const int O_RDWR = 2, ENOENT = 2, EINTR = 4, EACCES = 13;
         private static int EAGAIN => OperatingSystem.IsLinux() ? 11 : 35;
 
@@ -402,11 +405,14 @@ internal static class Loader
         [DllImport("libc", EntryPoint = "lockf", SetLastError = true)]
         private static extern int Lockf(int fd, int cmd, nint len);
 
+        [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+        private static extern int Flock(int fd, int op);
+
         [DllImport("libc", EntryPoint = "close")]
         private static extern int Close(int fd);
 
         private readonly FileStream? _stream; // Windows
-        private int _fd = -1; // Unix
+        private int _fd = -1, _threadFd = -1; // Unix
 
         internal BuildLock(string prefix)
         {
@@ -433,30 +439,35 @@ internal static class Loader
                     }
                     return;
                 }
-                // Opened without O_CREAT (see Open), so a missing file is
-                // created first. Should the brief flock that FileStream takes
-                // meet another process's lock on the file it just created,
-                // CreateNew fails and the file, which then exists, is opened.
-                while ((_fd = Open(path, O_RDWR)) < 0)
+                // The record lock below belongs to the whole process, so a copy
+                // of this assembly in another AssemblyLoadContext would "hold"
+                // it too, and the first to close its descriptor would release
+                // it for the other. A flock on a separate file, held per open
+                // file, excludes them first; the lock file itself is opened
+                // only then. (A separate file: on macOS and the BSDs, flock and
+                // record locks on one file conflict even within a process.)
+                var threadPath = Path.Combine(prefix, ".jabr-build-threads.lock");
+                _threadFd = OpenOrCreate(threadPath);
+                var waited = false;
+                if (Flock(_threadFd, LOCK_EX | LOCK_NB) != 0)
                 {
                     var err = Marshal.GetLastPInvokeError();
-                    if (err != ENOENT) throw Failure(path, "open", err);
-                    try
+                    if (err != EAGAIN && err != EINTR) throw Failure(threadPath, "lock", err);
+                    Waiting(prefix);
+                    waited = true;
+                    while (Flock(_threadFd, LOCK_EX) != 0)
                     {
-                        new FileStream(path, FileMode.CreateNew, FileAccess.Write,
-                            FileShare.ReadWrite | FileShare.Delete).Dispose();
-                    }
-                    catch (IOException) when (File.Exists(path))
-                    {
-                        // Another process created it; open it now.
+                        err = Marshal.GetLastPInvokeError();
+                        if (err != EINTR) throw Failure(threadPath, "lock", err);
                     }
                 }
+                _fd = OpenOrCreate(path);
                 // The file offset is 0, so lockf locks byte 0 alone.
                 if (Lockf(_fd, F_TLOCK, 1) != 0)
                 {
                     var err = Marshal.GetLastPInvokeError();
                     if (err != EACCES && err != EAGAIN && err != EINTR) throw Failure(path, "lock", err);
-                    Waiting(prefix);
+                    if (!waited) Waiting(prefix);
                     while (Lockf(_fd, F_LOCK, 1) != 0)
                     {
                         err = Marshal.GetLastPInvokeError();
@@ -472,6 +483,30 @@ internal static class Loader
             }
         }
 
+        // Opened without O_CREAT (see Open), so a missing file is created
+        // first. Should the brief flock that FileStream takes meet another
+        // process's lock on the file it just created, CreateNew fails and the
+        // file, which then exists, is opened.
+        private static int OpenOrCreate(string path)
+        {
+            int fd;
+            while ((fd = Open(path, O_RDWR)) < 0)
+            {
+                var err = Marshal.GetLastPInvokeError();
+                if (err != ENOENT) throw Failure(path, "open", err);
+                try
+                {
+                    new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                        FileShare.ReadWrite | FileShare.Delete).Dispose();
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    // Another process created it; open it now.
+                }
+            }
+            return fd;
+        }
+
         private static void Waiting(string prefix) =>
             Console.Error.WriteLine($"jabr: waiting for another build in {prefix}");
 
@@ -484,6 +519,8 @@ internal static class Loader
             _stream?.Dispose();
             if (_fd >= 0) Close(_fd);
             _fd = -1;
+            if (_threadFd >= 0) Close(_threadFd);
+            _threadFd = -1;
         }
     }
 

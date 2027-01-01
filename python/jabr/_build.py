@@ -213,7 +213,23 @@ def missing_types(types, native_dir=None):
 
 # fcntl record locks belong to the process (and closing any descriptor of the
 # file drops them), so threads of this process are serialized here first.
+# This lock is per interpreter, so subinterpreters (e.g. mod_wsgi apps) are
+# also kept apart by a flock on a separate file in build_lock.
 _THREAD_LOCK = threading.Lock()
+
+
+def _try_flock(fd, blocking):
+    """flock ``fd`` exclusively (held per open file, so it also excludes other
+    interpreters of this process); False if it is busy (non-blocking)."""
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        return True
+    except OSError as exc:
+        if blocking or exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
 
 
 def _try_lock(fd, blocking):
@@ -259,24 +275,44 @@ def build_lock(prefix):
     """
     prefix = Path(prefix)
     path = prefix / ".jabr-build.lock"
+    # The record lock is held by the whole process, so subinterpreters (each
+    # with its own _THREAD_LOCK) would all "hold" it, and the first to close
+    # its descriptor would release it for the others. A flock on a separate
+    # file, held per open file, excludes them first. (A separate file: on
+    # macOS and the BSDs, flock and record locks on one file conflict even
+    # within a process.) Windows locks are per handle already.
+    posix = not sys.platform.startswith("win")
+    # Locks taken in order: (file, function that tries to lock it).
+    steps = [(prefix / ".jabr-build-threads.lock", _try_flock)] if posix else []
+    steps.append((path, _try_lock))
     with _THREAD_LOCK:
+        fds = []
         try:
-            prefix.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
-        except OSError as exc:
-            raise RuntimeError(f"cannot open the build lock {path}: {exc}") from exc
-        try:
-            try:
-                if not _try_lock(fd, blocking=False):
-                    print(
-                        f"jabr: waiting for another build in {prefix}", file=sys.stderr
-                    )
-                    _try_lock(fd, blocking=True)
-            except OSError as exc:
-                raise RuntimeError(f"cannot lock {path}: {exc}") from exc
+            announced = False
+            for lock_path, try_lock in steps:
+                try:
+                    prefix.mkdir(parents=True, exist_ok=True)
+                    fds.append(os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666))
+                except OSError as exc:
+                    raise RuntimeError(
+                        f"cannot open the build lock {lock_path}: {exc}"
+                    ) from exc
+                try:
+                    if not try_lock(fds[-1], blocking=False):
+                        if not announced:
+                            print(
+                                f"jabr: waiting for another build in {prefix}",
+                                file=sys.stderr,
+                            )
+                        announced = True
+                        try_lock(fds[-1], blocking=True)
+                except OSError as exc:
+                    raise RuntimeError(f"cannot lock {lock_path}: {exc}") from exc
             yield
         finally:
-            os.close(fd)
+            # The record lock first.
+            for fd in reversed(fds):
+                os.close(fd)
 
 
 class RequestedZigError(RuntimeError):

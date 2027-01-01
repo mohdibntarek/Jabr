@@ -407,8 +407,8 @@ final class Loader {
      * an exclusive lock on byte 0 of {@code <prefix>/.jabr-build.lock} (an fcntl record lock on
      * POSIX, as the other bindings take, and LockFileEx on Windows). The OS drops it when the
      * holder exits, so there is no timeout; closing the returned channel releases it. The file is
-     * never truncated or deleted. ensureLibrary is synchronized, so this JVM never asks twice
-     * (which would throw OverlappingFileLockException).
+     * never truncated or deleted. Callers hold {@link #jvmBuildMonitor}, so this JVM never asks
+     * twice (which would throw OverlappingFileLockException).
      */
     static FileChannel buildLock(Path prefix) {
         Path path = prefix.resolve(".jabr-build.lock");
@@ -425,6 +425,24 @@ final class Loader {
             closeQuietly(ch);
             throw new JabrException("could not lock " + path + " (the Jabr build lock): " + e, e);
         }
+    }
+
+    /**
+     * A monitor for the build lock on {@code prefix} shared by every copy of this class in the JVM
+     * (interned strings are JVM-wide). Each class loader that loads these bindings has its own
+     * ensureLibrary lock, and file locks belong to the JVM: a second copy would fail with
+     * OverlappingFileLockException, and closing its channel would release the first copy's lock
+     * (closing any descriptor of a file drops the process's record locks on it).
+     */
+    static Object jvmBuildMonitor(Path prefix) {
+        Path key = prefix.toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(key);
+            key = key.toRealPath();
+        } catch (IOException e) {
+            // buildLock reports it.
+        }
+        return ("jabr build lock " + key).intern();
     }
 
     private static void closeQuietly(FileChannel ch) {
@@ -470,27 +488,30 @@ final class Loader {
             if (force || !usable(nativeDir, lib, required)) needsBuild = true;
         }
         if (autoBuild && needsBuild) {
+            Path prefix = nativeDir.resolve("zig-out");
             // Held until the library is built and dated, so another process
             // never builds in between or loads a library from another build.
-            FileChannel lock = buildLock(nativeDir.resolve("zig-out"));
-            try {
-                // Checked again under the lock: another process may have just
-                // built what is needed, and the types record may have changed.
-                lib = findLib(builtLibDir(nativeDir));
-                if (lib != null && !force && usable(nativeDir, lib, required)) return lib;
-                // Keep every type the existing library exports, so a rebuild
-                // never drops types another binding sharing native/ relies on.
-                String built = lib == null ? null : builtTypes(nativeDir);
-                return buildNative(nativeDir, built == null ? spec : normalizeTypes(built + "," + spec));
-            } catch (JabrException e) {
-                if (lib == null || e instanceof RequestedZigException) throw e;
-                // A needed rebuild that fails is an error, never a reason to run
-                // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
-                throw new JabrException("rebuilding " + lib
-                        + " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): "
-                        + e.getMessage(), e);
-            } finally {
-                closeQuietly(lock);
+            synchronized (jvmBuildMonitor(prefix)) {
+                FileChannel lock = buildLock(prefix);
+                try {
+                    // Checked again under the lock: another process may have just
+                    // built what is needed, and the types record may have changed.
+                    lib = findLib(builtLibDir(nativeDir));
+                    if (lib != null && !force && usable(nativeDir, lib, required)) return lib;
+                    // Keep every type the existing library exports, so a rebuild
+                    // never drops types another binding sharing native/ relies on.
+                    String built = lib == null ? null : builtTypes(nativeDir);
+                    return buildNative(nativeDir, built == null ? spec : normalizeTypes(built + "," + spec));
+                } catch (JabrException e) {
+                    if (lib == null || e instanceof RequestedZigException) throw e;
+                    // A needed rebuild that fails is an error, never a reason to run
+                    // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+                    throw new JabrException("rebuilding " + lib
+                            + " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): "
+                            + e.getMessage(), e);
+                } finally {
+                    closeQuietly(lock);
+                }
             }
         }
         if (lib != null) {
