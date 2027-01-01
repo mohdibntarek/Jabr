@@ -118,5 +118,5 @@ SMF 0.3.4. See `results/summary.md` for the full table and
 `results/*.tsv` for raw timings and residuals.
 
 Headline single-thread result on the 39 valid non-symmetric-factorization rows:
-Jabr Zig is faster than the best external engine on 37/39 rows (median 0.56x of
-the best external time), and Jabr Julia on 34/39 rows (median 0.63x).
+Jabr Zig is faster than the best external engine on 36/39 rows (median 0.54x of
+the best external time), and Jabr Julia on 35/39 rows (median 0.63x).
