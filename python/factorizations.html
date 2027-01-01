@@ -370,13 +370,13 @@ F = jabr.<span class="hl-type">LinearAlgebra</span>.<span class="hl-fn">eigen</s
 <p>Dense factorization inputs accept the same array-like objects as the rest of the package &#40;NumPy arrays, Fortran/strided views, PyTorch CPU tensors, SciPy sparse matrices, ...&#41;. Complex Cholesky requires a complex build of <code>libjabr</code>; see <a href="arrays.html#supported-scalar-types">Arrays and interop</a>.</p>
 <h2 id="sparse-factorizations">Sparse factorizations</h2>
 <p><code>SparseCholeskyFactor</code>, <code>SparseLDLTFactor</code>, <code>SparseLUFactor</code> and <code>SparseQRFactor</code> factor a sparse matrix once into an opaque native handle and then solve any number of right-hand sides.</p>
-<p><strong>Input.</strong> Each constructor accepts a SciPy sparse matrix/array &#40;converted with <code>tocsc&#40;&#41;</code>&#41;, a <code>jabr.SparseCSC</code>, or a dense 2-D array &#40;its nonzeros are used&#41;. <code>jabr.SparseCSC&#40;data, indices, indptr, shape&#41;</code> &#40;aliases <code>values</code>, <code>rowval</code>, <code>colptr</code>&#41; and <code>jabr.as_sparse_csc&#40;a&#41;</code> build the 0-based CSC container directly. The CSC rules are the same for every input:</p>
+<p><strong>Input.</strong> The constructors take a <code>jabr.SparseCSC</code> or a SciPy CSC matrix/array, passed to libjabr without copying. <code>jabr.SparseCSC&#40;data, indices, indptr, shape&#41;</code> &#40;aliases <code>values</code>, <code>rowval</code>, <code>colptr</code>&#41; wraps contiguous 1-D NumPy arrays of the ABI types &#40;<code>np.intp</code> indices, float or complex values&#41; as is; keep them alive and unmodified while the matrix or a factorization being built uses them. Anything that would need a copy raises <code>TypeError</code> naming the explicit conversion: lists or other index dtypes &#40;<code>np.asarray&#40;x, dtype&#61;np.intp&#41;</code>&#41;, dense arrays, SciPy CSR/COO or SciPy matrices with 32-bit indices &#40;<code>jabr.as_sparse_csc&#40;A&#41;</code>, which copies&#41;. The CSC rules are the same for every input:</p>
 <ul>
 <li><p>indices are <strong>0-based</strong>; <code>indptr</code> has <code>cols &#43; 1</code> entries, starts at 0 and ends at <code>nnz</code>, and every row index lies in <code>&#91;0, rows&#41;</code>;</p>
 </li>
-<li><p>row indices may be unsorted within a column: they are sorted &#40;values permuted along&#41; on a copy, so the caller&#39;s arrays are never modified;</p>
+<li><p>row indices must be strictly ascending within each column &#40;canonical form&#41;: unsorted or duplicate rows raise <code>jabr.InvalidArgument</code> naming <code>jabr.canonicalize_csc</code>, including SciPy matrices in non-canonical form &#40;<code>A.sum_duplicates&#40;&#41;</code> / <code>A.sort_indices&#40;&#41;</code> also fix those&#41;;</p>
 </li>
-<li><p>a duplicate row index within a column raises <code>jabr.InvalidArgument</code>; entries are never summed. This includes SciPy CSC/CSR matrices in non-canonical form &#40;call <code>sum_duplicates&#40;&#41;</code> first&#41;. A SciPy COO matrix is converted by SciPy, which sums its duplicates.</p>
+<li><p><code>jabr.canonicalize_csc&#40;data, indices, indptr, shape&#41;</code> &#40;or <code>jabr.canonicalize_csc&#40;A&#41;</code> for a SciPy matrix or <code>SparseCSC</code>&#41; returns a new canonical <code>SparseCSC</code>: each column sorted and duplicate rows summed, like SciPy&#39;s <code>sum_duplicates</code>; the inputs are never modified. SciPy&#39;s COO to CSC conversion also sums duplicates.</p>
 </li>
 </ul>
 <p>Values use the usual dtype promotion &#40;<code>float32</code>, <code>float64</code>, <code>complex64</code>, <code>complex128</code>, as built into <code>libjabr</code>&#41;; <code>dtype&#61;</code> forces one.</p>
@@ -387,15 +387,20 @@ F = jabr.<span class="hl-type">LinearAlgebra</span>.<span class="hl-fn">eigen</s
 <span class="hl-keyword">import</span> jabr
 
 <span class="hl-comment"># Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.</span>
-A = jabr.<span class="hl-type">SparseCSC</span>([<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>], [<span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">2</span>], [<span class="hl-number">0</span>, <span class="hl-number">2</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>], (<span class="hl-number">3</span>, <span class="hl-number">3</span>))
+A = jabr.<span class="hl-type">SparseCSC</span>(
+    np.<span class="hl-fn">array</span>([<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]),
+    np.<span class="hl-fn">array</span>([<span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">2</span>], dtype=np.intp),
+    np.<span class="hl-fn">array</span>([<span class="hl-number">0</span>, <span class="hl-number">2</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>], dtype=np.intp),
+    (<span class="hl-number">3</span>, <span class="hl-number">3</span>),
+)
 <span class="hl-keyword">with</span> jabr.<span class="hl-type">SparseCholeskyFactor</span>(A) <span class="hl-keyword">as</span> F:
     <span class="hl-builtin">print</span>(F.<span class="hl-fn">solve</span>(np.<span class="hl-fn">array</span>([<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>])))   <span class="hl-comment"># [0.1786 0.2857 0.6786]</span>
 
 T = np.<span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">3.0</span>]])
-<span class="hl-keyword">with</span> jabr.<span class="hl-type">SparseQRFactor</span>(T) <span class="hl-keyword">as</span> Q:
+<span class="hl-keyword">with</span> jabr.<span class="hl-type">SparseQRFactor</span>(jabr.<span class="hl-fn">as_sparse_csc</span>(T)) <span class="hl-keyword">as</span> Q:
     <span class="hl-builtin">print</span>(Q.<span class="hl-fn">solve</span>(np.<span class="hl-fn">array</span>([<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">4.0</span>])))   <span class="hl-comment"># least squares: [0.9 0.9]</span>
 
-F = jabr.<span class="hl-type">SparseCholeskyFactor</span>(np.<span class="hl-fn">diag</span>([<span class="hl-number">1.0</span>, -<span class="hl-number">1.0</span>]), check=<span class="hl-keyword">False</span>)
+F = jabr.<span class="hl-type">SparseCholeskyFactor</span>(jabr.<span class="hl-fn">as_sparse_csc</span>(np.<span class="hl-fn">diag</span>([<span class="hl-number">1.0</span>, -<span class="hl-number">1.0</span>])), check=<span class="hl-keyword">False</span>)
 <span class="hl-builtin">print</span>(F.info, F.<span class="hl-fn">issuccess</span>())   <span class="hl-comment"># 2 False</span>
 F.<span class="hl-fn">close</span>()</code></pre>
 </div>
