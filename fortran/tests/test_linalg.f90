@@ -17,7 +17,12 @@ program test_linalg
   type(sym_eigen_factor) :: seig
   type(eigen_factor) :: geig
   type(svd_factor) :: sv, svf
+  type(sparse_csc) :: spc, spc_tall
+  type(sparse_factor) :: sp_chol, sp_ldlt, sp_lu, sp_qr
   real(c_double), allocatable :: sym(:,:), rot(:,:), wsym(:), svals(:)
+  real(c_double), allocatable :: sp_rhs(:), sp_sol(:), sp_sol2(:), sp_res(:)
+  real(c_double), allocatable :: sp_b(:,:), sp_sol_mat(:,:)
+  real(c_double), allocatable :: sp_tall(:,:), sp_rhs4(:), sp_x2(:), sp_res4(:)
   complex(c_double_complex), allocatable :: wgen(:), crec(:,:)
   integer :: i, j
   real(c_double) :: r, co, so
@@ -234,6 +239,92 @@ program test_linalg
   chol = ws%cholesky(a)
   call check(.not. chol%success(), "cholesky failure reported")
   call check(chol%status() /= JABR_OK, "cholesky failure status")
+
+  ! Sparse direct factorizations via 0-based CSC descriptors.
+  spd = reshape([4.0_c_double, 1.0_c_double, 0.0_c_double, &
+                 1.0_c_double, 4.0_c_double, 1.0_c_double, &
+                 0.0_c_double, 1.0_c_double, 4.0_c_double], [3, 3])
+  spc = jabr_sparse_from_dense(spd)
+  call check(spc%rows == 3 .and. spc%cols == 3 .and. spc%nnz == 7, "sparse CSC conversion")
+  call check(size(spc%colptr) == 4 .and. spc%colptr(1) == 0 .and. &
+             spc%colptr(4) == 7 .and. size(spc%rowval) == 7, "sparse CSC layout")
+  allocate(sp_rhs(3), sp_sol(3), sp_sol2(3), sp_res(3))
+  sp_rhs = [1.0_c_double, 2.0_c_double, 3.0_c_double]
+
+  sp_chol = jabr_sparse_cholesky(spc)
+  call check(sp_chol%success(), "sparse cholesky")
+  sp_sol = sp_chol%solve(sp_rhs)
+  sp_res = matmul(spd, sp_sol) - sp_rhs
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse cholesky residual")
+  sp_sol2 = jabr_sparse_solve(sp_chol, [2.0_c_double, -1.0_c_double, 4.0_c_double])
+  sp_res = matmul(spd, sp_sol2) - [2.0_c_double, -1.0_c_double, 4.0_c_double]
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse cholesky repeated solve")
+  allocate(sp_b(3, 2), sp_sol_mat(3, 2))
+  sp_b(:, 1) = sp_rhs
+  sp_b(:, 2) = [2.0_c_double, -1.0_c_double, 4.0_c_double]
+  sp_sol_mat = sp_chol%solve(sp_b)
+  call check(maxval(abs(matmul(spd, sp_sol_mat(:, 1)) - sp_b(:, 1))) < 1.0e-10_c_double, &
+             "sparse cholesky matrix solve 1")
+  call check(maxval(abs(matmul(spd, sp_sol_mat(:, 2)) - sp_b(:, 2))) < 1.0e-10_c_double, &
+             "sparse cholesky matrix solve 2")
+  call jabr_sparse_free(sp_chol)
+  call check(.not. sp_chol%success(), "sparse cholesky freed")
+  call sp_chol%free()
+
+  sp_ldlt = jabr_sparse_ldlt(spc)
+  call check(sp_ldlt%success(), "sparse ldlt")
+  sp_sol = sp_ldlt%solve(sp_rhs)
+  sp_res = matmul(spd, sp_sol) - sp_rhs
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse ldlt residual")
+  sp_sol2 = sp_ldlt%solve([2.0_c_double, -1.0_c_double, 4.0_c_double])
+  sp_res = matmul(spd, sp_sol2) - [2.0_c_double, -1.0_c_double, 4.0_c_double]
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse ldlt repeated solve")
+  sp_sol_mat = sp_ldlt%solve(sp_b)
+  call check(maxval(abs(matmul(spd, sp_sol_mat) - sp_b)) < 1.0e-10_c_double, &
+             "sparse ldlt matrix solve")
+  call sp_ldlt%free()
+  call check(.not. sp_ldlt%success(), "sparse ldlt freed")
+  call sp_ldlt%free()
+
+  sp_lu = jabr_sparse_lu(spc)
+  call check(sp_lu%success(), "sparse lu")
+  sp_sol = sp_lu%solve(sp_rhs)
+  sp_res = matmul(spd, sp_sol) - sp_rhs
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse lu residual")
+  sp_sol2 = sp_lu%solve([2.0_c_double, -1.0_c_double, 4.0_c_double])
+  sp_res = matmul(spd, sp_sol2) - [2.0_c_double, -1.0_c_double, 4.0_c_double]
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse lu repeated solve")
+  call jabr_sparse_free(sp_lu)
+  call check(.not. sp_lu%success(), "sparse lu freed")
+
+  sp_qr = jabr_sparse_qr(spc)
+  call check(sp_qr%success(), "sparse qr")
+  sp_sol = sp_qr%solve(sp_rhs)
+  sp_res = matmul(spd, sp_sol) - sp_rhs
+  call check(maxval(abs(sp_res)) < 1.0e-10_c_double, "sparse qr residual")
+  call sp_qr%free()
+  call check(.not. sp_qr%success(), "sparse qr freed")
+
+  allocate(sp_tall(4, 2))
+  sp_tall = reshape([1.0_c_double, 1.0_c_double, 1.0_c_double, 1.0_c_double, &
+                     0.0_c_double, 1.0_c_double, 2.0_c_double, 3.0_c_double], [4, 2])
+  spc_tall = jabr_sparse_from_dense(sp_tall)
+  call check(spc_tall%rows == 4 .and. spc_tall%cols == 2 .and. spc_tall%nnz == 7, &
+             "sparse tall CSC conversion")
+  sp_qr = jabr_sparse_qr(spc_tall)
+  call check(sp_qr%success(), "sparse tall qr")
+  allocate(sp_rhs4(4), sp_x2(2), sp_res4(4))
+  sp_rhs4 = [1.0_c_double, 2.0_c_double, 3.0_c_double, 4.0_c_double]
+  sp_x2 = sp_qr%solve(sp_rhs4)
+  call check(size(sp_x2) == 2 .and. maxval(abs(sp_x2 - [1.0_c_double, 1.0_c_double])) < &
+             1.0e-10_c_double, "sparse tall qr solve")
+  sp_res4 = matmul(sp_tall, sp_x2) - sp_rhs4
+  call check(maxval(abs(sp_res4)) < 1.0e-10_c_double, "sparse tall qr residual")
+  sp_x2 = sp_qr%solve([2.0_c_double, 3.0_c_double, 4.0_c_double, 5.0_c_double])
+  call check(maxval(abs(sp_x2 - [2.0_c_double, 1.0_c_double])) < 1.0e-10_c_double, &
+             "sparse tall qr repeated solve")
+  call sp_qr%free()
+  call check(.not. sp_qr%success(), "sparse tall qr freed")
 
   call ws%destroy()
   call check(.not. ws%is_initialized(), "workspace destroyed")

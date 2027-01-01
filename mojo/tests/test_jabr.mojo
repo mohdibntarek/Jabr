@@ -1,5 +1,7 @@
 from jabr import (
     Matrix,
+    SparseCSC,
+    SparseFactor,
     Workspace,
     array,
     eye,
@@ -12,6 +14,11 @@ from jabr import (
     _check,
     load,
     ones,
+    sparse_cholesky,
+    sparse_from_dense,
+    sparse_ldlt,
+    sparse_lu,
+    sparse_qr,
     zeros,
 )
 from jabr_numpy import (
@@ -176,8 +183,99 @@ def main() raises:
     check(near(np_tri[0], 1.0, 1.0e-12) and near(np_tri[1], 1.0, 1.0e-12), "numpy solve_triangular")
 
     test_spectral()
+    test_sparse()
 
     print("All Mojo tests passed.")
+
+
+def test_sparse() raises:
+    var spd = array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
+    var csc: SparseCSC = sparse_from_dense(spd)
+    check(csc.rows == 3 and csc.cols == 3 and csc.nnz == 7, "sparse CSC conversion")
+    check(
+        len(csc.colptr) == 4 and csc.colptr[0] == UInt(0) and csc.colptr[3] == UInt(7) and len(csc.rowval) == 7,
+        "sparse CSC layout",
+    )
+    var rhs = List[Float64]([1.0, 2.0, 3.0])
+    var rhs2 = List[Float64]([2.0, -1.0, 4.0])
+
+    var f_chol: SparseFactor = sparse_cholesky(csc)
+    check(f_chol.success() and f_chol.info() == 0, "sparse cholesky")
+    var sol = f_chol.solve_vec(rhs)
+    var res = matmul(spd, Matrix(3, 1, sol))
+    for i in range(3):
+        check(near(res[i, 0], rhs[i]), "sparse cholesky residual")
+    var sol2 = f_chol.solve_vec(rhs2)
+    var res2 = matmul(spd, Matrix(3, 1, sol2))
+    for i in range(3):
+        check(near(res2[i, 0], rhs2[i]), "sparse cholesky repeated solve")
+    var bm = Matrix(3, 2)
+    for i in range(3):
+        bm[i, 0] = rhs[i]
+        bm[i, 1] = rhs2[i]
+    var xm = f_chol.solve_mat(bm)
+    var rxm = matmul(spd, xm)
+    for i in range(3):
+        check(near(rxm[i, 0], bm[i, 0]) and near(rxm[i, 1], bm[i, 1]), "sparse cholesky matrix solve")
+    f_chol.free()
+    check(not f_chol.success(), "sparse cholesky freed")
+    f_chol.free()
+
+    var f_ldlt = sparse_ldlt(csc)
+    check(f_ldlt.success(), "sparse ldlt")
+    var ld_sol = f_ldlt.solve_vec(rhs)
+    var ld_res = matmul(spd, Matrix(3, 1, ld_sol))
+    for i in range(3):
+        check(near(ld_res[i, 0], rhs[i]), "sparse ldlt residual")
+    var ld_sol2 = f_ldlt.solve_vec(rhs2)
+    var ld_res2 = matmul(spd, Matrix(3, 1, ld_sol2))
+    for i in range(3):
+        check(near(ld_res2[i, 0], rhs2[i]), "sparse ldlt repeated solve")
+    var ld_xm = f_ldlt.solve_mat(bm)
+    var ld_rxm = matmul(spd, ld_xm)
+    for i in range(3):
+        check(near(ld_rxm[i, 0], bm[i, 0]) and near(ld_rxm[i, 1], bm[i, 1]), "sparse ldlt matrix solve")
+    f_ldlt.free()
+    check(not f_ldlt.success(), "sparse ldlt freed")
+
+    var ws = Workspace(1)
+    var f_lu = ws.sparse_lu(csc)
+    check(f_lu.success(), "sparse lu")
+    var lu_sol = f_lu.solve_vec(rhs)
+    var lu_res = matmul(spd, Matrix(3, 1, lu_sol))
+    for i in range(3):
+        check(near(lu_res[i, 0], rhs[i]), "sparse lu residual")
+    var lu_sol2 = f_lu.solve_vec(rhs2)
+    var lu_res2 = matmul(spd, Matrix(3, 1, lu_sol2))
+    for i in range(3):
+        check(near(lu_res2[i, 0], rhs2[i]), "sparse lu repeated solve")
+    f_lu.free()
+    check(not f_lu.success(), "sparse lu freed")
+
+    var f_qr = sparse_qr(csc)
+    check(f_qr.success(), "sparse qr")
+    var qr_sol = f_qr.solve_vec(rhs)
+    var qr_res = matmul(spd, Matrix(3, 1, qr_sol))
+    for i in range(3):
+        check(near(qr_res[i, 0], rhs[i]), "sparse qr residual")
+    f_qr.free()
+    check(not f_qr.success(), "sparse qr freed")
+
+    var tall = array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]])
+    var tall_csc = sparse_from_dense(tall)
+    check(tall_csc.rows == 4 and tall_csc.cols == 2 and tall_csc.nnz == 7, "sparse tall CSC")
+    var f_qr_tall = sparse_qr(tall_csc)
+    check(f_qr_tall.success(), "sparse tall qr")
+    var qr_x = f_qr_tall.solve_vec(List[Float64]([1.0, 2.0, 3.0, 4.0]))
+    check(len(qr_x) == 2 and near(qr_x[0], 1.0) and near(qr_x[1], 1.0), "sparse tall qr solve")
+    var qr_x2 = f_qr_tall.solve_vec(List[Float64]([2.0, 3.0, 4.0, 5.0]))
+    check(near(qr_x2[0], 2.0) and near(qr_x2[1], 1.0), "sparse tall qr repeated solve")
+    var qr_tall_res = matmul(tall, Matrix(2, 1, qr_x))
+    var expected = List[Float64]([1.0, 2.0, 3.0, 4.0])
+    for i in range(4):
+        check(near(qr_tall_res[i, 0], expected[i]), "sparse tall qr residual")
+    f_qr_tall.free()
+    check(not f_qr_tall.success(), "sparse tall qr freed")
 
 
 def test_spectral() raises:

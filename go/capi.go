@@ -35,9 +35,22 @@ type vectorDesc struct {
 	inc    int
 }
 
+// sparseCSCDesc mirrors jabr_sparse_csc from the C ABI (0-based CSC). As with
+// matrixDesc, pointers are stored as uintptr so cgo's pointer checker sees a
+// pointer-free Go struct; callers keep the SparseCSC and its slices alive.
+type sparseCSCDesc struct {
+	data   uintptr
+	colptr uintptr
+	rowval uintptr
+	rows   uintptr
+	cols   uintptr
+	nnz    uintptr
+}
+
 func init() {
 	if unsafe.Sizeof(matrixDesc{}) != unsafe.Sizeof(C.jabr_matrix{}) ||
-		unsafe.Sizeof(vectorDesc{}) != unsafe.Sizeof(C.jabr_vector{}) {
+		unsafe.Sizeof(vectorDesc{}) != unsafe.Sizeof(C.jabr_vector{}) ||
+		unsafe.Sizeof(sparseCSCDesc{}) != unsafe.Sizeof(C.jabr_sparse_csc{}) {
 		panic("jabr: internal C ABI descriptor size mismatch")
 	}
 }
@@ -336,6 +349,49 @@ func cSVDFactor(tag int, ws unsafe.Pointer, a, u *matrixDesc, s unsafe.Pointer, 
 	var info C.size_t
 	status := int(C.jabr_go_svd_factor(C.int(tag), (*C.jabr_workspace)(ws), matPtr(a), matPtr(u), s, matPtr(vt), boolInt(full), C.size_t(threads), &info))
 	return status, uintptr(info)
+}
+
+func sparseCSCPtr(a *sparseCSCDesc) *C.jabr_sparse_csc {
+	if a == nil {
+		return nil
+	}
+	return (*C.jabr_sparse_csc)(unsafe.Pointer(a))
+}
+
+func cSparseCholeskyFactor(tag int, a *sparseCSCDesc, check bool) (int, unsafe.Pointer, uintptr) {
+	var out *C.jabr_sparse_factor
+	var info C.size_t
+	status := int(C.jabr_go_sparse_cholesky_factor(C.int(tag), sparseCSCPtr(a), boolInt(check), &out, &info))
+	return status, unsafe.Pointer(out), uintptr(info)
+}
+
+func cSparseLDLTFactor(tag int, a *sparseCSCDesc) (int, unsafe.Pointer, uintptr) {
+	var out *C.jabr_sparse_factor
+	var info C.size_t
+	status := int(C.jabr_go_sparse_ldlt_factor(C.int(tag), sparseCSCPtr(a), &out, &info))
+	return status, unsafe.Pointer(out), uintptr(info)
+}
+
+func cSparseLUFactor(tag int, a *sparseCSCDesc) (int, unsafe.Pointer, uintptr) {
+	var out *C.jabr_sparse_factor
+	var info C.size_t
+	status := int(C.jabr_go_sparse_lu_factor(C.int(tag), sparseCSCPtr(a), &out, &info))
+	return status, unsafe.Pointer(out), uintptr(info)
+}
+
+func cSparseQRFactor(tag int, a *sparseCSCDesc) (int, unsafe.Pointer, uintptr) {
+	var out *C.jabr_sparse_factor
+	var info C.size_t
+	status := int(C.jabr_go_sparse_qr_factor(C.int(tag), sparseCSCPtr(a), &out, &info))
+	return status, unsafe.Pointer(out), uintptr(info)
+}
+
+func cSparseFactorSolve(tag int, factor, b, x unsafe.Pointer) int {
+	return int(C.jabr_go_sparse_factor_solve(C.int(tag), factor, b, x))
+}
+
+func cSparseFactorFree(tag int, factor unsafe.Pointer) {
+	C.jabr_go_sparse_factor_free(C.int(tag), factor)
 }
 
 func boolInt(b bool) C.int {

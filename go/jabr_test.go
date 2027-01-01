@@ -989,3 +989,464 @@ func TestSlogDetOverflowingComplexPivotKeepsDirection(t *testing.T) {
 		t.Fatalf("SlogDet = %v, %v, %v; want %v, +Inf", sign, logabs, err, want)
 	}
 }
+
+func sparseTridiag(t *testing.T, n int) *SparseCSC[float64] {
+	t.Helper()
+	trips := make([]SparseTriplet[float64], 0, 3*n)
+	for i := 0; i < n; i++ {
+		trips = append(trips, SparseTriplet[float64]{Row: i, Col: i, Value: 4})
+		if i+1 < n {
+			trips = append(trips,
+				SparseTriplet[float64]{Row: i, Col: i + 1, Value: 1},
+				SparseTriplet[float64]{Row: i + 1, Col: i, Value: 1},
+			)
+		}
+	}
+	a, err := NewSparseCSCFromTriplets(n, n, trips)
+	if err != nil {
+		t.Fatalf("NewSparseCSCFromTriplets: %v", err)
+	}
+	return a
+}
+
+func checkSparseResidual(t *testing.T, a *SparseCSC[float64], x, b []float64) {
+	t.Helper()
+	ax, err := a.MulVec(x)
+	if err != nil {
+		t.Fatalf("SparseCSC.MulVec: %v", err)
+	}
+	if len(ax) != len(b) {
+		t.Fatalf("residual length %d, want %d", len(ax), len(b))
+	}
+	for i := range b {
+		if !almostEq(ax[i], b[i], 1e-9) {
+			t.Fatalf("sparse residual row %d: got %g, want %g", i, ax[i], b[i])
+		}
+	}
+}
+
+func TestSparseCholeskyAndLDLT(t *testing.T) {
+	ws := newWS(t)
+	const n = 5
+	a := sparseTridiag(t, n)
+	if a.Rows != n || a.Cols != n || a.NNZ() != 3*n-2 {
+		t.Fatalf("unexpected sparse shape/nnz: %dx%d nnz=%d", a.Rows, a.Cols, a.NNZ())
+	}
+	b := []float64{1, 2, 3, 4, 5}
+
+	// Cholesky.
+	chol, err := ws.SparseCholesky(a)
+	if err != nil {
+		t.Fatalf("SparseCholesky: %v", err)
+	}
+	defer chol.Close()
+	if !chol.Success() || chol.Info() != 0 {
+		t.Fatalf("cholesky success=%v info=%d", chol.Success(), chol.Info())
+	}
+	if r, c := chol.Shape(); r != n || c != n {
+		t.Fatalf("cholesky shape = %dx%d", r, c)
+	}
+	x, err := chol.SolveVec(b)
+	if err != nil {
+		t.Fatalf("SparseCholesky.SolveVec: %v", err)
+	}
+	if len(x) != n {
+		t.Fatalf("solution length %d, want %d", len(x), n)
+	}
+	checkSparseResidual(t, a, x, b)
+	x2, err := chol.SolveVec(b)
+	if err != nil {
+		t.Fatalf("repeated SparseCholesky.SolveVec: %v", err)
+	}
+	for i := range x {
+		if !almostEq(x[i], x2[i], 1e-12) {
+			t.Fatalf("repeated solve mismatch at %d: %g vs %g", i, x[i], x2[i])
+		}
+	}
+	// Matrix right-hand side with two columns.
+	rhs := NewMatrix[float64](n, 2)
+	for i := 0; i < n; i++ {
+		rhs.Set(i, 0, b[i])
+		rhs.Set(i, 1, 2*b[i])
+	}
+	sol, err := chol.Solve(rhs)
+	if err != nil {
+		t.Fatalf("SparseCholesky.Solve: %v", err)
+	}
+	if sol.Rows != n || sol.Cols != 2 {
+		t.Fatalf("solve shape = %dx%d", sol.Rows, sol.Cols)
+	}
+	for i := 0; i < n; i++ {
+		if !almostEq(sol.At(i, 0), x[i], 1e-9) {
+			t.Fatalf("matrix solve col0 row %d = %g, want %g", i, sol.At(i, 0), x[i])
+		}
+		if !almostEq(sol.At(i, 1), 2*x[i], 1e-9) {
+			t.Fatalf("matrix solve col1 row %d = %g, want %g", i, sol.At(i, 1), 2*x[i])
+		}
+	}
+
+	// LDLT.
+	ldlt, err := ws.SparseLDLT(a)
+	if err != nil {
+		t.Fatalf("SparseLDLT: %v", err)
+	}
+	if !ldlt.Success() || ldlt.Info() != 0 {
+		t.Fatalf("ldlt success=%v info=%d", ldlt.Success(), ldlt.Info())
+	}
+	if r, c := ldlt.Shape(); r != n || c != n {
+		t.Fatalf("ldlt shape = %dx%d", r, c)
+	}
+	lx, err := ldlt.SolveVec(b)
+	if err != nil {
+		t.Fatalf("SparseLDLT.SolveVec: %v", err)
+	}
+	checkSparseResidual(t, a, lx, b)
+	lx2, err := ldlt.SolveVec(b)
+	if err != nil {
+		t.Fatalf("repeated SparseLDLT.SolveVec: %v", err)
+	}
+	for i := range lx {
+		if !almostEq(lx[i], lx2[i], 1e-12) {
+			t.Fatalf("repeated LDLT solve mismatch at %d: %g vs %g", i, lx[i], lx2[i])
+		}
+	}
+	lsol, err := ldlt.Solve(rhs)
+	if err != nil {
+		t.Fatalf("SparseLDLT.Solve: %v", err)
+	}
+	if lsol.Rows != n || lsol.Cols != 2 {
+		t.Fatalf("ldlt solve shape = %dx%d", lsol.Rows, lsol.Cols)
+	}
+	for i := 0; i < n; i++ {
+		if !almostEq(lsol.At(i, 0), lx[i], 1e-9) || !almostEq(lsol.At(i, 1), 2*lx[i], 1e-9) {
+			t.Fatalf("ldlt matrix solve mismatch at row %d", i)
+		}
+	}
+
+	// Close guards double close and rejects further solves.
+	if err := ldlt.Close(); err != nil {
+		t.Fatalf("SparseLDLT.Close: %v", err)
+	}
+	if err := ldlt.Close(); err != nil {
+		t.Fatalf("SparseLDLT double Close: %v", err)
+	}
+	if _, err := ldlt.SolveVec(b); !errors.Is(err, ClosedFactorError) {
+		t.Fatalf("expected ClosedFactorError, got %v", err)
+	}
+	if err := chol.Free(); err != nil {
+		t.Fatalf("SparseCholesky.Free: %v", err)
+	}
+	if err := chol.Close(); err != nil {
+		t.Fatalf("SparseCholesky.Close after Free: %v", err)
+	}
+}
+
+func TestSparseLUNonsymmetric(t *testing.T) {
+	ws := newWS(t)
+	trips := []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 4}, {Row: 0, Col: 1, Value: 1},
+		{Row: 1, Col: 0, Value: 2}, {Row: 1, Col: 1, Value: 5}, {Row: 1, Col: 2, Value: 1},
+		{Row: 2, Col: 1, Value: -1}, {Row: 2, Col: 2, Value: 6}, {Row: 2, Col: 3, Value: 1},
+		{Row: 3, Col: 2, Value: 2}, {Row: 3, Col: 3, Value: 7},
+	}
+	a, err := NewSparseCSCFromTriplets(4, 4, trips)
+	if err != nil {
+		t.Fatalf("NewSparseCSCFromTriplets: %v", err)
+	}
+	b := []float64{1, -2, 3, 4.5}
+	lu, err := ws.SparseLU(a)
+	if err != nil {
+		t.Fatalf("SparseLU: %v", err)
+	}
+	defer lu.Close()
+	if !lu.Success() || lu.Info() != 0 {
+		t.Fatalf("LU success=%v info=%d", lu.Success(), lu.Info())
+	}
+	if r, c := lu.Shape(); r != 4 || c != 4 {
+		t.Fatalf("LU shape = %dx%d", r, c)
+	}
+	x, err := lu.SolveVec(b)
+	if err != nil {
+		t.Fatalf("SparseLU.SolveVec: %v", err)
+	}
+	checkSparseResidual(t, a, x, b)
+	x2, err := lu.SolveVec(b)
+	if err != nil {
+		t.Fatalf("repeated SparseLU.SolveVec: %v", err)
+	}
+	for i := range x {
+		if !almostEq(x[i], x2[i], 1e-12) {
+			t.Fatalf("repeated LU solve mismatch at %d: %g vs %g", i, x[i], x2[i])
+		}
+	}
+	// Matrix RHS with two columns.
+	rhs := NewMatrixFromSliceMust([]float64{1, 5, 2, 6, 3, 7, 4, 8}, 4, 2)
+	sol, err := lu.Solve(rhs)
+	if err != nil {
+		t.Fatalf("SparseLU.Solve: %v", err)
+	}
+	if sol.Rows != 4 || sol.Cols != 2 {
+		t.Fatalf("LU solve shape = %dx%d", sol.Rows, sol.Cols)
+	}
+	for col := 0; col < 2; col++ {
+		bc := make([]float64, 4)
+		xc := make([]float64, 4)
+		for i := 0; i < 4; i++ {
+			bc[i] = rhs.At(i, col)
+			xc[i] = sol.At(i, col)
+		}
+		checkSparseResidual(t, a, xc, bc)
+	}
+}
+
+func TestSparseQRTallLeastSquares(t *testing.T) {
+	ws := newWS(t)
+	trips := []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 1}, {Row: 1, Col: 0, Value: 1},
+		{Row: 2, Col: 0, Value: 1}, {Row: 3, Col: 0, Value: 1},
+		{Row: 0, Col: 1, Value: 1}, {Row: 2, Col: 1, Value: 1},
+		{Row: 4, Col: 1, Value: 1},
+		{Row: 1, Col: 2, Value: 1}, {Row: 3, Col: 2, Value: 1},
+		{Row: 5, Col: 2, Value: 1},
+	}
+	a, err := NewSparseCSCFromTriplets(6, 3, trips)
+	if err != nil {
+		t.Fatalf("NewSparseCSCFromTriplets: %v", err)
+	}
+	qr, err := ws.SparseQR(a)
+	if err != nil {
+		t.Fatalf("SparseQR: %v", err)
+	}
+	defer qr.Close()
+	if !qr.Success() || qr.Info() != 0 {
+		t.Fatalf("QR success=%v info=%d", qr.Success(), qr.Info())
+	}
+	if r, c := qr.Shape(); r != 6 || c != 3 {
+		t.Fatalf("QR shape = %dx%d", r, c)
+	}
+
+	// Exact RHS in the column space recovers the known solution.
+	x0 := []float64{1, 2, 3}
+	b, err := a.MulVec(x0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := qr.SolveVec(b)
+	if err != nil {
+		t.Fatalf("SparseQR.SolveVec: %v", err)
+	}
+	if len(x) != 3 {
+		t.Fatalf("QR solution length %d, want 3", len(x))
+	}
+	for i := range x0 {
+		if !almostEq(x[i], x0[i], 1e-9) {
+			t.Fatalf("QR solution[%d] = %g, want %g", i, x[i], x0[i])
+		}
+	}
+	checkSparseResidual(t, a, x, b)
+
+	// Arbitrary RHS: least-squares solution satisfies A^T (A x - b) ~ 0.
+	b2 := []float64{1, -1, 2, 0.5, 3, -2}
+	x2, err := qr.SolveVec(b2)
+	if err != nil {
+		t.Fatalf("SparseQR.SolveVec arbitrary: %v", err)
+	}
+	ax2, err := a.MulVec(x2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rvec := make([]float64, len(b2))
+	for i := range b2 {
+		rvec[i] = ax2[i] - b2[i]
+	}
+	atr := make([]float64, 3)
+	for j := 0; j < a.Cols; j++ {
+		for p := a.ColPtr[j]; p < a.ColPtr[j+1]; p++ {
+			atr[j] += a.Values[p] * rvec[a.RowVal[p]]
+		}
+	}
+	for j := range atr {
+		if math.Abs(atr[j]) > 1e-9 {
+			t.Fatalf("normal equation residual[%d] = %g", j, atr[j])
+		}
+	}
+
+	// Matrix RHS with two columns.
+	rhs := NewMatrix[float64](6, 2)
+	for i := 0; i < 6; i++ {
+		rhs.Set(i, 0, b[i])
+		rhs.Set(i, 1, b2[i])
+	}
+	sol, err := qr.Solve(rhs)
+	if err != nil {
+		t.Fatalf("SparseQR.Solve: %v", err)
+	}
+	if sol.Rows != 3 || sol.Cols != 2 {
+		t.Fatalf("QR solve shape = %dx%d", sol.Rows, sol.Cols)
+	}
+	for i := 0; i < 3; i++ {
+		if !almostEq(sol.At(i, 0), x[i], 1e-9) {
+			t.Fatalf("QR matrix solve col0 row %d mismatch", i)
+		}
+		if !almostEq(sol.At(i, 1), x2[i], 1e-9) {
+			t.Fatalf("QR matrix solve col1 row %d mismatch", i)
+		}
+	}
+	// Repeated solve.
+	x2rep, err := qr.SolveVec(b2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range x2 {
+		if !almostEq(x2[i], x2rep[i], 1e-9) {
+			t.Fatalf("repeated QR solve mismatch at %d", i)
+		}
+	}
+}
+
+func TestSparseInvalidInput(t *testing.T) {
+	ws := newWS(t)
+	a, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 4})
+	if err != nil {
+		t.Fatalf("NewSparseCSC: %v", err)
+	}
+	if a.NNZ() != 4 {
+		t.Fatalf("nnz = %d, want 4", a.NNZ())
+	}
+
+	// Malformed CSC inputs.
+	if _, err := NewSparseCSC(2, 2, []int{0, 2}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
+		t.Fatal("expected bad colptr length error")
+	}
+	if _, err := NewSparseCSC(2, 2, []int{1, 2, 4}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
+		t.Fatal("expected bad colptr[0] error")
+	}
+	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{1, 0, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
+		t.Fatal("expected unsorted rows error")
+	}
+	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 0, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
+		t.Fatal("expected duplicate row error")
+	}
+	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 2, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
+		t.Fatal("expected out-of-range row error")
+	}
+	if _, err := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 1, 0, 1}, []float64{4, 1, 1}); err == nil {
+		t.Fatal("expected rowval/values mismatch error")
+	}
+	if _, err := NewSparseCSC(2, 2, []int{0, 2, 3}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
+		t.Fatal("expected colptr end mismatch error")
+	}
+
+	// Triplet validation and duplicate summing.
+	if _, err := NewSparseCSCFromTriplets(2, 2, []SparseTriplet[float64]{{Row: 2, Col: 0, Value: 1}}); err == nil {
+		t.Fatal("expected triplet row out of range error")
+	}
+	if _, err := NewSparseCSCFromTriplets(2, 2, []SparseTriplet[float64]{{Row: 0, Col: 2, Value: 1}}); err == nil {
+		t.Fatal("expected triplet col out of range error")
+	}
+	dup, err := NewSparseCSCFromTriplets(2, 2, []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 1},
+		{Row: 0, Col: 0, Value: 1},
+		{Row: 1, Col: 1, Value: 3},
+	})
+	if err != nil {
+		t.Fatalf("duplicate triplets: %v", err)
+	}
+	if dup.NNZ() != 2 || dup.Values[0] != 2 || dup.Values[1] != 3 {
+		t.Fatalf("duplicate triplets not summed: %v", dup.Values)
+	}
+
+	// Manually built malformed CSC is rejected by factor constructors too.
+	bad := &SparseCSC[float64]{
+		Rows: 2, Cols: 2,
+		ColPtr: []int{0, 2, 4},
+		RowVal: []int{1, 0, 0, 1},
+		Values: []float64{4, 1, 1, 4},
+	}
+	if _, err := ws.SparseCholesky(bad); err == nil {
+		t.Fatal("expected invalid CSC factor error")
+	}
+	if _, err := ws.SparseCholesky(nil); err == nil {
+		t.Fatal("expected nil CSC error")
+	}
+
+	// Non-SPD Cholesky.
+	indef, err := NewSparseCSCFromTriplets(2, 2, []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 1},
+		{Row: 1, Col: 1, Value: -1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SparseCholesky(indef); !IsNotPositiveDefinite(err) {
+		t.Fatalf("expected not positive definite error, got %v", err)
+	}
+	unchecked, err := ws.SparseCholeskyWith(indef, SparseCholeskyOptions{NoCheck: true})
+	if err != nil || !unchecked.Success() {
+		t.Fatalf("no-check Cholesky failed: %v", err)
+	}
+	unchecked.Close()
+
+	// Singular LDLT/LU.
+	sing, err := NewSparseCSCFromTriplets(2, 2, []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 1}, {Row: 0, Col: 1, Value: 1},
+		{Row: 1, Col: 0, Value: 1}, {Row: 1, Col: 1, Value: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SparseLDLT(sing); !IsSingular(err) {
+		t.Fatalf("expected singular LDLT error, got %v", err)
+	}
+	if _, err := ws.SparseLU(sing); !IsSingular(err) {
+		t.Fatalf("expected singular LU error, got %v", err)
+	}
+
+	// Non-square / wide inputs.
+	rect, err := NewSparseCSCFromTriplets(3, 2, []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 1},
+		{Row: 1, Col: 1, Value: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SparseCholesky(rect); err == nil {
+		t.Fatal("expected non-square Cholesky error")
+	}
+	wide, err := NewSparseCSCFromTriplets(2, 3, []SparseTriplet[float64]{
+		{Row: 0, Col: 0, Value: 1},
+		{Row: 1, Col: 1, Value: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SparseQR(wide); err == nil {
+		t.Fatal("expected wide QR error")
+	}
+
+	// Wrong right-hand side dimensions / nil RHS.
+	chol, err := ws.SparseCholesky(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chol.Close()
+	if _, err := chol.SolveVec([]float64{1}); err == nil {
+		t.Fatal("expected RHS length error")
+	}
+	if _, err := chol.Solve(NewMatrixFromSliceMust([]float64{1, 2, 3}, 3, 1)); err == nil {
+		t.Fatal("expected RHS rows error")
+	}
+	if _, err := chol.Solve(nil); err == nil {
+		t.Fatal("expected nil RHS error")
+	}
+
+	// Closed workspace.
+	ws2, err := NewWorkspace[float64](1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2.Close()
+	if _, err := ws2.SparseLU(a); !errors.Is(err, ClosedError) {
+		t.Fatalf("expected ClosedError, got %v", err)
+	}
+}

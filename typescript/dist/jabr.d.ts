@@ -5,6 +5,7 @@ import { type JabrOwner, type MatrixLike, type MatrixOptions, ColMajorMatrix, Ja
 import { type BLAS } from "./blas.js";
 import { type NumpyAPI } from "./numpy.js";
 import { PackedSymmetric, PackedHermitian, PackedTriangular } from "./packed.js";
+import { SparseMatrixCSC, SparseFactorization, SparseCholeskyFactor, SparseLDLTFactor, SparseLUFactor, SparseQRFactor, type SparseFactorOptions } from "./sparse.js";
 export interface LoadOptions {
     /** Load the WASI module for frontend/any-JS use, or the native C ABI for backend use. */
     target?: "frontend" | "backend" | "auto";
@@ -260,6 +261,7 @@ export declare class Jabr implements JabrOwner {
     readonly Workspace: new (dtype: Dtype, maxThreads?: number) => Workspace;
     private _defaultThreads;
     private _workspaces;
+    private _sparseFactors;
     private _closed;
     constructor(runtime: Runtime, options?: LoadOptions);
     private _makeLinearAlgebra;
@@ -276,6 +278,8 @@ export declare class Jabr implements JabrOwner {
     _resolveThreads(threads?: number): number;
     _workspaceHandle(tag: Dtype, threads: number, ws?: WorkspaceLike | Workspace | any): any;
     _requireType(tag: Dtype): void;
+    _registerSparseFactor(factor: SparseFactorization): void;
+    _unregisterSparseFactor(factor: SparseFactorization): void;
     rowMajor(...args: any[]): RowMajorMatrix;
     colMajor(...args: any[]): ColMajorMatrix;
     private _createDense;
@@ -318,6 +322,14 @@ export declare class Jabr implements JabrOwner {
     istril(A: any, k?: number): boolean;
     isdiag(A: any): boolean;
     isposdef(A: any, opts?: OperationOptions): boolean;
+    /**
+     * Build a normalized 0-based CSC sparse matrix from explicit CSC arrays
+     * (`jabr.sparse(rows, cols, colptr, rowval, values[, options])` or the
+     * Julia-style `(colptr, rowval, values, rows, cols[, options])`), an object
+     * `{ rows, cols, colptr, rowval, values }`, a dense matrix, or a nested array.
+     */
+    sparse(...args: any[]): SparseMatrixCSC;
+    sparseMatrix(...args: any[]): SparseMatrixCSC;
     packedSymmetric(source: any, options?: any): PackedSymmetric;
     packedHermitian(source: any, options?: any): PackedHermitian;
     packedTriangular(source: any, options?: any): PackedTriangular;
@@ -375,6 +387,17 @@ export declare class Jabr implements JabrOwner {
     trsmInto(A: MatrixLike, X: MatrixLike, opts?: any): MatrixLike;
     rankUpdate(P: any, x: any, y?: any, opts?: any): any;
     private _outputRef;
+    /** Sparse Cholesky `A = L L^H` of a square SPD sparse matrix. */
+    sparseCholesky(A: any, opts?: SparseFactorOptions): SparseCholeskyFactor;
+    /** Sparse `L D L^T` factorization of a square symmetric sparse matrix. */
+    sparseLdlt(A: any, opts?: SparseFactorOptions): SparseLDLTFactor;
+    sparseLDLT(A: any, opts?: SparseFactorOptions): SparseLDLTFactor;
+    /** Sparse partial-pivoting LU factorization of a square sparse matrix. */
+    sparseLU(A: any, opts?: SparseFactorOptions): SparseLUFactor;
+    sparseLu(A: any, opts?: SparseFactorOptions): SparseLUFactor;
+    /** Sparse Householder QR factorization (`rows >= cols`; least-squares solves). */
+    sparseQR(A: any, opts?: SparseFactorOptions): SparseQRFactor;
+    sparseQr(A: any, opts?: SparseFactorOptions): SparseQRFactor;
     cholesky(A: MatrixLike, opts?: OperationOptions): CholeskyFactor;
     ldlt(A: MatrixLike, opts?: OperationOptions): LDLTFactor;
     bunchkaufman(A: MatrixLike, opts?: OperationOptions): LDLTFactor;

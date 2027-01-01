@@ -67,6 +67,14 @@ Linux, macOS and Windows.
   `ldlt(a, unpivoted: true)` select optional variants. `SymEigenFactor`
   (`Values`, `Vectors`), `EigenFactor` (`System.Numerics.Complex` results) and
   `SVDFactor` (`U/S/Vt/V`) provide `Reconstruct()`.
+- **Sparse direct factorizations** (`f64`, 0-based CSC): `SparseMatrix`
+  (`ColPtr()`, `RowVal()`, `NzVal()`, `FromTriplets`, `FromDense`, `ToDense`)
+  and `IDisposable` factor classes `SparseCholeskyFactor`, `SparseLDLTFactor`,
+  `SparseLUFactor`, `SparseQRFactor`. Each supports repeated `Solve(double[])`,
+  `Solve(Matrix)` and `Solve(double[,])`, exposes `Success`, `Info`, `Rows`,
+  `Cols`, and frees its native handle deterministically via `Dispose()`/`Close()`.
+  `Workspace` also provides `SparseCholesky`, `SparseLdlt`, `SparseLu` and
+  `SparseQr` convenience methods.
 - **NumPy-style static API** (`NumPy`): `Zeros`, `Ones`, `Eye`, `Array`,
   `Matmul`, `Dot`, `Vdot`, `Outer`, `Norm`, `Trace`, `Solve`, `Inv`, `Det`,
   `Slogdet`, `Cholesky`, `Qr`, `QrPivoted`, `Lu`, `Lq`, `Ldlt`, `Eig`,

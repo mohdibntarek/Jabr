@@ -4,7 +4,7 @@ module jabr_c
   implicit none
   private
 
-  public :: c_jabr_matrix, c_jabr_vector
+  public :: c_jabr_matrix, c_jabr_vector, c_jabr_sparse_csc
   public :: JABR_OK, JABR_OUT_OF_MEMORY, JABR_DIMENSION_MISMATCH
   public :: JABR_INVALID_THREAD_COUNT, JABR_INVALID_ARGUMENT, JABR_SINGULAR
   public :: JABR_NOT_POSITIVE_DEFINITE, JABR_NO_CONVERGENCE
@@ -26,6 +26,15 @@ module jabr_c
   public :: jabr_f64_qr_factor_0b, jabr_f64_ldlt_factor_0b
   public :: jabr_f64_ldlt_unpivoted_factor_0b
   public :: jabr_f64_eigen_sym, jabr_f64_eigen_general, jabr_f64_svd_factor
+  public :: jabr_f64_sparse_cholesky_factor, jabr_f64_sparse_ldlt_factor
+  public :: jabr_f64_sparse_lu_factor, jabr_f64_sparse_qr_factor
+  public :: jabr_f64_sparse_factor_solve, jabr_f64_sparse_factor_free
+  public :: jabr_f32_sparse_cholesky_factor, jabr_f32_sparse_ldlt_factor
+  public :: jabr_f32_sparse_lu_factor, jabr_f32_sparse_qr_factor
+  public :: jabr_f32_sparse_factor_solve, jabr_f32_sparse_factor_free
+  public :: jabr_c64_sparse_cholesky_factor, jabr_c64_sparse_ldlt_factor
+  public :: jabr_c64_sparse_lu_factor, jabr_c64_sparse_qr_factor
+  public :: jabr_c64_sparse_factor_solve, jabr_c64_sparse_factor_free
 
   integer(c_int), parameter :: JABR_OK = 0
   integer(c_int), parameter :: JABR_OUT_OF_MEMORY = 1
@@ -56,6 +65,16 @@ module jabr_c
     integer(c_size_t) :: len = 0
     integer(c_intptr_t) :: inc = 1
   end type c_jabr_vector
+
+  ! Borrowed 0-based CSC sparse matrix descriptor (`jabr_sparse_csc`).
+  type, bind(c) :: c_jabr_sparse_csc
+    type(c_ptr) :: data = c_null_ptr
+    type(c_ptr) :: colptr = c_null_ptr
+    type(c_ptr) :: rowval = c_null_ptr
+    integer(c_size_t) :: rows = 0
+    integer(c_size_t) :: cols = 0
+    integer(c_size_t) :: nnz = 0
+  end type c_jabr_sparse_csc
 
   interface
     function jabr_version() bind(c, name="jabr_version") result(v)
@@ -475,5 +494,163 @@ module jabr_c
       integer(c_size_t), intent(out) :: info
       integer(c_int) :: status
     end function jabr_f64_svd_factor
+
+    ! Sparse direct factorizations (0-based CSC input, opaque handles).
+
+    function jabr_f64_sparse_cholesky_factor(a, check, out, info) &
+        bind(c, name="jabr_f64_sparse_cholesky_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      integer(c_int), value :: check
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_sparse_cholesky_factor
+
+    function jabr_f64_sparse_ldlt_factor(a, out, info) &
+        bind(c, name="jabr_f64_sparse_ldlt_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_sparse_ldlt_factor
+
+    function jabr_f64_sparse_lu_factor(a, out, info) &
+        bind(c, name="jabr_f64_sparse_lu_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_sparse_lu_factor
+
+    function jabr_f64_sparse_qr_factor(a, out, info) &
+        bind(c, name="jabr_f64_sparse_qr_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_sparse_qr_factor
+
+    function jabr_f64_sparse_factor_solve(factor, b, x) &
+        bind(c, name="jabr_f64_sparse_factor_solve") result(status)
+      import :: c_ptr, c_double, c_int
+      type(c_ptr), value :: factor
+      real(c_double), intent(in) :: b(*)
+      real(c_double), intent(out) :: x(*)
+      integer(c_int) :: status
+    end function jabr_f64_sparse_factor_solve
+
+    subroutine jabr_f64_sparse_factor_free(factor) &
+        bind(c, name="jabr_f64_sparse_factor_free")
+      import :: c_ptr
+      type(c_ptr), value :: factor
+    end subroutine jabr_f64_sparse_factor_free
+
+    function jabr_f32_sparse_cholesky_factor(a, check, out, info) &
+        bind(c, name="jabr_f32_sparse_cholesky_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      integer(c_int), value :: check
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f32_sparse_cholesky_factor
+
+    function jabr_f32_sparse_ldlt_factor(a, out, info) &
+        bind(c, name="jabr_f32_sparse_ldlt_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f32_sparse_ldlt_factor
+
+    function jabr_f32_sparse_lu_factor(a, out, info) &
+        bind(c, name="jabr_f32_sparse_lu_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f32_sparse_lu_factor
+
+    function jabr_f32_sparse_qr_factor(a, out, info) &
+        bind(c, name="jabr_f32_sparse_qr_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f32_sparse_qr_factor
+
+    function jabr_f32_sparse_factor_solve(factor, b, x) &
+        bind(c, name="jabr_f32_sparse_factor_solve") result(status)
+      import :: c_ptr, c_float, c_int
+      type(c_ptr), value :: factor
+      real(c_float), intent(in) :: b(*)
+      real(c_float), intent(out) :: x(*)
+      integer(c_int) :: status
+    end function jabr_f32_sparse_factor_solve
+
+    subroutine jabr_f32_sparse_factor_free(factor) &
+        bind(c, name="jabr_f32_sparse_factor_free")
+      import :: c_ptr
+      type(c_ptr), value :: factor
+    end subroutine jabr_f32_sparse_factor_free
+
+    function jabr_c64_sparse_cholesky_factor(a, check, out, info) &
+        bind(c, name="jabr_c64_sparse_cholesky_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      integer(c_int), value :: check
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_c64_sparse_cholesky_factor
+
+    function jabr_c64_sparse_ldlt_factor(a, out, info) &
+        bind(c, name="jabr_c64_sparse_ldlt_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_c64_sparse_ldlt_factor
+
+    function jabr_c64_sparse_lu_factor(a, out, info) &
+        bind(c, name="jabr_c64_sparse_lu_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_c64_sparse_lu_factor
+
+    function jabr_c64_sparse_qr_factor(a, out, info) &
+        bind(c, name="jabr_c64_sparse_qr_factor") result(status)
+      import :: c_jabr_sparse_csc, c_int, c_ptr, c_size_t
+      type(c_jabr_sparse_csc), intent(in) :: a
+      type(c_ptr), intent(out) :: out
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_c64_sparse_qr_factor
+
+    function jabr_c64_sparse_factor_solve(factor, b, x) &
+        bind(c, name="jabr_c64_sparse_factor_solve") result(status)
+      import :: c_ptr, c_double_complex, c_int
+      type(c_ptr), value :: factor
+      complex(c_double_complex), intent(in) :: b(*)
+      complex(c_double_complex), intent(out) :: x(*)
+      integer(c_int) :: status
+    end function jabr_c64_sparse_factor_solve
+
+    subroutine jabr_c64_sparse_factor_free(factor) &
+        bind(c, name="jabr_c64_sparse_factor_free")
+      import :: c_ptr
+      type(c_ptr), value :: factor
+    end subroutine jabr_c64_sparse_factor_free
   end interface
 end module jabr_c

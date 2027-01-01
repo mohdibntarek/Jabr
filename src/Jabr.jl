@@ -36,6 +36,7 @@ include("spectral_dc_values.jl")
 include("spectral_real.jl")
 include("spectral_tile.jl")
 include("packed_ops.jl")
+include("sparse/direct.jl")
 
 function __init__()
     Zig._init!()

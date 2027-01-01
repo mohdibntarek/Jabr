@@ -106,6 +106,7 @@ end
 const JABR_TEST_GROUPS = (
     "core",
     "factorizations",
+    "sparse",
     "blas",
     "triangular-real",
     "triangular-complex",
@@ -147,6 +148,12 @@ end
 if jabr_group("factorizations")
     include("factorizations.jl")
     include("spectral.jl")
+end
+
+# Run the sparse suite in its own group and alongside factorizations so CI
+# covers it without a separate matrix entry.
+if jabr_group("sparse") || JABR_TEST_GROUP == "factorizations"
+    include("sparse.jl")
 end
 
 # Ports of LinearAlgebra's BLAS-level test suites, run against both Jabr

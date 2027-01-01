@@ -263,6 +263,30 @@ static int (*p_c32_svd_factor)(jabr_workspace *ws, const jabr_matrix *a, const j
 static int (*p_c64_eigen_sym)(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info) = NULL;
 static int (*p_c64_eigen_general)(jabr_workspace *ws, const jabr_matrix *a, jabr_c64 *values, const jabr_matrix *vectors, size_t threads, size_t *info) = NULL;
 static int (*p_c64_svd_factor)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) = NULL;
+static int (*p_f32_sparse_cholesky_factor)(const jabr_sparse_csc *a, int check, void **out, size_t *info) = NULL;
+static int (*p_f32_sparse_ldlt_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_f32_sparse_lu_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_f32_sparse_qr_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_f32_sparse_factor_solve)(const void *factor, const float *b, float *x) = NULL;
+static void (*p_f32_sparse_factor_free)(void *factor) = NULL;
+static int (*p_f64_sparse_cholesky_factor)(const jabr_sparse_csc *a, int check, void **out, size_t *info) = NULL;
+static int (*p_f64_sparse_ldlt_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_f64_sparse_lu_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_f64_sparse_qr_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_f64_sparse_factor_solve)(const void *factor, const double *b, double *x) = NULL;
+static void (*p_f64_sparse_factor_free)(void *factor) = NULL;
+static int (*p_c32_sparse_cholesky_factor)(const jabr_sparse_csc *a, int check, void **out, size_t *info) = NULL;
+static int (*p_c32_sparse_ldlt_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_c32_sparse_lu_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_c32_sparse_qr_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_c32_sparse_factor_solve)(const void *factor, const jabr_c32 *b, jabr_c32 *x) = NULL;
+static void (*p_c32_sparse_factor_free)(void *factor) = NULL;
+static int (*p_c64_sparse_cholesky_factor)(const jabr_sparse_csc *a, int check, void **out, size_t *info) = NULL;
+static int (*p_c64_sparse_ldlt_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_c64_sparse_lu_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_c64_sparse_qr_factor)(const jabr_sparse_csc *a, void **out, size_t *info) = NULL;
+static int (*p_c64_sparse_factor_solve)(const void *factor, const jabr_c64 *b, jabr_c64 *x) = NULL;
+static void (*p_c64_sparse_factor_free)(void *factor) = NULL;
 
 static void load_symbols(void) {
     LOAD_PTR(p_jabr_version, "jabr_version");
@@ -466,6 +490,30 @@ static void load_symbols(void) {
     LOAD_PTR(p_c64_eigen_sym, "jabr_c64_eigen_sym");
     LOAD_PTR(p_c64_eigen_general, "jabr_c64_eigen_general");
     LOAD_PTR(p_c64_svd_factor, "jabr_c64_svd_factor");
+    LOAD_PTR(p_f32_sparse_cholesky_factor, "jabr_f32_sparse_cholesky_factor");
+    LOAD_PTR(p_f32_sparse_ldlt_factor, "jabr_f32_sparse_ldlt_factor");
+    LOAD_PTR(p_f32_sparse_lu_factor, "jabr_f32_sparse_lu_factor");
+    LOAD_PTR(p_f32_sparse_qr_factor, "jabr_f32_sparse_qr_factor");
+    LOAD_PTR(p_f32_sparse_factor_solve, "jabr_f32_sparse_factor_solve");
+    LOAD_PTR(p_f32_sparse_factor_free, "jabr_f32_sparse_factor_free");
+    LOAD_PTR(p_f64_sparse_cholesky_factor, "jabr_f64_sparse_cholesky_factor");
+    LOAD_PTR(p_f64_sparse_ldlt_factor, "jabr_f64_sparse_ldlt_factor");
+    LOAD_PTR(p_f64_sparse_lu_factor, "jabr_f64_sparse_lu_factor");
+    LOAD_PTR(p_f64_sparse_qr_factor, "jabr_f64_sparse_qr_factor");
+    LOAD_PTR(p_f64_sparse_factor_solve, "jabr_f64_sparse_factor_solve");
+    LOAD_PTR(p_f64_sparse_factor_free, "jabr_f64_sparse_factor_free");
+    LOAD_PTR(p_c32_sparse_cholesky_factor, "jabr_c32_sparse_cholesky_factor");
+    LOAD_PTR(p_c32_sparse_ldlt_factor, "jabr_c32_sparse_ldlt_factor");
+    LOAD_PTR(p_c32_sparse_lu_factor, "jabr_c32_sparse_lu_factor");
+    LOAD_PTR(p_c32_sparse_qr_factor, "jabr_c32_sparse_qr_factor");
+    LOAD_PTR(p_c32_sparse_factor_solve, "jabr_c32_sparse_factor_solve");
+    LOAD_PTR(p_c32_sparse_factor_free, "jabr_c32_sparse_factor_free");
+    LOAD_PTR(p_c64_sparse_cholesky_factor, "jabr_c64_sparse_cholesky_factor");
+    LOAD_PTR(p_c64_sparse_ldlt_factor, "jabr_c64_sparse_ldlt_factor");
+    LOAD_PTR(p_c64_sparse_lu_factor, "jabr_c64_sparse_lu_factor");
+    LOAD_PTR(p_c64_sparse_qr_factor, "jabr_c64_sparse_qr_factor");
+    LOAD_PTR(p_c64_sparse_factor_solve, "jabr_c64_sparse_factor_solve");
+    LOAD_PTR(p_c64_sparse_factor_free, "jabr_c64_sparse_factor_free");
 }
 
 int jabr_swift_library_loaded(void) { return g_lib != NULL; }
@@ -1410,5 +1458,113 @@ int jabr_swift_svd_factor(int tag, jabr_workspace *ws, const jabr_matrix *a, con
             if (!p_c64_svd_factor) return JABR_INVALID_ARGUMENT;
             return p_c64_svd_factor(ws, a, u, (double *)s, vt, full, threads, info);
         default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_swift_sparse_cholesky_factor(int tag, const jabr_sparse_csc *a, int check, void **out, size_t *info) {
+    switch (tag) {
+        case JABR_SWIFT_F32:
+            if (!p_f32_sparse_cholesky_factor) return JABR_INVALID_ARGUMENT;
+            return p_f32_sparse_cholesky_factor(a, check, out, info);
+        case JABR_SWIFT_F64:
+            if (!p_f64_sparse_cholesky_factor) return JABR_INVALID_ARGUMENT;
+            return p_f64_sparse_cholesky_factor(a, check, out, info);
+        case JABR_SWIFT_C32:
+            if (!p_c32_sparse_cholesky_factor) return JABR_INVALID_ARGUMENT;
+            return p_c32_sparse_cholesky_factor(a, check, out, info);
+        case JABR_SWIFT_C64:
+            if (!p_c64_sparse_cholesky_factor) return JABR_INVALID_ARGUMENT;
+            return p_c64_sparse_cholesky_factor(a, check, out, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_swift_sparse_ldlt_factor(int tag, const jabr_sparse_csc *a, void **out, size_t *info) {
+    switch (tag) {
+        case JABR_SWIFT_F32:
+            if (!p_f32_sparse_ldlt_factor) return JABR_INVALID_ARGUMENT;
+            return p_f32_sparse_ldlt_factor(a, out, info);
+        case JABR_SWIFT_F64:
+            if (!p_f64_sparse_ldlt_factor) return JABR_INVALID_ARGUMENT;
+            return p_f64_sparse_ldlt_factor(a, out, info);
+        case JABR_SWIFT_C32:
+            if (!p_c32_sparse_ldlt_factor) return JABR_INVALID_ARGUMENT;
+            return p_c32_sparse_ldlt_factor(a, out, info);
+        case JABR_SWIFT_C64:
+            if (!p_c64_sparse_ldlt_factor) return JABR_INVALID_ARGUMENT;
+            return p_c64_sparse_ldlt_factor(a, out, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_swift_sparse_lu_factor(int tag, const jabr_sparse_csc *a, void **out, size_t *info) {
+    switch (tag) {
+        case JABR_SWIFT_F32:
+            if (!p_f32_sparse_lu_factor) return JABR_INVALID_ARGUMENT;
+            return p_f32_sparse_lu_factor(a, out, info);
+        case JABR_SWIFT_F64:
+            if (!p_f64_sparse_lu_factor) return JABR_INVALID_ARGUMENT;
+            return p_f64_sparse_lu_factor(a, out, info);
+        case JABR_SWIFT_C32:
+            if (!p_c32_sparse_lu_factor) return JABR_INVALID_ARGUMENT;
+            return p_c32_sparse_lu_factor(a, out, info);
+        case JABR_SWIFT_C64:
+            if (!p_c64_sparse_lu_factor) return JABR_INVALID_ARGUMENT;
+            return p_c64_sparse_lu_factor(a, out, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_swift_sparse_qr_factor(int tag, const jabr_sparse_csc *a, void **out, size_t *info) {
+    switch (tag) {
+        case JABR_SWIFT_F32:
+            if (!p_f32_sparse_qr_factor) return JABR_INVALID_ARGUMENT;
+            return p_f32_sparse_qr_factor(a, out, info);
+        case JABR_SWIFT_F64:
+            if (!p_f64_sparse_qr_factor) return JABR_INVALID_ARGUMENT;
+            return p_f64_sparse_qr_factor(a, out, info);
+        case JABR_SWIFT_C32:
+            if (!p_c32_sparse_qr_factor) return JABR_INVALID_ARGUMENT;
+            return p_c32_sparse_qr_factor(a, out, info);
+        case JABR_SWIFT_C64:
+            if (!p_c64_sparse_qr_factor) return JABR_INVALID_ARGUMENT;
+            return p_c64_sparse_qr_factor(a, out, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_swift_sparse_factor_solve(int tag, const void *factor, const void *b, void *x) {
+    switch (tag) {
+        case JABR_SWIFT_F32:
+            if (!p_f32_sparse_factor_solve) return JABR_INVALID_ARGUMENT;
+            return p_f32_sparse_factor_solve(factor, (const float *)b, (float *)x);
+        case JABR_SWIFT_F64:
+            if (!p_f64_sparse_factor_solve) return JABR_INVALID_ARGUMENT;
+            return p_f64_sparse_factor_solve(factor, (const double *)b, (double *)x);
+        case JABR_SWIFT_C32:
+            if (!p_c32_sparse_factor_solve) return JABR_INVALID_ARGUMENT;
+            return p_c32_sparse_factor_solve(factor, (const jabr_c32 *)b, (jabr_c32 *)x);
+        case JABR_SWIFT_C64:
+            if (!p_c64_sparse_factor_solve) return JABR_INVALID_ARGUMENT;
+            return p_c64_sparse_factor_solve(factor, (const jabr_c64 *)b, (jabr_c64 *)x);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+void jabr_swift_sparse_factor_free(int tag, void *factor) {
+    switch (tag) {
+        case JABR_SWIFT_F32:
+            if (p_f32_sparse_factor_free) p_f32_sparse_factor_free(factor);
+            return;
+        case JABR_SWIFT_F64:
+            if (p_f64_sparse_factor_free) p_f64_sparse_factor_free(factor);
+            return;
+        case JABR_SWIFT_C32:
+            if (p_c32_sparse_factor_free) p_c32_sparse_factor_free(factor);
+            return;
+        case JABR_SWIFT_C64:
+            if (p_c64_sparse_factor_free) p_c64_sparse_factor_free(factor);
+            return;
+        default: return;
     }
 }

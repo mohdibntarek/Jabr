@@ -29,6 +29,16 @@ export interface VecRef {
     len: number;
     inc: number;
 }
+/** Borrowed 0-based CSC descriptor matching the C ABI `jabr_sparse_csc`. */
+export interface SparseCscRef {
+    /** Interleaved scalar values (`nnz * components(dtype)` components). */
+    data: RealTypedArray;
+    colptr: ArrayLike<number>;
+    rowval: ArrayLike<number>;
+    rows: number;
+    cols: number;
+    nnz: number;
+}
 export declare function isComplex(tag: Dtype): boolean;
 export declare function components(tag: Dtype): 1 | 2;
 /** Bytes per real or imaginary component. */

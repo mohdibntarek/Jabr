@@ -4,7 +4,9 @@ Header-only C++17 bindings to **Jabr**, the self-contained Zig matrix algebra
 library (`libjabr`). The wrapper provides dynamic row-major `Matrix<T>` and
 `Vector<T>` (with `MatrixF32`, `MatrixF64`, `MatrixC32`, `MatrixC64` and
 matching `Vector*` aliases), BLAS levels 1–3, dense Cholesky/LDLT/LU/QR/LQ
-factorizations, eigen and singular value decompositions, and two APIs:
+factorizations, sparse direct factorizations (`SparseMatrix<T>` in 0-based CSC
+format with `SparseCholeskyFactor<T>`, `SparseLDLTFactor<T>`, `SparseLUFactor<T>`
+and `SparseQRFactor<T>`), eigen and singular value decompositions, and two APIs:
 
 - **Julia `LinearAlgebra`-style API:** `A.cholesky()`, `A.ldlt()`, `A.lu()`,
   `A.qr()`, `A.lq()`, `A.eigen()`, `A.eigen_sym()`, `A.svd()`, factor objects
@@ -68,6 +70,21 @@ int main() {
     MatrixF64 D = linalg::matmul(A, B); // NumPy-style function
     return C(0, 0) == 4 && D(1, 1) == 11 ? 0 : 1;
 }
+```
+
+### Sparse factorizations
+
+`SparseMatrix<T>` stores a validated 0-based CSC matrix (`rows`, `cols`,
+`colptr`, `rowval`, `nzval`, plus `from_triplets`/`from_dense` helpers).
+`SparseCholeskyFactor<T>`, `SparseLDLTFactor<T>`, `SparseLUFactor<T>` and
+`SparseQRFactor<T>` own opaque native handles with RAII (move-only, `close()`
+releases early) and support repeated `solve(Vector<T>)` and `solve(Matrix<T>)`
+(per-column) calls plus `success()`/`info()`.
+
+```cpp
+SparseMatrixF64 S = SparseMatrixF64::from_dense(A);
+SparseLUFactor<double> lu(S);
+VectorF64 x = lu.solve(b);
 ```
 
 See the C++ guide in the repository documentation (`docs/cpp/index.md`) for the full

@@ -12,10 +12,17 @@ import {
   RowMajorMatrix,
   ColMajorMatrix,
   JabrError,
+  InvalidArgument,
   DimensionMismatch,
   PosDefError,
   SingularError,
   packedLength,
+  SparseMatrixCSC,
+  SparseCSC,
+  SparseCholeskyFactor,
+  SparseLDLTFactor,
+  SparseLUFactor,
+  SparseQRFactor,
 } from "jabr";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -487,6 +494,234 @@ for (const target of ["frontend", "backend"]) {
     jabr.BLAS.set_num_threads(2);
     assert.equal(jabr.BLAS.get_num_threads(), 2);
     jabr.BLAS.set_num_threads(1);
+  });
+
+  test(`${target}: sparse direct factorizations`, async (t) => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    if (jabr.isWasi) {
+      const exports = jabr._abi?.runtime?.exports;
+      if (typeof exports?.jabr_f64_sparse_cholesky_factor !== "function") {
+        t.skip("bundled jabr.wasm lacks sparse factor exports (rebuild with Zig 0.17+)");
+        return;
+      }
+    }
+    if (!jabr.hasType("f64")) {
+      t.skip("sparse f64 kernels are not available in this build");
+      return;
+    }
+
+    assert.equal(SparseCSC, SparseMatrixCSC);
+
+    // 3x3 SPD matrix A = [[4, 1, 0], [1, 3, 1], [0, 1, 2]].
+    const spdA = jabr.rowMajor([
+      [4, 1, 0],
+      [1, 3, 1],
+      [0, 1, 2],
+    ]);
+    const colptr = [0, 2, 5, 7];
+    const rowval = [0, 1, 0, 1, 2, 1, 2];
+    const values = [4, 1, 1, 3, 1, 1, 2];
+    const S = new SparseMatrixCSC(3, 3, colptr, rowval, values);
+    assert.ok(S.colptr instanceof Uint32Array);
+    assert.ok(S.rowval instanceof Uint32Array);
+    assert.ok(S.values instanceof Float64Array);
+    assert.equal(S.data, S.values);
+    assert.equal(S.nnz, 7);
+    assert.equal(S.dtype, "f64");
+    assert.deepEqual(Array.from(S.rowval), rowval);
+    assert.deepEqual(S.toArray(), spdA.toArray());
+    assert.equal(S.get(1, 1), 3);
+    assert.equal(S.get(0, 2), 0);
+    closeArray(SparseMatrixCSC.fromDense(spdA).toArray(), spdA.toArray());
+
+    // Unsorted row indices and Julia-style 1-based indices normalize to sorted 0-based CSC.
+    const unsorted = new SparseMatrixCSC(
+      3,
+      3,
+      [0, 2, 5, 7],
+      [1, 0, 2, 1, 0, 2, 1],
+      [1, 4, 1, 3, 1, 2, 1],
+    );
+    assert.deepEqual(Array.from(unsorted.rowval), rowval);
+    assert.deepEqual(unsorted.toArray(), spdA.toArray());
+    const oneBased = new SparseMatrixCSC(3, 3, [1, 3, 6, 8], [1, 2, 1, 2, 3, 2, 3], values, {
+      oneBased: true,
+    });
+    assert.deepEqual(oneBased.toArray(), spdA.toArray());
+    const fromFactory = jabr.sparse(3, 3, colptr, rowval, values);
+    assert.ok(fromFactory instanceof SparseMatrixCSC);
+    closeArray(fromFactory.toDense(jabr).toArray(), spdA.toArray());
+
+    // Cholesky: residual, repeated solves, matrix RHS by columns, cleanup.
+    const F = jabr.sparseCholesky(S);
+    assert.ok(F instanceof SparseCholeskyFactor);
+    assert.equal(F.info, 0);
+    assert.equal(F.issuccess, true);
+    assert.equal(F.rows, 3);
+    assert.equal(F.cols, 3);
+    const b = jabr.vector([1, 2, 3]);
+    const x = F.solve(b);
+    closeArray(x.toArray(), [2 / 9, 1 / 9, 13 / 9]);
+    closeArray(jabr.mul(spdA, x).toArray(), [1, 2, 3]);
+    const x2 = F.solve([3, -1, 2]);
+    closeArray(jabr.mul(spdA, x2).toArray(), [3, -1, 2]);
+    const B = jabr.rowMajor([
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ]);
+    const X = F.solve(B);
+    assert.equal(X.rows, 3);
+    assert.equal(X.cols, 2);
+    closeArray(jabr.mul(spdA, X).toArray(), B.toArray());
+    closeArray(F.solve(B.toArray()).toArray(), X.toArray());
+    F.delete();
+    assert.equal(F.freed, true);
+    assert.throws(() => F.solve([1, 2, 3]), InvalidArgument);
+    F.free(); // idempotent
+    const Fdisp = jabr.sparseCholesky(S);
+    if (Symbol.dispose) Fdisp[Symbol.dispose]();
+    else Fdisp.dispose();
+    assert.throws(() => Fdisp.solve([1, 2, 3]), InvalidArgument);
+
+    // LDLT on the same SPD matrix.
+    const FL = jabr.sparseLdlt(S);
+    assert.ok(FL instanceof SparseLDLTFactor);
+    assert.equal(FL.issuccess, true);
+    closeArray(jabr.mul(spdA, FL.solve([1, 2, 3])).toArray(), [1, 2, 3]);
+    closeArray(FL.solve(B).toArray(), X.toArray());
+    closeArray(jabr.mul(spdA, FL.solve([3, -1, 2])).toArray(), [3, -1, 2]);
+    FL.free();
+
+    // Non-positive definite Cholesky: check=true throws, check=false returns a handle.
+    const bad = jabr.sparse(2, 2, [0, 1, 2], [0, 1], [-1, 1]);
+    assert.throws(() => jabr.sparseCholesky(bad), PosDefError);
+    const badF = jabr.sparseCholesky(bad, { check: false });
+    assert.equal(typeof badF.info, "number");
+    badF.free();
+
+    // Nonsymmetric LU.
+    const luDense = jabr.rowMajor([
+      [2, 1, 0],
+      [4, 3, 1],
+      [1, 0, -4],
+    ]);
+    const SLU = jabr.sparse(luDense);
+    const FLU = jabr.sparseLU(SLU);
+    assert.ok(FLU instanceof SparseLUFactor);
+    assert.equal(FLU.info, 0);
+    assert.equal(FLU.issuccess, true);
+    const bx = [1, 2, 3];
+    const xlu = FLU.solve(bx);
+    closeArray(jabr.mul(luDense, xlu).toArray(), bx);
+    closeArray(jabr.mul(luDense, FLU.solve([-2, 5, 1])).toArray(), [-2, 5, 1]);
+    const Xlu = FLU.solve(B);
+    closeArray(jabr.mul(luDense, Xlu).toArray(), B.toArray());
+    FLU.free();
+
+    // Tall QR (least squares), vector and multiple right-hand sides.
+    const tallDense = jabr.rowMajor([
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ]);
+    const ST = jabr.sparse(tallDense);
+    const FQ = jabr.sparseQR(ST);
+    assert.ok(FQ instanceof SparseQRFactor);
+    assert.equal(FQ.rows, 3);
+    assert.equal(FQ.cols, 2);
+    assert.equal(FQ.info, 0);
+    assert.equal(FQ.issuccess, true);
+    const xqr = FQ.solve([1, 2, 3]);
+    assert.equal(xqr.length, 2);
+    closeArray(xqr.toArray(), [0, 0.5]);
+    const leastSqCheck = (sol, rhs) => {
+      const Ar = jabr.mul(tallDense, sol);
+      const r = [0, 1, 2].map((i) => Ar.get(i, 0) - rhs[i]);
+      close(r[0] + 3 * r[1] + 5 * r[2], 0, 1e-10);
+      close(2 * r[0] + 4 * r[1] + 6 * r[2], 0, 1e-10);
+    };
+    leastSqCheck(xqr, [1, 2, 3]);
+    const Btall = jabr.rowMajor([
+      [1, 0],
+      [2, 1],
+      [3, 1],
+    ]);
+    const Xtall = FQ.solve(Btall);
+    assert.equal(Xtall.rows, 2);
+    assert.equal(Xtall.cols, 2);
+    for (let j = 0; j < 2; j++) {
+      const Ar = jabr.mul(tallDense, Xtall);
+      const r = [0, 1, 2].map((i) => Ar.get(i, j) - Btall.get(i, j));
+      close(r[0] + 3 * r[1] + 5 * r[2], 0, 1e-10);
+      close(2 * r[0] + 4 * r[1] + 6 * r[2], 0, 1e-10);
+    }
+    closeArray(FQ.solve([0, 1, 1]).toArray(), [1 / 3, -1 / 12]);
+    FQ.free();
+
+    // f32 and complex scalar types share the same bindings when compiled in.
+    if (jabr.hasType("f32")) {
+      const Sf = jabr.sparse(2, 2, [0, 2, 3], [0, 1, 1], new Float32Array([4, 1, 3]));
+      assert.equal(Sf.dtype, "f32");
+      const Ff = jabr.sparseCholesky(Sf);
+      closeArray(Ff.solve(new Float32Array([1, 2])).toArray(), [1 / 11, 7 / 11], 1e-5);
+      Ff.free();
+    }
+    if (jabr.hasType("c64")) {
+      const Sc = jabr.sparse(
+        2,
+        2,
+        [0, 2, 4],
+        [0, 1, 0, 1],
+        [2, { re: 1, im: -1 }, { re: 1, im: 1 }, 3],
+        { dtype: "c64" },
+      );
+      assert.equal(Sc.dtype, "c64");
+      const Fc = jabr.sparseCholesky(Sc);
+      const xc = Fc.solve([1, 2]);
+      const Ad = jabr.rowMajor(
+        [
+          [2, { re: 1, im: 1 }],
+          [{ re: 1, im: -1 }, 3],
+        ],
+        { dtype: "c64" },
+      );
+      const rc = jabr.mul(Ad, xc).toArray();
+      close(rc[0].re, 1, 1e-10);
+      close(rc[0].im, 0, 1e-10);
+      close(rc[1].re, 2, 1e-10);
+      close(rc[1].im, 0, 1e-10);
+      Fc.free();
+    }
+
+    // Invalid CSC input and invalid factor shapes.
+    assert.throws(() => new SparseMatrixCSC(2, 2, [0, 1], [0], [1]), DimensionMismatch);
+    assert.throws(
+      () => new SparseMatrixCSC(2, 2, [0, 2, 1], [0, 1, 0], [1, 2, 3]),
+      InvalidArgument,
+    );
+    assert.throws(() => new SparseMatrixCSC(2, 1, [0, 1], [2], [1]), InvalidArgument);
+    assert.throws(() => new SparseMatrixCSC(2, 1, [0, 2], [1, 1], [1, 2]), InvalidArgument);
+    assert.throws(() => new SparseMatrixCSC(1, 1, [0, 1], [0], [1, 2]), DimensionMismatch);
+    assert.throws(
+      () => new SparseMatrixCSC(1, 1, [0, 1], [0], [1], { indexBase: 2 }),
+      InvalidArgument,
+    );
+    const rect = jabr.sparse(2, 3, [0, 1, 2, 3], [0, 1, 0], [1, 2, 3]);
+    assert.throws(() => jabr.sparseCholesky(rect), DimensionMismatch);
+    assert.throws(() => jabr.sparseLDLT(rect), DimensionMismatch);
+    assert.throws(() => jabr.sparseLU(rect), DimensionMismatch);
+    assert.throws(() => jabr.sparseQR(rect), DimensionMismatch);
+    assert.throws(() => new SparseCholeskyFactor(S), InvalidArgument);
+
+    // Factors are also released when the Jabr instance is closed.
+    const Fowner = jabr.sparseCholesky(S);
+    jabr.close();
+    assert.equal(Fowner.freed, true);
+    assert.throws(() => Fowner.solve([1, 2, 3]), InvalidArgument);
   });
 
   test(`${target}: views, BLAS trans flags and singular determinants`, async () => {

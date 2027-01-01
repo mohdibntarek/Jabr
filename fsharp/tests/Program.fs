@@ -7,6 +7,14 @@ let check (ok: bool) (msg: string) =
 
 let near (a: double) (b: double) (tol: double) = abs (a - b) <= tol
 
+let throwsJabr (action: unit -> unit) (predicate: JabrException -> bool) (message: string) =
+    let mutable ok = false
+    try
+        action ()
+    with
+    | :? JabrException as e -> ok <- predicate e
+    check ok message
+
 [<EntryPoint>]
 let main _ =
     JabrInfo.load ()
@@ -139,6 +147,133 @@ let main _ =
     check (NumPy.matrixRank (NumPy.array [| [| 1.0; 2.0 |]; [| 2.0; 4.0 |] |]) = 1) "numpy matrixRank"
     let apa = NumPy.matmul (NumPy.matmul sa (NumPy.pinv sa)) sa
     check (near apa.[1, 2] -2.0 1e-10) "numpy pinv"
+
+    // Sparse direct factorizations (0-based CSC).
+    let maxResidual (m: Matrix) (x: double[]) (b: double[]) =
+        let mutable worst = 0.0
+        for i in 0 .. m.Rows - 1 do
+            let mutable sum = 0.0
+            for j in 0 .. m.Cols - 1 do
+                sum <- sum + m.[i, j] * x.[j]
+            worst <- max worst (abs (sum - b.[i]))
+        worst
+
+    let sparseA =
+        SparseMatrix.FromTriplets(
+            4, 4,
+            [| 0; 1; 0; 1; 2; 1; 2; 3; 2; 3 |],
+            [| 0; 0; 1; 1; 1; 2; 2; 2; 3; 3 |],
+            [| 4.0; 1.0; 1.0; 4.0; 1.0; 1.0; 4.0; 1.0; 1.0; 4.0 |])
+    check (sparseA.Rows = 4 && sparseA.Cols = 4 && sparseA.Nnz = 10) "sparse from triplets"
+    check (sparseA.ColPtr() = [| 0; 2; 5; 8; 10 |]) "sparse colptr"
+    check (sparseA.RowVal() = [| 0; 1; 0; 1; 2; 1; 2; 3; 2; 3 |]) "sparse rowval"
+    let denseSparseA = sparseA.ToDense()
+    check (near denseSparseA.[1, 2] 1.0 1e-12 && near denseSparseA.[3, 3] 4.0 1e-12) "sparse to dense"
+    let duplicateSparse =
+        SparseMatrix.FromTriplets(2, 2, [| 0; 0; 1 |], [| 0; 0; 1 |], [| 1.0; 2.0; 3.0 |])
+    check (duplicateSparse.Nnz = 2 && near ((duplicateSparse.NzVal()).[0]) 3.0 1e-12)
+        "sparse duplicate triplets summed"
+    let sparseFromDense = SparseMatrix.FromDense(spd)
+    check (sparseFromDense.Nnz = 7 && near ((sparseFromDense.ToDense()).[2, 1]) 1.0 1e-12)
+        "sparse from dense"
+
+    throwsJabr (fun () -> SparseMatrix.FromTriplets(2, 2, [| 2 |], [| 0 |], [| 1.0 |]) |> ignore)
+        (fun e -> e.Status = 4) "sparse triplet out of range"
+    throwsJabr (fun () -> SparseMatrix(2, 1, [| 0; 2 |], [| 1; 0 |], [| 1.0; 1.0 |]) |> ignore)
+        (fun e -> e.Status = 4) "sparse unsorted row indices"
+    throwsJabr (fun () -> SparseMatrix(2, 2, [| 0; 1 |], [| 0 |], [| 1.0 |]) |> ignore)
+        (fun e -> e.Status = 2) "sparse colptr length"
+    throwsJabr (fun () -> SparseMatrix(1, 1, [| 0; 1 |], [| 1 |], [| 1.0 |]) |> ignore)
+        (fun e -> e.Status = 4) "sparse row out of range"
+
+    let sparseRhs = [| 1.0; 2.0; 3.0; 4.0 |]
+    let sparseRhs2 = [| 4.0; 3.0; 2.0; 1.0 |]
+    let sparseChol = ws.SparseCholesky(sparseA)
+    check (sparseChol.Success && sparseChol.Info = 0 && sparseChol.Rows = 4 && sparseChol.Cols = 4)
+        "sparse chol metadata"
+    let sparseX = sparseChol.Solve(sparseRhs)
+    check (maxResidual denseSparseA sparseX sparseRhs < 1e-10) "sparse chol solve"
+    let sparseX2 = sparseChol.Solve(sparseRhs2)
+    check (maxResidual denseSparseA sparseX2 sparseRhs2 < 1e-10) "sparse chol repeated solve"
+    check (maxResidual denseSparseA sparseX sparseRhs < 1e-10) "sparse chol solve unchanged"
+    let sparseRhsMat =
+        LinearAlgebra.array
+            [| [| 1.0; 4.0 |]; [| 2.0; 3.0 |]; [| 3.0; 2.0 |]; [| 4.0; 1.0 |] |]
+    let sparseMsol = sparseChol.Solve(sparseRhsMat)
+    check (sparseMsol.Rows = 4 && sparseMsol.Cols = 2) "sparse chol matrix rhs shape"
+    check (maxResidual denseSparseA [| sparseMsol.[0, 0]; sparseMsol.[1, 0]; sparseMsol.[2, 0]; sparseMsol.[3, 0] |]
+            [| 1.0; 2.0; 3.0; 4.0 |] < 1e-10) "sparse chol matrix rhs col0"
+    let sparseArrSol = sparseChol.Solve(sparseRhsMat.ToArray())
+    check (sparseArrSol.GetLength(0) = 4 && sparseArrSol.GetLength(1) = 2
+           && near sparseArrSol.[2, 1] sparseMsol.[2, 1] 1e-10) "sparse chol 2d rhs"
+    sparseChol.Dispose()
+    sparseChol.Dispose()
+    check sparseChol.IsDisposed "sparse chol disposed"
+    throwsJabr (fun () -> sparseChol.Solve(sparseRhs) |> ignore)
+        (fun e -> e.Status = 4) "sparse chol solve after dispose"
+
+    let sparseLdlt = ws.SparseLdlt(sparseA)
+    check (sparseLdlt.Success && sparseLdlt.Info = 0) "sparse ldlt metadata"
+    let ldSparseSol = sparseLdlt.Solve(sparseRhs)
+    check (maxResidual denseSparseA ldSparseSol sparseRhs < 1e-10) "sparse ldlt solve"
+    let ldSparseSol2 = sparseLdlt.Solve(sparseRhs2)
+    check (maxResidual denseSparseA ldSparseSol2 sparseRhs2 < 1e-10) "sparse ldlt repeated solve"
+    let ldSparseMat = sparseLdlt.Solve(sparseRhsMat)
+    check (ldSparseMat.Rows = 4 && ldSparseMat.Cols = 2
+           && maxResidual denseSparseA [| ldSparseMat.[0, 0]; ldSparseMat.[1, 0]; ldSparseMat.[2, 0]; ldSparseMat.[3, 0] |]
+               [| 1.0; 2.0; 3.0; 4.0 |] < 1e-10) "sparse ldlt matrix rhs"
+    sparseLdlt.Dispose()
+
+    let sparseLu = LinearAlgebra.sparseLu sparseA
+    check (sparseLu.Success && sparseLu.Info = 0) "sparse lu metadata"
+    let luSparseSol = sparseLu.Solve(sparseRhs)
+    check (maxResidual denseSparseA luSparseSol sparseRhs < 1e-10) "sparse lu solve"
+    let luSparseSol2 = sparseLu.Solve(sparseRhs2)
+    check (maxResidual denseSparseA luSparseSol2 sparseRhs2 < 1e-10) "sparse lu repeated solve"
+    let luSparseArr = sparseLu.Solve(sparseRhsMat.ToArray())
+    check (luSparseArr.GetLength(0) = 4 && near luSparseArr.[0, 1] luSparseSol2.[0] 1e-10)
+        "sparse lu 2d rhs"
+    sparseLu.Dispose()
+
+    let sparseTall = SparseMatrix.FromDense(tall)
+    let sparseQr = ws.SparseQr(sparseTall)
+    check (sparseQr.Success && sparseQr.Rows = 4 && sparseQr.Cols = 2) "sparse qr metadata"
+    let qSparseSol = sparseQr.Solve([| 1.0; 2.0; 3.0; 4.0 |])
+    check (qSparseSol.Length = 2 && near qSparseSol.[0] 1.0 1e-10 && near qSparseSol.[1] 1.0 1e-10)
+        "sparse qr least squares"
+    let qSparseSol2 = sparseQr.Solve([| 1.0; 1.0; 1.0; 1.0 |])
+    check (qSparseSol2.Length = 2 && near qSparseSol2.[0] 1.0 1e-10 && near qSparseSol2.[1] 0.0 1e-10)
+        "sparse qr repeated solve"
+    let qBMat = LinearAlgebra.array [| [| 1.0 |]; [| 2.0 |]; [| 3.0 |]; [| 4.0 |] |]
+    let qSparseMat = sparseQr.Solve(qBMat)
+    check (qSparseMat.Rows = 2 && qSparseMat.Cols = 1 && near qSparseMat.[0, 0] 1.0 1e-10
+           && near qSparseMat.[1, 0] 1.0 1e-10) "sparse qr matrix rhs"
+    let qSparseArr = sparseQr.Solve(qBMat.ToArray())
+    check (qSparseArr.GetLength(0) = 2 && near qSparseArr.[1, 0] 1.0 1e-10) "sparse qr 2d rhs"
+    throwsJabr (fun () -> sparseQr.Solve([| 1.0; 2.0; 3.0 |]) |> ignore)
+        (fun e -> e.Status = 2) "sparse qr wrong rhs length"
+    sparseQr.Dispose()
+
+    let sparseLdltFree = LinearAlgebra.sparseLdlt sparseA
+    check (maxResidual denseSparseA (sparseLdltFree.Solve(sparseRhs)) sparseRhs < 1e-10)
+        "linear algebra sparse ldlt"
+    sparseLdltFree.Dispose()
+    let sparseCholCheck = LinearAlgebra.sparseCholeskyCheck sparseA true
+    check sparseCholCheck.Success "linear algebra sparse cholesky check"
+    sparseCholCheck.Dispose()
+
+    let nonSpdSparse = SparseMatrix.FromDense(LinearAlgebra.array [| [| 1.0; 2.0 |]; [| 2.0; 1.0 |] |])
+    throwsJabr (fun () -> LinearAlgebra.sparseCholesky nonSpdSparse |> ignore)
+        (fun e -> e.IsNotPositiveDefinite) "sparse chol not positive definite"
+    let singularSparse = SparseMatrix.FromDense(LinearAlgebra.array [| [| 1.0; 2.0 |]; [| 2.0; 4.0 |] |])
+    throwsJabr (fun () -> LinearAlgebra.sparseLdlt singularSparse |> ignore)
+        (fun e -> e.IsSingular) "sparse ldlt singular"
+    throwsJabr (fun () -> LinearAlgebra.sparseLu singularSparse |> ignore)
+        (fun e -> e.IsSingular) "sparse lu singular"
+    throwsJabr (fun () -> LinearAlgebra.sparseQr (SparseMatrix.FromDense(wide)) |> ignore)
+        (fun e -> e.Status = 2) "sparse qr wide rejected"
+    throwsJabr (fun () -> LinearAlgebra.sparseLu (SparseMatrix.FromDense(wide)) |> ignore)
+        (fun e -> e.Status = 2) "sparse lu non-square rejected"
 
     Console.WriteLine("All F# tests passed.")
     0

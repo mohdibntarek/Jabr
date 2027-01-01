@@ -123,6 +123,15 @@ struct RawVector {
     std::ptrdiff_t inc;
 };
 
+struct RawSparseCsc {
+    const void* data;
+    const std::size_t* colptr;
+    const std::size_t* rowval;
+    std::size_t rows;
+    std::size_t cols;
+    std::size_t nnz;
+};
+
 template <typename T> struct ScalarTraits;
 
 template <> struct ScalarTraits<float> {
@@ -811,6 +820,13 @@ template <typename T> struct Api {
     int (*eigen_general)(void*, const Mat*, void*, const Mat*, std::size_t, std::size_t*) = nullptr;
     int (*svd_factor)(void*, const Mat*, const Mat*, typename ScalarTraits<T>::Real*, const Mat*,
                       int, std::size_t, std::size_t*) = nullptr;
+    // Sparse direct factorizations (0-based CSC input, opaque factor handles).
+    int (*sparse_cholesky_factor)(const RawSparseCsc*, int, void**, std::size_t*) = nullptr;
+    int (*sparse_ldlt_factor)(const RawSparseCsc*, void**, std::size_t*) = nullptr;
+    int (*sparse_lu_factor)(const RawSparseCsc*, void**, std::size_t*) = nullptr;
+    int (*sparse_qr_factor)(const RawSparseCsc*, void**, std::size_t*) = nullptr;
+    int (*sparse_factor_solve)(const void*, const T*, T*) = nullptr;
+    void (*sparse_factor_free)(void*) = nullptr;
 };
 
 inline std::string symbol_prefix(const char* tag) {
@@ -886,6 +902,16 @@ template <typename T> inline const Api<T>& api() {
         a.eigen_sym = load_symbol<decltype(a.eigen_sym)>(h, p + "eigen_sym");
         a.eigen_general = load_symbol<decltype(a.eigen_general)>(h, p + "eigen_general");
         a.svd_factor = load_symbol<decltype(a.svd_factor)>(h, p + "svd_factor");
+        a.sparse_cholesky_factor =
+            load_symbol<decltype(a.sparse_cholesky_factor)>(h, p + "sparse_cholesky_factor");
+        a.sparse_ldlt_factor =
+            load_symbol<decltype(a.sparse_ldlt_factor)>(h, p + "sparse_ldlt_factor");
+        a.sparse_lu_factor = load_symbol<decltype(a.sparse_lu_factor)>(h, p + "sparse_lu_factor");
+        a.sparse_qr_factor = load_symbol<decltype(a.sparse_qr_factor)>(h, p + "sparse_qr_factor");
+        a.sparse_factor_solve =
+            load_symbol<decltype(a.sparse_factor_solve)>(h, p + "sparse_factor_solve");
+        a.sparse_factor_free =
+            load_symbol<decltype(a.sparse_factor_free)>(h, p + "sparse_factor_free");
         return a;
     }();
     return instance;

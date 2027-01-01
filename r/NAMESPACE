@@ -1,5 +1,8 @@
 useDynLib(jabr, .registration = TRUE)
 
+S3method(solve, jabr_sparse_factor)
+S3method(free, jabr_sparse_factor)
+
 export(
   jabr_mul, jabr_transpose, jabr_adjoint, jabr_outer, jabr_norm,
   jabr_matmul, jabr_solve, jabr_slogdet, jabr_inner, jabr_trace, jabr_cross,
@@ -21,5 +24,7 @@ export(
   jabr_ger, jabr_geru, jabr_gerc, jabr_syr, jabr_her, jabr_spr, jabr_herp,
   jabr_syr2, jabr_her2, jabr_spr2, jabr_her2p, jabr_spmm, jabr_tpmm, jabr_tpsm,
   jabr_gemm, jabr_gemmt, jabr_syrk, jabr_herk, jabr_syr2k, jabr_her2k,
-  jabr_symm, jabr_hemm, jabr_trmm, jabr_trsm
+  jabr_symm, jabr_hemm, jabr_trmm, jabr_trsm,
+  jabr_sparse_cholesky, jabr_sparse_ldlt, jabr_sparse_lu, jabr_sparse_qr,
+  jabr_sparse_free, free
 )

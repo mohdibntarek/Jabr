@@ -22,6 +22,17 @@ internal static unsafe class Native
         public nint Inc;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct JabrSparseCsc
+    {
+        public IntPtr Data;
+        public IntPtr ColPtr;
+        public IntPtr RowVal;
+        public nuint Rows;
+        public nuint Cols;
+        public nuint Nnz;
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int VersionFn();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -111,6 +122,15 @@ internal static unsafe class Native
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int SvdFn(IntPtr ws, JabrMatrix* a, JabrMatrix* u, double* s, JabrMatrix* vt,
         int full, nuint threads, nuint* info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int SparseFactorFn(JabrSparseCsc* a, out IntPtr factor, out nuint info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int SparseCholeskyFactorFn(JabrSparseCsc* a, int check,
+        out IntPtr factor, out nuint info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int SparseSolveFn(IntPtr factor, double* b, double* x);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void SparseFreeFn(IntPtr factor);
 
     /// <summary>
     /// The loaded library and its function delegates, loaded lazily by
@@ -163,6 +183,12 @@ internal static unsafe class Native
         internal readonly EigenSymFn EigenSym;
         internal readonly EigenGeneralFn EigenGeneral;
         internal readonly SvdFn Svd;
+        internal readonly SparseCholeskyFactorFn SparseCholesky;
+        internal readonly SparseFactorFn SparseLdlt;
+        internal readonly SparseFactorFn SparseLu;
+        internal readonly SparseFactorFn SparseQr;
+        internal readonly SparseSolveFn SparseSolve;
+        internal readonly SparseFreeFn SparseFree;
 
         internal Library()
         {
@@ -228,6 +254,12 @@ internal static unsafe class Native
                 EigenSym = Load<EigenSymFn>("jabr_f64_eigen_sym");
                 EigenGeneral = Load<EigenGeneralFn>("jabr_f64_eigen_general");
                 Svd = Load<SvdFn>("jabr_f64_svd_factor");
+                SparseCholesky = Load<SparseCholeskyFactorFn>("jabr_f64_sparse_cholesky_factor");
+                SparseLdlt = Load<SparseFactorFn>("jabr_f64_sparse_ldlt_factor");
+                SparseLu = Load<SparseFactorFn>("jabr_f64_sparse_lu_factor");
+                SparseQr = Load<SparseFactorFn>("jabr_f64_sparse_qr_factor");
+                SparseSolve = Load<SparseSolveFn>("jabr_f64_sparse_factor_solve");
+                SparseFree = Load<SparseFreeFn>("jabr_f64_sparse_factor_free");
             }
             catch (Exception e)
             {
@@ -305,6 +337,12 @@ internal static unsafe class Native
     internal static EigenSymFn EigenSym => Lib().EigenSym;
     internal static EigenGeneralFn EigenGeneral => Lib().EigenGeneral;
     internal static SvdFn Svd => Lib().Svd;
+    internal static SparseCholeskyFactorFn SparseCholesky => Lib().SparseCholesky;
+    internal static SparseFactorFn SparseLdlt => Lib().SparseLdlt;
+    internal static SparseFactorFn SparseLu => Lib().SparseLu;
+    internal static SparseFactorFn SparseQr => Lib().SparseQr;
+    internal static SparseSolveFn SparseSolve => Lib().SparseSolve;
+    internal static SparseFreeFn SparseFree => Lib().SparseFree;
 
     internal static void CheckStatus(string op, int status, nuint info)
     {

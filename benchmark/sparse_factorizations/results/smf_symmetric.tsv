@@ -1,0 +1,27 @@
+engine	label	family	N	rows	cols	nnz	factor	method	threads	ms	min_ms	resid	nsamples	status
+# smf_version=0.3.4 blas=openblas ordering=0 scaling=3 pivoting=0 julia_nthreads=1
+smf	lap2d_20	lap2d	20	400	400	1920	chol	smf_auto	1	0.065441	0.065413	1.61544e-14	5	ok
+smf	lap2d_60	lap2d	60	3600	3600	17760	chol	smf_auto	1	1.56687	1.55991	6.76902e-14	5	ok
+smf	lap2d_120	lap2d	120	14400	14400	71520	chol	smf_auto	1	6.65975	6.6105	2.50258e-13	5	ok
+smf	lap3d_12	lap3d	12	1728	1728	11232	chol	smf_auto	1	1.81256	1.7875	4.7161e-15	5	ok
+smf	lap3d_16	lap3d	16	4096	4096	27136	chol	smf_auto	1	5.53036	5.38274	8.31691e-15	5	ok
+smf	lap3d_20	lap3d	20	8000	8000	53600	chol	smf_auto	1	17.018	16.5931	1.2721e-14	5	ok
+smf	elastic_8	elastic	8	192	192	2592	chol	smf_auto	1	0.044978	0.044068	3.50908e-15	5	ok
+smf	elastic_16	elastic	16	768	768	10944	chol	smf_auto	1	0.308663	0.294935	1.38089e-14	5	ok
+smf	elastic_20	elastic	20	1200	1200	17280	chol	smf_auto	1	0.591274	0.58775	2.21481e-14	5	ok
+smf	dense_180	dense_spd_180	180	180	180	32400	chol	smf_auto	1	0.31703	0.309447	6.41788e-16	5	ok
+smf	dense_200	dense_spd_200	200	200	200	40000	chol	smf_auto	1	0.398666	0.396775	7.15297e-16	5	ok
+smf	lap2d_20	lap2d	20	400	400	1920	ldlt	smf_auto	1	0.085906	0.081481	9.68207e-15	5	ok
+smf	lap2d_60	lap2d	60	3600	3600	17760	ldlt	smf_auto	1	1.63846	1.62009	6.76346e-14	5	ok
+smf	lap2d_120	lap2d	120	14400	14400	71520	ldlt	smf_auto	1	6.38473	6.29536	2.59386e-13	5	ok
+smf	lap3d_12	lap3d	12	1728	1728	11232	ldlt	smf_auto	1	1.92676	1.8919	4.42006e-15	5	ok
+smf	lap3d_16	lap3d	16	4096	4096	27136	ldlt	smf_auto	1	5.77285	5.55668	8.35634e-15	5	ok
+smf	lap3d_20	lap3d	20	8000	8000	53600	ldlt	smf_auto	1	16.3833	16.3547	1.28891e-14	5	ok
+smf	elastic_8	elastic	8	192	192	2592	ldlt	smf_auto	1	0.069614	0.064922	2.26555e-15	5	ok
+smf	elastic_16	elastic	16	768	768	10944	ldlt	smf_auto	1	0.438357	0.416391	7.67922e-15	5	ok
+smf	elastic_20	elastic	20	1200	1200	17280	ldlt	smf_auto	1	0.864395	0.841908	1.17404e-14	5	ok
+smf	kkt_10	kkt	10	110	110	660	ldlt	smf_auto	1	0.068387	0.062003	4.20501e-16	5	ok
+smf	kkt_20	kkt	20	420	420	2720	ldlt	smf_auto	1	0.30665	0.291643	4.20222e-15	5	ok
+smf	denseindef_120	dense_indef_smf	120	120	120	14400	ldlt	smf_auto	1	0.134777	0.131746	5.25356e-16	5	ok
+smf	dense_180	dense_spd_180	180	180	180	32400	ldlt	smf_auto	1	0.285437	0.281446	6.37399e-16	5	ok
+smf	dense_200	dense_spd_200	200	200	200	40000	ldlt	smf_auto	1	0.374469	0.352581	7.40153e-16	5	ok

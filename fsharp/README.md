@@ -61,12 +61,21 @@ Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
   `Success`, `Info`. `SymEigenFactor` (`Values`, `Vectors`), `EigenFactor`
   (`System.Numerics.Complex` results) and `SVDFactor` (`U`, `S`, `Vt`, `V`)
   provide `Reconstruct`.
+- **Sparse direct factorizations** (`double`, 0-based CSC): `SparseMatrix`
+  wraps `Jabr.SparseMatrix` (`ColPtr()`, `RowVal()`, `NzVal()`, `FromTriplets`,
+  `FromDense`, `ToDense`), and `SparseCholeskyFactor`, `SparseLDLTFactor`,
+  `SparseLUFactor`, `SparseQRFactor` wrap the corresponding `IDisposable`
+  .NET factors with repeated `Solve(Matrix)`, `Solve(double[])`,
+  `Solve(double[,])`, `Success`, `Info`, `Dispose()` and `Close()`.
+  `Workspace` provides `SparseCholesky`, `SparseLdlt`, `SparseLu` and
+  `SparseQr`.
 - **`LinearAlgebra` module**: free functions `zeros`, `ones`, `eye`, `array`,
   `array2D`, `transpose`, `adjoint`, `conjugate`, `mul`, `mulVec`, `solve`,
   `solveVec`, `inv`, `det`, `cholesky`, `lu`, `qr`, `qrPivoted`, `ldlt`,
-  `ldltUnpivoted`, `lq`, `eigenSym`, `eigen`, `eigvals`, `eigvalsSym`, `svd`,
-  `svdFull`, `svdvals`, `solveTriangular`, `solveTriangularVec`, `norm`,
-  `trace`.
+  `ldltUnpivoted`, `lq`, `sparseCholesky`, `sparseCholeskyCheck`,
+  `sparseLdlt`, `sparseLu`, `sparseQr`, `eigenSym`, `eigen`, `eigvals`,
+  `eigvalsSym`, `svd`, `svdFull`, `svdvals`, `solveTriangular`,
+  `solveTriangularVec`, `norm`, `trace`.
 - **`NumPy` module**: `zeros`, `ones`, `eye`, `array`, `array2D`, `matmul`,
   `matmulVec`, `dotMat`, `dot`, `vdot`, `outer`, `normVec`, `normMat`, `trace`,
   `solve`, `solveVec`, `inv`, `det`, `slogdet`, `cholesky`, `choleskyUpper`,

@@ -84,13 +84,39 @@ const [Q, R] = np.linalg.qr(N);
 `lower`, `upper`, `symmetric`, `hermitian`), vectors, packed matrices,
 `mul`/`ldiv`/`rdiv` and in-place variants, `Jabr.BLAS` levels 1–3,
 `gemm`/`syrk`/`trsm` & co. sugar, Cholesky, LDLᵀ, LU, QR and LQ
-factorizations with solves, determinants and reconstruction, and
-`eigen`/`eigvals`/`svd`/`svdvals` are available in the Julia-style API. The NumPy-style namespace adds `array`/`asarray`,
+factorizations with solves, determinants and reconstruction, sparse CSC
+Cholesky/LDLᵀ/LU/QR factors, and `eigen`/`eigvals`/`svd`/`svdvals` are
+available in the Julia-style API. The NumPy-style namespace adds `array`/`asarray`,
 `matmul`/`dot`/`vdot`/`outer`, `norm`, `diag`/`trace`/`triu`/`tril`,
 `reshape`/`ravel` and `numpy.linalg` (`solve`, `inv`, `det`, `slogdet`,
 `cholesky`, `qr`, `lu`, `lq`, `ldlt`/`ldl`, `solve_triangular`,
 `matrix_rank`, `lu_factor`/`lu_solve`, `cho_factor`/`cho_solve`, `eig`/`eigh`,
 `eigvals`/`eigvalsh`, `svd`/`svdvals`, `cond`, `pinv`).
+
+Sparse direct factorizations use the `SparseMatrixCSC` (`SparseCSC`) class or
+`jabr.sparse(...)` with 0-based compressed sparse columns (`colptr`, sorted
+`rowval`, `values`); unsorted row indices are normalized, while invalid
+indices, duplicates and mismatched lengths throw. Pass `{ oneBased: true }` (or
+`{ indexBase: 1 }`) to normalize Julia-style 1-based CSC input:
+
+```js
+// A = [[4, 1, 0], [1, 3, 1], [0, 1, 2]]
+const S = jabr.sparse(
+  3, 3,
+  [0, 2, 5, 7],
+  [0, 1, 0, 1, 2, 1, 2],
+  [4, 1, 1, 3, 1, 1, 2],
+);
+const F = jabr.sparseCholesky(S); // also sparseLDLT/sparseLU/sparseQR
+console.log(F.solve([1, 2, 3]).toArray()); // repeated solves supported
+console.log(F.solve([[1, 0], [0, 1], [1, 1]]).toArray()); // matrix RHS by columns
+F.free(); // aliases: delete(), dispose(), Symbol.dispose (using)
+```
+
+`SparseCholeskyFactor` accepts `{ check: false }` to defer non-positive pivots
+(the default throws `PosDefError`). All four sparse factor classes, plus the
+`SparseMatrixCSC`/`SparseCSC` input type, are exported from the package root;
+factor handles are also released when the owning `Jabr` instance is closed.
 
 See the [TypeScript docs](https://mohdibntarek.github.io/Jabr/typescript/index.html)
 for guides, the API overview and how to use it from plain JavaScript.

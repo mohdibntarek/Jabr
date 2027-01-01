@@ -371,6 +371,7 @@ async function getKoffi() {
   const nonce = Math.random().toString(36).slice(2, 10);
   const matName = `jabr_matrix_${nonce}`;
   const vecName = `jabr_vector_${nonce}`;
+  const sparseName = `jabr_sparse_csc_${nonce}`;
   const Mat = koffi.struct(matName, {
     data: "void *",
     rows: "size_t",
@@ -383,7 +384,15 @@ async function getKoffi() {
     len: "size_t",
     inc: "intptr_t"
   });
-  koffiState = { koffi, matName, vecName, Mat, Vec };
+  const SparseCsc = koffi.struct(sparseName, {
+    data: "void *",
+    colptr: "size_t *",
+    rowval: "size_t *",
+    rows: "size_t",
+    cols: "size_t",
+    nnz: "size_t"
+  });
+  koffiState = { koffi, matName, vecName, sparseName, Mat, Vec, SparseCsc };
   return koffiState;
 }
 function pointerSizeClass(koffi) {
@@ -513,6 +522,9 @@ var init_abi = __esm({
               case "ws":
                 callArgs.push(Number(arg.value));
                 break;
+              case "ptr":
+                callArgs.push(Number(arg.value ?? 0));
+                break;
               case "int":
                 callArgs.push(arg.value | 0);
                 break;
@@ -572,6 +584,52 @@ var init_abi = __esm({
                 }
                 cleanups.push(() => this.free(descPtr, 20));
                 cleanups.push(() => this.free(dataPtr, dataLen));
+                break;
+              }
+              case "sparse": {
+                if (arg.value === null) {
+                  callArgs.push(0);
+                  break;
+                }
+                const ref = arg.value;
+                const tag = arg._tag;
+                if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+                const dataLen = ref.nnz * elementBytes(tag);
+                const colptrBytes = (ref.cols + 1) * 4;
+                const rowvalBytes = ref.nnz * 4;
+                const dataPtr = this.alloc(dataLen);
+                const colptrPtr = this.alloc(colptrBytes);
+                const rowvalPtr = this.alloc(rowvalBytes);
+                const descPtr = this.alloc(24);
+                callArgs.push(descPtr);
+                if (dataLen > 0) {
+                  if (ref.data.byteLength < dataLen) {
+                    throw new JabrError(
+                      `sparse matrix data buffer has ${ref.data.byteLength} bytes, need ${dataLen}`
+                    );
+                  }
+                  const dst = new Uint8Array(this.exports.memory.buffer, dataPtr, dataLen);
+                  dst.set(new Uint8Array(ref.data.buffer, ref.data.byteOffset, dataLen));
+                }
+                if (colptrBytes > 0) {
+                  const view = new Uint32Array(this.exports.memory.buffer, colptrPtr, ref.cols + 1);
+                  for (let i = 0; i <= ref.cols; i++) view[i] = Number(ref.colptr[i] ?? 0) >>> 0;
+                }
+                if (rowvalBytes > 0) {
+                  const view = new Uint32Array(this.exports.memory.buffer, rowvalPtr, ref.nnz);
+                  for (let i = 0; i < ref.nnz; i++) view[i] = Number(ref.rowval[i] ?? 0) >>> 0;
+                }
+                const dv = new DataView(this.exports.memory.buffer, descPtr, 24);
+                dv.setUint32(0, dataPtr, true);
+                dv.setUint32(4, colptrPtr, true);
+                dv.setUint32(8, rowvalPtr, true);
+                dv.setUint32(12, ref.rows, true);
+                dv.setUint32(16, ref.cols, true);
+                dv.setUint32(20, ref.nnz, true);
+                cleanups.push(() => this.free(descPtr, 24));
+                cleanups.push(() => this.free(dataPtr, dataLen));
+                cleanups.push(() => this.free(colptrPtr, colptrBytes));
+                cleanups.push(() => this.free(rowvalPtr, rowvalBytes));
                 break;
               }
               case "vec": {
@@ -874,9 +932,10 @@ var init_abi = __esm({
         return componentBytes(tag) === 4 ? "float" : "double";
       }
       argSignature(arg) {
-        const { koffi, matName, vecName } = this.state;
+        const { matName, vecName, sparseName } = this.state;
         switch (arg.kind) {
           case "ws":
+          case "ptr":
             return "void *";
           case "int":
             return "int";
@@ -888,6 +947,8 @@ var init_abi = __esm({
             return `${matName} *`;
           case "vec":
             return `${vecName} *`;
+          case "sparse":
+            return `${sparseName} *`;
           case "scalar":
             return `${this.koffiPointerType(arg.tag)} *`;
           case "scalarOut":
@@ -971,12 +1032,47 @@ var init_abi = __esm({
         for (const arg of args) {
           switch (arg.kind) {
             case "ws":
-              callArgs.push(arg.value);
+            case "ptr":
+              callArgs.push(arg.value ?? null);
               break;
             case "int":
             case "size":
               callArgs.push(arg.value);
               break;
+            case "sparse": {
+              if (arg.value === null) {
+                callArgs.push(null);
+                break;
+              }
+              const ref = arg.value;
+              const tag = arg._tag;
+              if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+              const Ctor = pointerSizeClass(this.state.koffi);
+              const wide = Ctor === BigUint64Array;
+              const cp = wide ? new BigUint64Array(ref.cols + 1) : new Uint32Array(ref.cols + 1);
+              for (let i = 0; i <= ref.cols; i++) {
+                const v = Number(ref.colptr[i] ?? 0);
+                if (wide) cp[i] = BigInt(v);
+                else cp[i] = v >>> 0;
+              }
+              const rv = wide ? new BigUint64Array(ref.nnz) : new Uint32Array(ref.nnz);
+              for (let i = 0; i < ref.nnz; i++) {
+                const v = Number(ref.rowval[i] ?? 0);
+                if (wide) rv[i] = BigInt(v);
+                else rv[i] = v >>> 0;
+              }
+              const comps = components(tag);
+              const data = ref.data.length === ref.nnz * comps ? ref.data : ref.data.subarray(0, ref.nnz * comps);
+              callArgs.push({
+                data,
+                colptr: cp,
+                rowval: rv,
+                rows: ref.rows,
+                cols: ref.cols,
+                nnz: ref.nnz
+              });
+              break;
+            }
             case "cstr":
               callArgs.push(arg.value);
               break;
@@ -1244,7 +1340,7 @@ var init_abi = __esm({
       }
       raw(tag, name, args, ret = "i32") {
         const prepared = args.map((arg) => {
-          if (arg.kind === "mat" || arg.kind === "vec") {
+          if (arg.kind === "mat" || arg.kind === "vec" || arg.kind === "sparse") {
             return { ...arg, _tag: arg._tag ?? tag };
           }
           return arg;
@@ -1437,6 +1533,13 @@ __export(index_exports, {
   SUPPORTED_DTYPES: () => SUPPORTED_DTYPES,
   SVDFactor: () => SVDFactor,
   SingularError: () => SingularError,
+  SparseCSC: () => SparseMatrixCSC,
+  SparseCholeskyFactor: () => SparseCholeskyFactor,
+  SparseFactorization: () => SparseFactorization,
+  SparseLDLTFactor: () => SparseLDLTFactor,
+  SparseLUFactor: () => SparseLUFactor,
+  SparseMatrixCSC: () => SparseMatrixCSC,
+  SparseQRFactor: () => SparseQRFactor,
   SymmetricView: () => SymmetricView,
   TriangularView: () => TriangularView,
   Workspace: () => Workspace,
@@ -5195,6 +5298,570 @@ function createNumpy(owner) {
   return new NumpyAPI(owner);
 }
 
+// typescript/src/sparse.ts
+init_types();
+init_errors();
+function checkDtype2(dtype) {
+  if (dtype !== "f32" && dtype !== "f64" && dtype !== "c32" && dtype !== "c64") {
+    throw new InvalidArgument(
+      `unsupported sparse dtype ${String(dtype)} (supported: f32, f64, c32, c64)`
+    );
+  }
+}
+function inferSparseDtype(values) {
+  if (values instanceof Float32Array) return "f32";
+  if (values instanceof Float64Array) return "f64";
+  if (Array.isArray(values) && values.some((v) => isComplexValue(v))) return "c64";
+  return "f64";
+}
+function zeroScalarOf(dtype) {
+  return isComplex(dtype) ? { re: 0, im: 0 } : 0;
+}
+function isCscObject(value) {
+  return value !== null && typeof value === "object" && "colptr" in value && "rowval" in value && "rows" in value && "cols" in value;
+}
+var SparseMatrixCSC = class _SparseMatrixCSC {
+  rows;
+  cols;
+  dtype;
+  colptr;
+  rowval;
+  values;
+  data;
+  nnz;
+  _jabr;
+  constructor(...args) {
+    let rows;
+    let cols;
+    let colptr;
+    let rowval;
+    let values;
+    let options = {};
+    if (args.length === 1 && isCscObject(args[0])) {
+      const o = args[0];
+      rows = o.rows;
+      cols = o.cols;
+      colptr = o.colptr;
+      rowval = o.rowval;
+      values = o.values ?? o.data ?? o.nzval;
+      options = o;
+    } else if (typeof args[0] === "number") {
+      rows = args[0];
+      cols = args[1];
+      colptr = args[2];
+      rowval = args[3];
+      values = args[4];
+      options = args[5] ?? {};
+    } else if (args[0] !== null && typeof args[0] === "object" && typeof args[3] === "number" && typeof args[4] === "number") {
+      colptr = args[0];
+      rowval = args[1];
+      values = args[2];
+      rows = args[3];
+      cols = args[4];
+      options = args[5] ?? {};
+    } else if (isCscObject(args[0])) {
+      const o = args[0];
+      rows = o.rows;
+      cols = o.cols;
+      colptr = o.colptr;
+      rowval = o.rowval;
+      values = o.values ?? o.data ?? o.nzval;
+      options = args[1] ?? o;
+    } else {
+      throw new InvalidArgument("unsupported SparseMatrixCSC constructor arguments");
+    }
+    if (!options || typeof options !== "object") {
+      throw new InvalidArgument("SparseMatrixCSC options must be an object");
+    }
+    if (!Number.isInteger(rows) || rows < 0 || !Number.isInteger(cols) || cols < 0) {
+      throw new InvalidArgument("SparseMatrixCSC: rows and cols must be non-negative integers");
+    }
+    if (rows > 4294967295 || cols > 4294967295) {
+      throw new InvalidArgument("SparseMatrixCSC: dimensions exceed 32-bit index range");
+    }
+    let base = 0;
+    if (options.indexBase !== void 0) {
+      if (options.indexBase !== 0 && options.indexBase !== 1) {
+        throw new InvalidArgument(
+          `SparseMatrixCSC: invalid indexBase ${String(options.indexBase)}`
+        );
+      }
+      base = options.indexBase;
+    } else if (options.oneBased !== void 0) {
+      if (typeof options.oneBased !== "boolean") {
+        throw new InvalidArgument("SparseMatrixCSC: oneBased must be true or false");
+      }
+      base = options.oneBased ? 1 : 0;
+    }
+    if (colptr === null || colptr === void 0 || typeof colptr.length !== "number") {
+      throw new InvalidArgument("SparseMatrixCSC: colptr must be an array-like of indices");
+    }
+    if (rowval === null || rowval === void 0 || typeof rowval.length !== "number") {
+      throw new InvalidArgument("SparseMatrixCSC: rowval must be an array-like of indices");
+    }
+    if (colptr.length !== cols + 1) {
+      throw new DimensionMismatch(
+        `SparseMatrixCSC: colptr length ${colptr.length} != cols + 1 (${cols + 1})`
+      );
+    }
+    if (values === null || values === void 0) {
+      throw new InvalidArgument("SparseMatrixCSC: values are required");
+    }
+    const nnz = rowval.length;
+    if (!Number.isInteger(nnz) || nnz < 0 || nnz > 4294967295) {
+      throw new InvalidArgument("SparseMatrixCSC: invalid rowval length");
+    }
+    const dtype = options.dtype ?? inferSparseDtype(values);
+    checkDtype2(dtype);
+    const comps = components(dtype);
+    const typedValues = values instanceof Float32Array || values instanceof Float64Array;
+    let sourceValueAt;
+    if (typedValues) {
+      if (values.length !== nnz * comps) {
+        throw new DimensionMismatch(
+          `SparseMatrixCSC: values length ${values.length} != nnz * components (${nnz * comps})`
+        );
+      }
+      const source = values;
+      sourceValueAt = (p) => readScalarAt(source, p * comps, dtype);
+    } else {
+      if (typeof values.length !== "number") {
+        throw new InvalidArgument("SparseMatrixCSC: values must be array-like");
+      }
+      if (values.length !== nnz) {
+        throw new DimensionMismatch(
+          `SparseMatrixCSC: values length ${values.length} != nnz (${nnz})`
+        );
+      }
+      sourceValueAt = (p) => {
+        const v = values[p];
+        if (v === void 0 || v === null) {
+          throw new InvalidArgument(`SparseMatrixCSC: missing value at index ${p}`);
+        }
+        return v;
+      };
+    }
+    const cp = new Uint32Array(cols + 1);
+    let prev = -1;
+    for (let i = 0; i <= cols; i++) {
+      const raw = Number(colptr[i]);
+      if (!Number.isInteger(raw)) {
+        throw new InvalidArgument(`SparseMatrixCSC: colptr[${i}] is not an integer`);
+      }
+      const v = raw - base;
+      if (v < 0 || v > nnz) {
+        throw new InvalidArgument(
+          `SparseMatrixCSC: colptr[${i}] = ${raw} is out of range for nnz ${nnz}`
+        );
+      }
+      if (i === 0 && v !== 0) {
+        throw new InvalidArgument(`SparseMatrixCSC: colptr[0] must be ${base} (got ${raw})`);
+      }
+      if (i > 0 && v < prev) {
+        throw new InvalidArgument("SparseMatrixCSC: colptr must be nondecreasing");
+      }
+      if (v > 4294967295) {
+        throw new InvalidArgument("SparseMatrixCSC: colptr exceeds 32-bit index range");
+      }
+      cp[i] = v;
+      prev = v;
+    }
+    if (cp[cols] !== nnz) {
+      throw new InvalidArgument(
+        `SparseMatrixCSC: colptr[cols] (${cp[cols] + base}) must equal nnz (${nnz})`
+      );
+    }
+    const rawRows = new Uint32Array(nnz);
+    for (let p = 0; p < nnz; p++) {
+      const raw = Number(rowval[p]);
+      if (!Number.isInteger(raw)) {
+        throw new InvalidArgument(`SparseMatrixCSC: rowval[${p}] is not an integer`);
+      }
+      const r = raw - base;
+      if (r < 0 || r >= rows) {
+        throw new InvalidArgument(
+          `SparseMatrixCSC: rowval[${p}] = ${raw} is out of range for ${rows} rows`
+        );
+      }
+      rawRows[p] = r;
+    }
+    const rowvalOut = new Uint32Array(nnz);
+    const valuesOut = new (typedArrayFor(dtype))(nnz * comps);
+    for (let j = 0; j < cols; j++) {
+      const start = cp[j];
+      const end = cp[j + 1];
+      const count = end - start;
+      if (count === 0) continue;
+      const order = new Array(count);
+      for (let k = 0; k < count; k++) order[k] = k;
+      order.sort((a, b) => rawRows[start + a] - rawRows[start + b] || a - b);
+      let last = -1;
+      for (let k = 0; k < count; k++) {
+        const src = start + order[k];
+        const r = rawRows[src];
+        if (k > 0 && r === last) {
+          throw new InvalidArgument(
+            `SparseMatrixCSC: duplicate row index ${r + base} in column ${j + base}`
+          );
+        }
+        last = r;
+        rowvalOut[start + k] = r;
+        writeScalarAt(valuesOut, (start + k) * comps, dtype, sourceValueAt(src));
+      }
+    }
+    this.rows = rows;
+    this.cols = cols;
+    this.dtype = dtype;
+    this.colptr = cp;
+    this.rowval = rowvalOut;
+    this.values = valuesOut;
+    this.data = valuesOut;
+    this.nnz = nnz;
+  }
+  get shape() {
+    return [this.rows, this.cols];
+  }
+  get length() {
+    return this.rows * this.cols;
+  }
+  get nzval() {
+    return this.values;
+  }
+  /** Build a canonical CSC matrix from a dense matrix (or nested array). */
+  static fromDense(source, options = {}) {
+    let m;
+    if (isMatrixLike(source)) {
+      m = source;
+    } else if (Array.isArray(source) || ArrayBuffer.isView(source)) {
+      m = matrixFromNested(source, "col", { dtype: options.dtype });
+    } else {
+      throw new InvalidArgument("SparseMatrixCSC.fromDense: expected a matrix or nested array");
+    }
+    const dtype = options.dtype ?? m.dtype;
+    checkDtype2(dtype);
+    const rows = m.rows;
+    const cols = m.cols;
+    const colptr = new Uint32Array(cols + 1);
+    const rowList = [];
+    const valList = [];
+    for (let j = 0; j < cols; j++) {
+      colptr[j] = rowList.length;
+      for (let i = 0; i < rows; i++) {
+        const v = m.get(i, j);
+        if (!isZeroScalar(m.dtype, v)) {
+          rowList.push(i);
+          valList.push(v);
+        }
+      }
+    }
+    colptr[cols] = rowList.length;
+    return new _SparseMatrixCSC(rows, cols, colptr, rowList, valList, { dtype });
+  }
+  /** Sparse element lookup; missing entries are zero. */
+  get(i, j) {
+    if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= this.rows || j >= this.cols) {
+      throw new RangeError(
+        `sparse matrix index (${i}, ${j}) out of bounds for ${this.rows}\xD7${this.cols}`
+      );
+    }
+    let lo = this.colptr[j];
+    let hi = this.colptr[j + 1] - 1;
+    while (lo <= hi) {
+      const mid = lo + hi >>> 1;
+      const r = this.rowval[mid];
+      if (r === i) return readScalarAt(this.values, mid * components(this.dtype), this.dtype);
+      if (r < i) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return zeroScalarOf(this.dtype);
+  }
+  /** Nested row-major array copy of the matrix. */
+  toArray() {
+    const out = new Array(this.rows);
+    for (let i = 0; i < this.rows; i++) {
+      const row = new Array(this.cols);
+      for (let j = 0; j < this.cols; j++) row[j] = this.get(i, j);
+      out[i] = row;
+    }
+    return out;
+  }
+  /** Dense matrix copy (attached to `owner` or this matrix's owner, if any). */
+  toDense(owner) {
+    const out = allocateMatrix("col", this.rows, this.cols, this.dtype, owner ?? this._jabr);
+    const comps = components(this.dtype);
+    for (let j = 0; j < this.cols; j++) {
+      for (let p = this.colptr[j]; p < this.colptr[j + 1]; p++) {
+        out.set(this.rowval[p], j, readScalarAt(this.values, p * comps, this.dtype));
+      }
+    }
+    return out;
+  }
+  copy() {
+    const out = new _SparseMatrixCSC(this.rows, this.cols, this.colptr, this.rowval, this.values, {
+      dtype: this.dtype
+    });
+    out._jabr = this._jabr;
+    return out;
+  }
+  toString() {
+    return `SparseMatrixCSC(${this.rows}\xD7${this.cols}, ${this.dtype}, nnz=${this.nnz})`;
+  }
+};
+function isSparseOwner(value) {
+  return value !== null && typeof value === "object" && value._abi !== void 0 && typeof value._looksLikeVector === "function" && typeof value._toVector === "function" && typeof value._toMatrix === "function" && typeof value._requireType === "function";
+}
+function resolveFactorArgs(first, second, third) {
+  let owner;
+  let input;
+  let options;
+  if (isSparseOwner(first)) {
+    owner = first;
+    input = second;
+    options = third ?? {};
+  } else {
+    input = first;
+    if (isSparseOwner(second)) {
+      owner = second;
+      options = third ?? {};
+    } else {
+      options = second ?? {};
+      owner = input && typeof input === "object" ? input._jabr : void 0;
+    }
+  }
+  if (!isSparseOwner(owner)) {
+    throw new InvalidArgument(
+      "sparse factorization requires a Jabr instance (use jabr.sparseCholesky(A), jabr.sparseLU(A), ...)"
+    );
+  }
+  if (options === null || typeof options !== "object") {
+    throw new InvalidArgument("sparse factorization options must be an object");
+  }
+  return { owner, input, options };
+}
+function asSparseMatrix(input) {
+  if (input instanceof SparseMatrixCSC) return input;
+  if (input && typeof input === "object" && "colptr" in input && "rowval" in input) {
+    return new SparseMatrixCSC(input);
+  }
+  if (isMatrixLike(input) || Array.isArray(input) || ArrayBuffer.isView(input)) {
+    return SparseMatrixCSC.fromDense(input);
+  }
+  throw new InvalidArgument(
+    "expected a SparseMatrixCSC, sparse CSC object, dense matrix or nested array"
+  );
+}
+var SparseFactorization = class {
+  dtype;
+  rows;
+  cols;
+  info;
+  kind;
+  owner;
+  handle;
+  _freed = false;
+  constructor(owner, dtype, rows, cols, info, kind, handle) {
+    this.owner = owner;
+    this.dtype = dtype;
+    this.rows = rows;
+    this.cols = cols;
+    this.info = info;
+    this.kind = kind;
+    this.handle = handle;
+    owner._registerSparseFactor?.(this);
+  }
+  get issuccess() {
+    return this.info === 0;
+  }
+  get freed() {
+    return this._freed;
+  }
+  get closed() {
+    return this._freed;
+  }
+  get uplo() {
+    return void 0;
+  }
+  _ensureOpen() {
+    if (this._freed) {
+      throw new InvalidArgument(`sparse ${this.kind} factor has been freed`);
+    }
+  }
+  _solveRaw(b, x) {
+    this._ensureOpen();
+    if (this.rows === 0 || this.cols === 0) return;
+    const res = this.owner._abi.raw(this.dtype, "sparse_factor_solve", [
+      { kind: "ptr", value: this.handle },
+      { kind: "typedArray", tag: this.dtype, count: this.rows, value: b, dir: "in" },
+      { kind: "typedArray", tag: this.dtype, count: this.cols, value: x, dir: "out" }
+    ]);
+    const st = Number(res.value);
+    if (st !== 0) throw errorFromStatus(st, `sparse_${this.kind}_solve`, 0);
+  }
+  solve(rhs) {
+    this._ensureOpen();
+    const owner = this.owner;
+    const tag = this.dtype;
+    const inLen = this.rows;
+    const outLen = this.cols;
+    const comps = components(tag);
+    if (owner._looksLikeVector(rhs)) {
+      const v = owner._toVector(rhs, tag);
+      if (v.length !== inLen) {
+        throw new DimensionMismatch(
+          `sparse ${this.kind} solve: rhs length ${v.length} != ${inLen}`
+        );
+      }
+      const b2 = makeScalarArray(tag, inLen);
+      for (let i = 0; i < inLen; i++) writeScalarAt(b2, i * comps, tag, v.get(i));
+      const x2 = makeScalarArray(tag, outLen);
+      this._solveRaw(b2, x2);
+      const out2 = allocateVector(outLen, tag, owner);
+      for (let i = 0; i < outLen; i++) {
+        out2.set(i, readScalarAt(x2, i * comps, tag));
+      }
+      return out2;
+    }
+    const M = owner._toMatrix(rhs, tag);
+    if (M.rows !== inLen) {
+      throw new DimensionMismatch(`sparse ${this.kind} solve: rhs rows ${M.rows} != ${inLen}`);
+    }
+    const out = allocateMatrix("col", outLen, M.cols, tag, owner);
+    if (outLen === 0 || M.cols === 0) return out;
+    const b = makeScalarArray(tag, inLen);
+    const x = makeScalarArray(tag, outLen);
+    for (let j = 0; j < M.cols; j++) {
+      for (let i = 0; i < inLen; i++) writeScalarAt(b, i * comps, tag, M.get(i, j));
+      this._solveRaw(b, x);
+      for (let i = 0; i < outLen; i++) {
+        out.set(i, j, readScalarAt(x, i * comps, tag));
+      }
+    }
+    return out;
+  }
+  ldiv(rhs) {
+    return this.solve(rhs);
+  }
+  solveInto(rhs) {
+    return this.ldivInto(rhs);
+  }
+  ldivInto(rhs) {
+    const sol = this.solve(rhs);
+    if (isMatrixLike(rhs)) {
+      if (!isMatrixLike(sol)) throw new InvalidArgument("expected a matrix solution");
+      if (rhs.rows !== sol.rows || rhs.cols !== sol.cols) {
+        throw new DimensionMismatch(
+          `ldivInto: solution is ${sol.rows}\xD7${sol.cols}, rhs is ${rhs.rows}\xD7${rhs.cols}`
+        );
+      }
+      for (let i = 0; i < rhs.rows; i++) {
+        for (let j = 0; j < rhs.cols; j++) rhs.set(i, j, sol.get(i, j));
+      }
+      return rhs;
+    }
+    if (typeof rhs.set !== "function" || typeof rhs.length !== "number") {
+      throw new InvalidArgument("expected a matrix or vector right-hand side");
+    }
+    const n = Math.min(rhs.length, sol.length);
+    for (let i = 0; i < n; i++) rhs.set(i, sol.get(i));
+    return rhs;
+  }
+  free() {
+    if (this._freed) return;
+    this._freed = true;
+    const handle = this.handle;
+    this.handle = null;
+    this.owner._unregisterSparseFactor?.(this);
+    if (handle !== null && handle !== void 0 && handle !== 0) {
+      this.owner._abi.call(
+        this.dtype,
+        "sparse_factor_free",
+        [{ kind: "ptr", value: handle }],
+        "void"
+      );
+    }
+  }
+  delete() {
+    this.free();
+  }
+  dispose() {
+    this.free();
+  }
+  [Symbol.dispose]() {
+    this.free();
+  }
+};
+function createSparseFactor(owner, input, name, kind, extraArgs = []) {
+  const matrix = asSparseMatrix(input);
+  if (kind === "qr" && matrix.rows < matrix.cols) {
+    throw new DimensionMismatch(
+      `sparse QR requires rows >= cols, got ${matrix.rows}\xD7${matrix.cols}`
+    );
+  }
+  owner._requireType(matrix.dtype);
+  const res = owner._abi.raw(matrix.dtype, name, [
+    { kind: "sparse", value: matrix },
+    ...extraArgs,
+    { kind: "ptrOut" },
+    { kind: "sizeOut" }
+  ]);
+  const info = Number(res.outs[1] ?? 0);
+  const handle = res.outs[0];
+  const st = Number(res.value);
+  if (st !== 0) {
+    if (handle !== null && handle !== void 0 && handle !== 0) {
+      try {
+        owner._abi.call(
+          matrix.dtype,
+          "sparse_factor_free",
+          [{ kind: "ptr", value: handle }],
+          "void"
+        );
+      } catch {
+      }
+    }
+    throw errorFromStatus(st, name, info);
+  }
+  if (handle === null || handle === void 0 || handle === 0) {
+    throw new JabrError(`${name} returned a null factor handle`);
+  }
+  return { matrix, handle, info };
+}
+var SparseCholeskyFactor = class extends SparseFactorization {
+  constructor(first, second, third) {
+    const { owner, input, options } = resolveFactorArgs(first, second, third);
+    const check = options.check ?? true;
+    const { matrix, handle, info } = createSparseFactor(
+      owner,
+      input,
+      "sparse_cholesky_factor",
+      "cholesky",
+      [{ kind: "int", value: check ? 1 : 0 }]
+    );
+    super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "cholesky", handle);
+  }
+};
+var SparseLDLTFactor = class extends SparseFactorization {
+  constructor(first, second, third) {
+    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_ldlt_factor", "ldlt");
+    super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "ldlt", handle);
+  }
+};
+var SparseLUFactor = class extends SparseFactorization {
+  constructor(first, second, third) {
+    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_lu_factor", "lu");
+    super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "lu", handle);
+  }
+};
+var SparseQRFactor = class extends SparseFactorization {
+  constructor(first, second, third) {
+    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_qr_factor", "qr");
+    super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "qr", handle);
+  }
+};
+
 // typescript/src/jabr.ts
 var import_meta = {};
 function moduleBaseUrl() {
@@ -6526,6 +7193,7 @@ var Jabr = class {
   Workspace;
   _defaultThreads;
   _workspaces = /* @__PURE__ */ new Map();
+  _sparseFactors = /* @__PURE__ */ new Set();
   _closed = false;
   constructor(runtime, options = {}) {
     this._abi = new ABI(runtime);
@@ -6578,6 +7246,15 @@ var Jabr = class {
       istril: this.istril,
       isdiag: this.isdiag,
       isposdef: this.isposdef,
+      sparse: this.sparse,
+      sparseMatrix: this.sparseMatrix,
+      sparseCholesky: this.sparseCholesky,
+      sparseLdlt: this.sparseLdlt,
+      sparseLDLT: this.sparseLDLT,
+      sparseLU: this.sparseLU,
+      sparseLu: this.sparseLu,
+      sparseQR: this.sparseQR,
+      sparseQr: this.sparseQr,
       cholesky: this.cholesky,
       ldlt: this.ldlt,
       bunchkaufman: this.bunchkaufman,
@@ -6694,6 +7371,15 @@ var Jabr = class {
       "trsm",
       "trsmInto",
       "rankUpdate",
+      "sparse",
+      "sparseMatrix",
+      "sparseCholesky",
+      "sparseLdlt",
+      "sparseLDLT",
+      "sparseLU",
+      "sparseLu",
+      "sparseQR",
+      "sparseQr",
       "cholesky",
       "ldlt",
       "bunchkaufman",
@@ -6797,6 +7483,12 @@ var Jabr = class {
         `libjabr was not compiled with scalar type ${tag}. ` + (this.target === "frontend" ? "Rebuild jabr.wasm with `jabr-build --types all --force` (or `zig build wasi -Dtypes=all`)." : "Rebuild libjabr with `jabr-build --types all --force` (or `zig build lib -Dtypes=all`).")
       );
     }
+  }
+  _registerSparseFactor(factor) {
+    this._sparseFactors.add(factor);
+  }
+  _unregisterSparseFactor(factor) {
+    this._sparseFactors.delete(factor);
   }
   // ------------------------------------------------------------------------
   // Constructors
@@ -7130,6 +7822,48 @@ var Jabr = class {
       if (err instanceof PosDefError) return false;
       throw err;
     }
+  }
+  /**
+   * Build a normalized 0-based CSC sparse matrix from explicit CSC arrays
+   * (`jabr.sparse(rows, cols, colptr, rowval, values[, options])` or the
+   * Julia-style `(colptr, rowval, values, rows, cols[, options])`), an object
+   * `{ rows, cols, colptr, rowval, values }`, a dense matrix, or a nested array.
+   */
+  sparse(...args) {
+    let s;
+    const first = args[0];
+    if (typeof first === "number") {
+      s = new SparseMatrixCSC(first, args[1], args[2], args[3], args[4], args[5]);
+    } else if (args.length >= 5 && first !== null && typeof first === "object" && (Array.isArray(first) || ArrayBuffer.isView(first)) && typeof args[3] === "number" && typeof args[4] === "number") {
+      s = new SparseMatrixCSC(first, args[1], args[2], args[3], args[4], args[5]);
+    } else if (first instanceof SparseMatrixCSC) {
+      const opts = args[1];
+      if (opts && typeof opts === "object" && Object.keys(opts).length > 0) {
+        s = new SparseMatrixCSC({
+          rows: first.rows,
+          cols: first.cols,
+          colptr: first.colptr,
+          rowval: first.rowval,
+          values: first.values,
+          dtype: first.dtype,
+          ...opts
+        });
+      } else {
+        s = first;
+      }
+    } else if (isMatrixLike(first) || Array.isArray(first) || ArrayBuffer.isView(first)) {
+      s = SparseMatrixCSC.fromDense(first, args[1] ?? {});
+    } else if (first && typeof first === "object") {
+      s = new SparseMatrixCSC({ ...first, ...args[1] ?? {} });
+    } else {
+      s = new SparseMatrixCSC(first, args[1], args[2], args[3], args[4], args[5]);
+    }
+    s._jabr = this;
+    this._requireType(s.dtype);
+    return s;
+  }
+  sparseMatrix(...args) {
+    return this.sparse(...args);
   }
   // Packed constructors are wired in packed.ts through the owner interface.
   packedSymmetric(source, options = {}) {
@@ -8031,6 +8765,31 @@ var Jabr = class {
   // ------------------------------------------------------------------------
   // Factorizations
   // ------------------------------------------------------------------------
+  /** Sparse Cholesky `A = L L^H` of a square SPD sparse matrix. */
+  sparseCholesky(A, opts = {}) {
+    return new SparseCholeskyFactor(this, A, opts);
+  }
+  /** Sparse `L D L^T` factorization of a square symmetric sparse matrix. */
+  sparseLdlt(A, opts = {}) {
+    return new SparseLDLTFactor(this, A, opts);
+  }
+  sparseLDLT(A, opts = {}) {
+    return this.sparseLdlt(A, opts);
+  }
+  /** Sparse partial-pivoting LU factorization of a square sparse matrix. */
+  sparseLU(A, opts = {}) {
+    return new SparseLUFactor(this, A, opts);
+  }
+  sparseLu(A, opts = {}) {
+    return this.sparseLU(A, opts);
+  }
+  /** Sparse Householder QR factorization (`rows >= cols`; least-squares solves). */
+  sparseQR(A, opts = {}) {
+    return new SparseQRFactor(this, A, opts);
+  }
+  sparseQr(A, opts = {}) {
+    return this.sparseQR(A, opts);
+  }
   cholesky(A, opts = {}) {
     if (!isMatrixLike(A)) throw new InvalidArgument("cholesky: expected a matrix");
     if (A.rows !== A.cols)
@@ -8348,6 +9107,13 @@ var Jabr = class {
   close() {
     if (this._closed) return;
     this._closed = true;
+    for (const factor of Array.from(this._sparseFactors)) {
+      try {
+        factor.free();
+      } catch {
+      }
+    }
+    this._sparseFactors.clear();
     for (const [tag, entry] of this._workspaces) {
       try {
         this._abi.workspaceDestroy(tag, entry.handle);
@@ -8952,6 +9718,13 @@ init_types();
   SUPPORTED_DTYPES,
   SVDFactor,
   SingularError,
+  SparseCSC,
+  SparseCholeskyFactor,
+  SparseFactorization,
+  SparseLDLTFactor,
+  SparseLUFactor,
+  SparseMatrixCSC,
+  SparseQRFactor,
   SymmetricView,
   TriangularView,
   Workspace,

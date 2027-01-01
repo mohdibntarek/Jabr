@@ -135,6 +135,9 @@ jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
 # jabr_rdiv(B, A) solves X A = B.  Factors are accepted wherever a matrix is.
 jabr_ldiv <- function(A, B, assume_a = "gen", lower = FALSE, check = TRUE,
                       threads = NULL, workspace = NULL) {
+  if (inherits(A, "jabr_sparse_factor")) {
+    return(.jabr_sparse_solve_parts(A$.ptr, A$type, A$rows, A$cols, B))
+  }
   if (inherits(A, "jabr_factor")) {
     return(.jabr_factor_solve(A, B, threads = threads, workspace = workspace))
   }

@@ -36,6 +36,18 @@ struct JabrVectorDesc:
     var inc: Int
 
 
+@fieldwise_init
+struct JabrSparseCSC:
+    """C ABI jabr_sparse_csc descriptor (0-based compressed sparse columns)."""
+
+    var data: MutOpaquePointer[MutUnsafeUntrackedOrigin]
+    var colptr: MutOpaquePointer[MutUnsafeUntrackedOrigin]
+    var rowval: MutOpaquePointer[MutUnsafeUntrackedOrigin]
+    var rows: UInt
+    var cols: UInt
+    var nnz: UInt
+
+
 comptime JABR_NO_CONVERGENCE = c_int(7)
 
 
@@ -78,6 +90,11 @@ def _shape_matches(n: Int, rows: Int, cols: Int) -> Bool:
         return n == 0
     return n % cols == 0 and n // cols == rows
 
+def _uint_ptr_of(data: List[UInt]) -> MutOpaquePointer[MutUnsafeUntrackedOrigin]:
+    return MutOpaquePointer[MutUnsafeUntrackedOrigin](
+        unsafe_from_address=Int(data.unsafe_ptr())
+    )
+
 
 def _mat_desc(
     data: List[Float64], rows: Int, cols: Int, layout: c_int = c_int(0)
@@ -116,6 +133,43 @@ def _copy_list(values: List[Float64]) -> List[Float64]:
     for v in values:
         out.append(v)
     return out^
+
+
+struct SparseCSC:
+    """Compressed sparse column matrix with 0-based indices."""
+
+    var rows: Int
+    var cols: Int
+    var nnz: Int
+    var colptr: List[UInt]
+    var rowval: List[UInt]
+    var data: List[Float64]
+
+    def __init__(
+        out self,
+        rows: Int,
+        cols: Int,
+        var colptr: List[UInt],
+        var rowval: List[UInt],
+        var data: List[Float64],
+    ):
+        self.rows = rows
+        self.cols = cols
+        self.nnz = len(data)
+        self.colptr = colptr^
+        self.rowval = rowval^
+        self.data = data^
+
+
+def _sparse_desc(a: SparseCSC) -> JabrSparseCSC:
+    return JabrSparseCSC(
+        data=_ptr_of(a.data),
+        colptr=_uint_ptr_of(a.colptr),
+        rowval=_uint_ptr_of(a.rowval),
+        rows=UInt(a.rows),
+        cols=UInt(a.cols),
+        nnz=UInt(a.nnz),
+    )
 
 
 struct Matrix:
@@ -252,6 +306,23 @@ def array(rows: List[List[Float64]]) raises -> Matrix:
 
 def from_flat(values: List[Float64], rows: Int, cols: Int) raises -> Matrix:
     return Matrix(rows, cols, values)
+
+
+def sparse_from_dense(a: Matrix) -> SparseCSC:
+    """Build a 0-based CSC matrix from a dense Matrix, skipping exact zeros."""
+    var colptr = List[UInt]()
+    var rowval = List[UInt]()
+    var data = List[Float64]()
+    colptr.append(0)
+    for j in range(a.cols):
+        for i in range(a.rows):
+            var value = a[i, j]
+            if value != 0.0:
+                rowval.append(UInt(i))
+                data.append(value)
+        colptr.append(UInt(len(data)))
+    return SparseCSC(a.rows, a.cols, colptr^, rowval^, data^)^
+
 
 
 # Pointers are non-nullable, so an empty Optional models the null handle that
@@ -713,6 +784,22 @@ struct Workspace:
         var qr_factor = self.qr(a.transpose(), False)
         return LQFactor(qr_factor^, a.rows, a.cols)^
 
+    def sparse_cholesky(self, a: SparseCSC, check: Bool = True) raises -> SparseFactor:
+        _ = self
+        return _sparse_cholesky_impl(a, check)^
+
+    def sparse_ldlt(self, a: SparseCSC) raises -> SparseFactor:
+        _ = self
+        return _sparse_ldlt_impl(a)^
+
+    def sparse_lu(self, a: SparseCSC) raises -> SparseFactor:
+        _ = self
+        return _sparse_lu_impl(a)^
+
+    def sparse_qr(self, a: SparseCSC) raises -> SparseFactor:
+        _ = self
+        return _sparse_qr_impl(a)^
+
     def eigen_sym(self, a: Matrix, lower: Bool = False) raises -> SymEigenFactor:
         """Symmetric eigendecomposition; reads the upper triangle unless `lower`."""
         return self._eigen_sym(a, lower, True)
@@ -937,6 +1024,185 @@ def _apply_reflector(
     for i in range(nr):
         for j in range(y.cols):
             y[idx + i, j] = y[idx + i, j] - v[i] * w[j]
+
+
+comptime SparseFactorHandle = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
+
+
+struct SparseFactor:
+    """Opaque handle to a native sparse direct factorization."""
+
+    var handle: SparseFactorHandle
+    var rows: Int
+    var cols: Int
+    var info_count: Int
+
+    def __init__(
+        out self,
+        var handle: SparseFactorHandle,
+        rows: Int,
+        cols: Int,
+        info_count: Int,
+    ):
+        self.handle = handle^
+        self.rows = rows
+        self.cols = cols
+        self.info_count = info_count
+
+    def __deinit__(deinit self):
+        if self.handle:
+            external_call["jabr_f64_sparse_factor_free", NoneType](
+                self.handle.value()
+            )
+
+    def free(mut self):
+        """Release the native factor handle (idempotent)."""
+        if self.handle:
+            external_call["jabr_f64_sparse_factor_free", NoneType](
+                self.handle.value()
+            )
+            self.handle = None
+
+    def success(self) -> Bool:
+        if self.handle:
+            return True
+        return False
+
+    def info(self) -> Int:
+        return self.info_count
+
+    def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
+        if not self.success():
+            raise Error("Sparse.solve: factor has been freed")
+        if len(b) != self.rows:
+            raise Error("Sparse.solve: wrong RHS length")
+        var x = _zeros(self.cols)
+        if self.cols == 0:
+            return x^
+        var status = external_call["jabr_f64_sparse_factor_solve", c_int](
+            self.handle.value(), b.unsafe_ptr(), x.unsafe_ptr()
+        )
+        _ = len(b)
+        _ = len(x)
+        _check("sparse_solve", status, self.info_count)
+        return x^
+
+    def solve_mat(self, b: Matrix) raises -> Matrix:
+        if not self.success():
+            raise Error("Sparse.solve: factor has been freed")
+        if b.rows != self.rows:
+            raise Error("Sparse.solve: wrong RHS rows")
+        var out = Matrix(self.cols, b.cols)
+        for j in range(b.cols):
+            var col = _zeros(self.rows)
+            for i in range(self.rows):
+                col[i] = b[i, j]
+            var x = self.solve_vec(col)
+            for i in range(self.cols):
+                out[i, j] = x[i]
+        return out^
+
+
+def _validate_sparse_csc(op: String, a: SparseCSC) raises:
+    if a.rows < 0 or a.cols < 0:
+        raise Error(op, ": negative dimensions")
+    if len(a.colptr) != a.cols + 1:
+        raise Error(op, ": colptr length must be cols + 1")
+    if len(a.rowval) != a.nnz or len(a.data) != a.nnz:
+        raise Error(op, ": rowval/data length must match nnz")
+
+
+def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
+    _validate_sparse_csc("sparse_cholesky", a)
+    var desc = _sparse_desc(a)
+    var handle: SparseFactorHandle = None
+    var info = c_size_t(0)
+    var status = external_call["jabr_f64_sparse_cholesky_factor", c_int](
+        Pointer(to=desc),
+        c_int(1 if check else 0),
+        Pointer(to=handle),
+        Pointer(to=info),
+    )
+    _ = len(a.data)
+    _ = len(a.colptr)
+    _ = len(a.rowval)
+    _check("sparse_cholesky", status, Int(info))
+    if handle:
+        return SparseFactor(handle^, a.rows, a.cols, Int(info))^
+    raise Error("sparse_cholesky: library returned a null factor")
+
+
+def sparse_cholesky(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
+    """Sparse Cholesky factorization of a symmetric positive-definite CSC matrix."""
+    return _sparse_cholesky_impl(a, check)^
+
+
+def _sparse_ldlt_impl(a: SparseCSC) raises -> SparseFactor:
+    _validate_sparse_csc("sparse_ldlt", a)
+    var desc = _sparse_desc(a)
+    var handle: SparseFactorHandle = None
+    var info = c_size_t(0)
+    var status = external_call["jabr_f64_sparse_ldlt_factor", c_int](
+        Pointer(to=desc), Pointer(to=handle), Pointer(to=info)
+    )
+    _ = len(a.data)
+    _ = len(a.colptr)
+    _ = len(a.rowval)
+    _check("sparse_ldlt", status, Int(info))
+    if handle:
+        return SparseFactor(handle^, a.rows, a.cols, Int(info))^
+    raise Error("sparse_ldlt: library returned a null factor")
+
+
+def sparse_ldlt(a: SparseCSC) raises -> SparseFactor:
+    """Sparse LDL^T factorization of a symmetric CSC matrix."""
+    return _sparse_ldlt_impl(a)^
+
+
+def _sparse_lu_impl(a: SparseCSC) raises -> SparseFactor:
+    _validate_sparse_csc("sparse_lu", a)
+    var desc = _sparse_desc(a)
+    var handle: SparseFactorHandle = None
+    var info = c_size_t(0)
+    var status = external_call["jabr_f64_sparse_lu_factor", c_int](
+        Pointer(to=desc), Pointer(to=handle), Pointer(to=info)
+    )
+    _ = len(a.data)
+    _ = len(a.colptr)
+    _ = len(a.rowval)
+    _check("sparse_lu", status, Int(info))
+    if handle:
+        return SparseFactor(handle^, a.rows, a.cols, Int(info))^
+    raise Error("sparse_lu: library returned a null factor")
+
+
+def sparse_lu(a: SparseCSC) raises -> SparseFactor:
+    """Sparse LU factorization of a CSC matrix."""
+    return _sparse_lu_impl(a)^
+
+
+def _sparse_qr_impl(a: SparseCSC) raises -> SparseFactor:
+    _validate_sparse_csc("sparse_qr", a)
+    if a.rows < a.cols:
+        raise Error("sparse_qr: input must have rows >= cols")
+    var desc = _sparse_desc(a)
+    var handle: SparseFactorHandle = None
+    var info = c_size_t(0)
+    var status = external_call["jabr_f64_sparse_qr_factor", c_int](
+        Pointer(to=desc), Pointer(to=handle), Pointer(to=info)
+    )
+    _ = len(a.data)
+    _ = len(a.colptr)
+    _ = len(a.rowval)
+    _check("sparse_qr", status, Int(info))
+    if handle:
+        return SparseFactor(handle^, a.rows, a.cols, Int(info))^
+    raise Error("sparse_qr: library returned a null factor")
+
+
+def sparse_qr(a: SparseCSC) raises -> SparseFactor:
+    """Sparse QR factorization of a CSC matrix (requires rows >= cols)."""
+    return _sparse_qr_impl(a)^
 
 
 struct CholeskyFactor:

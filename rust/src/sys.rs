@@ -27,6 +27,18 @@ pub struct jabr_vector {
     pub inc: isize,
 }
 
+/// C `jabr_sparse_csc` (0-based compressed sparse columns).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct jabr_sparse_csc {
+    pub data: *const c_void,
+    pub colptr: *const usize,
+    pub rowval: *const usize,
+    pub rows: usize,
+    pub cols: usize,
+    pub nnz: usize,
+}
+
 pub const JABR_OK: c_int = 0;
 pub const JABR_OUT_OF_MEMORY: c_int = 1;
 pub const JABR_DIMENSION_MISMATCH: c_int = 2;

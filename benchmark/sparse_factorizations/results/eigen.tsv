@@ -1,0 +1,42 @@
+engine	label	family	N	factor	method	threads	ms	resid	status
+eigen	lap2d_60	lap2d	60	chol	simplicial_llt	1	1.7268	1.26975e-13	ok
+eigen	lap2d_60	lap2d	60	ldlt	simplicial_ldlt	1	1.73897	1.24987e-13	ok
+eigen	lap2d_60	lap2d	60	lu	sparse_lu	1	5.04125	8.8531e-14	ok
+eigen	lap2d_60	lap2d	60	qr	sparse_qr	1	NaN	NaN	SKIP: eigen SparseQR too slow; see external_eigen.tsv
+eigen	lap2d_120	lap2d	120	chol	simplicial_llt	1	7.94184	5.87194e-13	ok
+eigen	lap2d_120	lap2d	120	ldlt	simplicial_ldlt	1	8.03992	5.72877e-13	ok
+eigen	lap2d_120	lap2d	120	lu	sparse_lu	1	25.1747	3.4189e-13	ok
+eigen	lap2d_120	lap2d	120	qr	sparse_qr	1	NaN	NaN	SKIP: eigen SparseQR too slow; see external_eigen.tsv
+eigen	lap2d_100	lap2d	100	qr	sparse_qr	1	NaN	NaN	SKIP: eigen SparseQR too slow; see external_eigen.tsv
+eigen	lap3d_16	lap3d	16	chol	simplicial_llt	1	16.5594	2.66038e-14	ok
+eigen	lap3d_16	lap3d	16	ldlt	simplicial_ldlt	1	17.1909	2.5933e-14	ok
+eigen	lap3d_16	lap3d	16	lu	sparse_lu	1	46.2214	1.5055e-14	ok
+eigen	lap3d_20	lap3d	20	chol	simplicial_llt	1	71.7271	4.72884e-14	ok
+eigen	lap3d_20	lap3d	20	ldlt	simplicial_ldlt	1	79.1324	4.6845e-14	ok
+eigen	lap3d_20	lap3d	20	lu	sparse_lu	1	179.94	2.56134e-14	ok
+eigen	conv2d_60	conv2d	60	chol	simplicial_llt	1	1.81892	0.916829	ok
+eigen	conv2d_60	conv2d	60	ldlt	simplicial_ldlt	1	1.81347	0.916829	ok
+eigen	conv2d_60	conv2d	60	lu	sparse_lu	1	5.23618	3.4062e-14	ok
+eigen	conv2d_60	conv2d	60	qr	sparse_qr	1	NaN	NaN	SKIP: eigen SparseQR too slow; see external_eigen.tsv
+eigen	elastic_16	elastic	16	chol	simplicial_llt	1	0.526809	1.40986e-14	ok
+eigen	elastic_16	elastic	16	ldlt	simplicial_ldlt	1	0.436607	1.36556e-14	ok
+eigen	elastic_20	elastic	20	chol	simplicial_llt	1	0.742921	1.99143e-14	ok
+eigen	elastic_20	elastic	20	ldlt	simplicial_ldlt	1	0.730592	2.07667e-14	ok
+eigen	kkt_10	kkt	10	ldlt	simplicial_ldlt	1	0.032737	1.86954e-15	ok
+eigen	kkt_10	kkt	10	lu	sparse_lu	1	0.104751	2.21539e-16	ok
+eigen	kkt_10	kkt	10	qr	sparse_qr	1	0.204197	7.1089e-16	ok
+eigen	kkt_20	kkt	20	ldlt	simplicial_ldlt	1	0.18517	1.1092e-14	ok
+eigen	kkt_20	kkt	20	lu	sparse_lu	1	0.790568	4.09143e-16	ok
+eigen	kkt_20	kkt	20	qr	sparse_qr	1	6.80558	1.57194e-15	ok
+eigen	random_200	random	200	lu	sparse_lu	1	0.463551	3.51872e-16	ok
+eigen	random_200	random	200	qr	sparse_qr	1	1.14196	1.10831e-15	ok
+eigen	random_500	random	500	lu	sparse_lu	1	2.64396	4.78273e-16	ok
+eigen	random_500	random	500	qr	sparse_qr	1	13.3646	1.62455e-15	ok
+eigen	block_256	block	256	lu	sparse_lu	1	0.054035	1.71799e-16	ok
+eigen	dense_180	dense_spd	180	chol	simplicial_llt	1	0.885536	9.41001e-16	ok
+eigen	dense_200	dense_spd	200	chol	simplicial_llt	1	1.08857	1.00951e-15	ok
+eigen	dense_200	dense_spd	200	ldlt	simplicial_ldlt	1	1.09532	1.0522e-15	ok
+eigen	dense_200	dense_spd	200	lu	sparse_lu	1	0.609882	7.75886e-16	ok
+eigen	dense_200	dense_spd	200	qr	sparse_qr	1	2.266	1.47785e-15	ok
+eigen	tall_200	tall	200	qr	sparse_qr	1	0.01955	0.708359	ok
+eigen	wide_200	wide	200	qr	sparse_qr	1	0.293576	3.97903e-16	ok

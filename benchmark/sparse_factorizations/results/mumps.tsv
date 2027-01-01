@@ -1,0 +1,42 @@
+engine	label	family	N	factor	method	threads	ms	resid	status
+mumps	lap2d_60	lap2d	60	chol	seq_auto_eff2	1	1.9622	7.143016724331787e-14	ok
+mumps	lap2d_60	lap2d	60	ldlt	seq_auto_eff2	1	2.4575	9.13903539980181e-14	ok
+mumps	lap2d_60	lap2d	60	lu	seq_auto_eff2	1	2.8691	9.228239347841526e-14	ok
+mumps	lap2d_60	lap2d	60	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	lap2d_120	lap2d	120	chol	seq_auto_eff5	1	46.5351	2.9899280227412713e-13	ok
+mumps	lap2d_120	lap2d	120	ldlt	seq_auto_eff5	1	42.4631	3.4109769148280423e-13	ok
+mumps	lap2d_120	lap2d	120	lu	seq_auto_eff5	1	44.3279	3.640503207702989e-13	ok
+mumps	lap2d_120	lap2d	120	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	lap2d_100	lap2d	100	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	lap3d_16	lap3d	16	chol	seq_auto_eff2	1	7.2307	8.742641812880114e-15	ok
+mumps	lap3d_16	lap3d	16	ldlt	seq_auto_eff2	1	7.9893	9.442926251438163e-15	ok
+mumps	lap3d_16	lap3d	16	lu	seq_auto_eff2	1	9.2602	9.641920948501638e-15	ok
+mumps	lap3d_20	lap3d	20	chol	seq_auto_eff2	1	19.1769	1.3127815535829492e-14	ok
+mumps	lap3d_20	lap3d	20	ldlt	seq_auto_eff2	1	20.102	1.3727392589889417e-14	ok
+mumps	lap3d_20	lap3d	20	lu	seq_auto_eff5	1	62.7461	1.4571602760204637e-14	ok
+mumps	conv2d_60	conv2d	60	chol	seq_auto_eff2	1	1.8835	3.618446367813945	ok
+mumps	conv2d_60	conv2d	60	ldlt	seq_auto_eff2	1	2.1908	3.6184463678142333	ok
+mumps	conv2d_60	conv2d	60	lu	seq_auto_eff2	1	2.7364	3.430422808214053e-14	ok
+mumps	conv2d_60	conv2d	60	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	elastic_16	elastic	16	chol	seq_auto_eff2	1	0.8437	7.831469412217102e-15	ok
+mumps	elastic_16	elastic	16	ldlt	seq_auto_eff2	1	0.8961	7.714646930764304e-15	ok
+mumps	elastic_20	elastic	20	chol	seq_auto_eff2	1	1.373	1.2634574598936239e-14	ok
+mumps	elastic_20	elastic	20	ldlt	seq_auto_eff2	1	1.6081	1.1991541965064566e-14	ok
+mumps	kkt_10	kkt	10	ldlt	seq_auto_eff2	1	0.1751	2.8325031296075256e-16	ok
+mumps	kkt_10	kkt	10	lu	seq_auto_eff2	1	0.2078	3.1844774422031615e-16	ok
+mumps	kkt_10	kkt	10	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	kkt_20	kkt	20	ldlt	seq_auto_eff2	1	0.7334	1.842912893496064e-15	ok
+mumps	kkt_20	kkt	20	lu	seq_auto_eff2	1	0.8094	1.5997653199333785e-15	ok
+mumps	kkt_20	kkt	20	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	random_200	random	200	lu	seq_auto_eff2	1	0.5842	1.9229626863835638e-16	ok
+mumps	random_200	random	200	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	random_500	random	500	lu	seq_auto_eff2	1	1.9762	2.18180716951408e-16	ok
+mumps	random_500	random	500	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	block_256	block	256	lu	seq_auto_eff2	1	0.1907	1.9091418018976075e-16	ok
+mumps	dense_180	dense_spd	180	chol	seq_auto_eff2	1	0.5119	5.392809854715019e-16	ok
+mumps	dense_200	dense_spd	200	chol	seq_auto_eff2	1	0.6251	6.275952396142933e-16	ok
+mumps	dense_200	dense_spd	200	ldlt	seq_auto_eff2	1	0.7672	6.121850698426097e-16	ok
+mumps	dense_200	dense_spd	200	lu	seq_auto_eff2	1	0.8953	6.297029969676174e-16	ok
+mumps	dense_200	dense_spd	200	qr	unsupported	1	NaN	NaN	ERROR: unknown factor qr
+mumps	tall_200	tall	200	qr	unsupported	1	NaN	NaN	ERROR: MUMPS harness requires a square matrix; family=tall is unsupported
+mumps	wide_200	wide	200	qr	unsupported	1	NaN	NaN	ERROR: MUMPS harness requires a square matrix; family=wide is unsupported

@@ -19,6 +19,8 @@ const build_options = @import("build_options");
 const jabr = @import("jabr.zig");
 const factorizations = @import("factorizations.zig");
 const spectral = @import("spectral.zig");
+const sparse_mod = @import("sparse.zig");
+const fastapi = @import("fastsparse/api.zig");
 
 /// Matrix descriptor shared with C (`jabr_matrix`).
 pub const Mat = extern struct {
@@ -36,6 +38,18 @@ pub const Vec = extern struct {
     data: ?*anyopaque,
     len: usize,
     inc: isize,
+};
+
+/// Sparse CSC matrix descriptor shared with C (`jabr_sparse_csc`): 0-based
+/// column pointers of length `cols + 1`, row indices of length `nnz` sorted
+/// ascending within each column, and `nnz` values of the scalar type.
+pub const SparseCsc = extern struct {
+    data: ?*const anyopaque,
+    colptr: ?[*]const usize,
+    rowval: ?[*]const usize,
+    rows: usize,
+    cols: usize,
+    nnz: usize,
 };
 
 pub const Status = enum(c_int) {
@@ -531,6 +545,270 @@ fn Api(comptime T: type) type {
             return status(res);
         }
 
+        // ------------------------------------------------------------------
+        // Sparse direct factorizations (0-based CSC, opaque factor handles)
+        // ------------------------------------------------------------------
+
+        const SparseKind = enum(c_int) {
+            cholesky = 0,
+            ldlt = 1,
+            lu = 2,
+            qr = 3,
+        };
+
+        // The native fastsparse backend needs a threaded host allocator; WASM
+        // builds use the generic sparse factorization path instead.
+        const use_fast = T == f64 and !builtin.cpu.arch.isWasm();
+        const SparseHandle = if (use_fast)
+            union(SparseKind) {
+                cholesky: fastapi.CholeskyHandle,
+                ldlt: fastapi.CholeskyHandle,
+                lu: fastapi.LuHandle,
+                qr: fastapi.QrHandle,
+            }
+        else
+            union(SparseKind) {
+                cholesky: sparse_mod.CholeskyFactor(T, .zero),
+                ldlt: sparse_mod.LdltFactor(T, .zero),
+                lu: sparse_mod.LuFactor(T, .zero),
+                qr: sparse_mod.QrFactor(T, .zero),
+            };
+
+        const fast_allocator = if (builtin.cpu.arch.isWasm()) allocator else std.heap.c_allocator;
+
+        fn fastView(v: sparse_mod.SparseMatrixView(T)) fastapi.View {
+            return .{
+                .rows = v.rows,
+                .cols = v.cols,
+                .colptr = v.colptr,
+                .rowval = v.rowval,
+                .nzval = v.nzval,
+            };
+        }
+
+        fn sparseCode(e: anyerror) c_int {
+            return switch (e) {
+                error.OutOfMemory => @backingInt(Status.out_of_memory),
+                error.DimensionMismatch => @backingInt(Status.dimension_mismatch),
+                error.InvalidThreadCount => @backingInt(Status.invalid_thread_count),
+                error.InvalidArgument, error.AllocatorRequired, error.BadPermutation, error.BadMatrix, error.BadSetup, error.BadFactor, error.BadWorkspace, error.BadPerm, error.SizeOverflow, error.MissingPermutation, error.EmptyMatrix, error.InvalidSize => @backingInt(Status.invalid_argument),
+                error.Singular, error.SingularPivot, error.SingularFactor, error.SingularMatrix => @backingInt(Status.singular),
+                error.NotPositiveDefinite => @backingInt(Status.not_positive_definite),
+                error.NoConvergence => @backingInt(Status.no_convergence),
+                else => bad,
+            };
+        }
+
+        fn emptySlice(comptime P: type) []const P {
+            return @constCast((&[_]P{})[0..]);
+        }
+
+        fn sparseView(a: ?*const SparseCsc) ?sparse_mod.SparseMatrixView(T) {
+            const d = a orelse return null;
+            if (d.cols > std.math.maxInt(usize) - 1) return null;
+            const cp_ptr = d.colptr orelse return null;
+            const cp = cp_ptr[0 .. d.cols + 1];
+            const rv: []const usize = if (d.nnz == 0)
+                emptySlice(usize)
+            else
+                (d.rowval orelse return null)[0..d.nnz];
+            // Validate the whole CSC structure here so every backend sees the
+            // documented invariants: colptr[0] == 0, non-decreasing column
+            // pointers ending exactly at nnz, in-range row indices and
+            // strictly ascending (duplicate-free) rows inside each column.
+            if (cp[0] != 0 or cp[d.cols] != d.nnz) return null;
+            for (0..d.cols) |j| {
+                const s = cp[j];
+                const e = cp[j + 1];
+                if (e < s or e > d.nnz) return null;
+                var p = s;
+                while (p < e) : (p += 1) {
+                    if (rv[p] >= d.rows) return null;
+                    if (p > s and rv[p] <= rv[p - 1]) return null;
+                }
+            }
+            const nz: []const T = if (d.nnz == 0)
+                emptySlice(T)
+            else blk: {
+                const p = d.data orelse return null;
+                const tp: [*]const T = @ptrCast(@alignCast(p));
+                break :blk tp[0..d.nnz];
+            };
+            return .{ .rows = d.rows, .cols = d.cols, .colptr = cp, .rowval = rv, .nzval = nz };
+        }
+
+        fn sparseCholeskyFactor(a: ?*const SparseCsc, check: c_int, out: ?*?*anyopaque, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const op = out orelse return bad;
+            op.* = null;
+            const v = sparseView(a) orelse return bad;
+            const h = allocator.create(SparseHandle) catch return @backingInt(Status.out_of_memory);
+            if (comptime use_fast) {
+                const f = fastapi.cholesky(fast_allocator, fastView(v), check != 0) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .cholesky = f };
+            } else {
+                const f = sparse_mod.choleskyFactor(T, .zero, allocator, v, check != 0) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .cholesky = f };
+            }
+            op.* = h;
+            return ok;
+        }
+
+        fn sparseLdltFactor(a: ?*const SparseCsc, out: ?*?*anyopaque, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const op = out orelse return bad;
+            op.* = null;
+            const v = sparseView(a) orelse return bad;
+            const h = allocator.create(SparseHandle) catch return @backingInt(Status.out_of_memory);
+            if (comptime use_fast) {
+                const f = fastapi.ldlt(fast_allocator, fastView(v)) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .ldlt = f };
+            } else {
+                const f = sparse_mod.ldltFactor(T, .zero, allocator, v) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .ldlt = f };
+            }
+            op.* = h;
+            return ok;
+        }
+
+        fn sparseLuFactor(a: ?*const SparseCsc, out: ?*?*anyopaque, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const op = out orelse return bad;
+            op.* = null;
+            const v = sparseView(a) orelse return bad;
+            const h = allocator.create(SparseHandle) catch return @backingInt(Status.out_of_memory);
+            if (comptime use_fast) {
+                const f = fastapi.lu(fast_allocator, fastView(v)) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .lu = f };
+            } else {
+                const f = sparse_mod.luFactor(T, .zero, allocator, v) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .lu = f };
+            }
+            op.* = h;
+            return ok;
+        }
+
+        fn sparseQrFactor(a: ?*const SparseCsc, out: ?*?*anyopaque, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const op = out orelse return bad;
+            op.* = null;
+            const v = sparseView(a) orelse return bad;
+            const h = allocator.create(SparseHandle) catch return @backingInt(Status.out_of_memory);
+            if (comptime use_fast) {
+                const f = fastapi.qr(fast_allocator, fastView(v)) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .qr = f };
+            } else {
+                const f = sparse_mod.qrFactor(T, .zero, allocator, v) catch |e| {
+                    allocator.destroy(h);
+                    return sparseCode(e);
+                };
+                h.* = .{ .qr = f };
+            }
+            op.* = h;
+            return ok;
+        }
+
+        fn sparseFactorSolve(factor: ?*anyopaque, b: ?*const anyopaque, x: ?*anyopaque) callconv(.c) c_int {
+            const raw = factor orelse return bad;
+            const h: *const SparseHandle = @ptrCast(@alignCast(raw));
+            const bp = b orelse return bad;
+            const xp = x orelse return bad;
+            const bslice: [*]const T = @ptrCast(@alignCast(bp));
+            const xslice: [*]T = @ptrCast(@alignCast(xp));
+            if (comptime use_fast) {
+                switch (h.*) {
+                    .cholesky => |*f| {
+                        f.solve(bslice[0..f.n], xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                    .ldlt => |*f| {
+                        f.solve(bslice[0..f.n], xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                    .lu => |*f| {
+                        f.solve(bslice[0..f.n], xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                    .qr => |*f| {
+                        f.solve(bslice[0..f.m], xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                }
+            } else {
+                switch (h.*) {
+                    .cholesky => |*f| {
+                        if (f.n == 0) return ok;
+                        if (bp != xp) @memcpy(xslice[0..f.n], bslice[0..f.n]);
+                        f.solve(xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                    .ldlt => |*f| {
+                        if (f.n == 0) return ok;
+                        if (bp != xp) @memcpy(xslice[0..f.n], bslice[0..f.n]);
+                        f.solve(xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                    .lu => |*f| {
+                        if (f.n == 0) return ok;
+                        // luSolve gathers the row-permuted right-hand side into x,
+                        // so an in-place call (b == x) needs a copy of b.
+                        if (bp == xp) {
+                            const tmp = allocator.dupe(T, bslice[0..f.n]) catch return @backingInt(Status.out_of_memory);
+                            defer allocator.free(tmp);
+                            sparse_mod.luSolve(T, .zero, f, tmp, xslice[0..f.n]) catch |e| return sparseCode(e);
+                        } else {
+                            sparse_mod.luSolve(T, .zero, f, bslice[0..f.n], xslice[0..f.n]) catch |e| return sparseCode(e);
+                        }
+                    },
+                    .qr => |*f| {
+                        if (f.n == 0) return ok;
+                        f.solve(allocator, bslice[0..f.m], xslice[0..f.n]) catch |e| return sparseCode(e);
+                    },
+                }
+            }
+            return ok;
+        }
+
+        fn sparseFactorFree(factor: ?*anyopaque) callconv(.c) void {
+            const raw = factor orelse return;
+            const h: *SparseHandle = @ptrCast(@alignCast(raw));
+            if (comptime use_fast) {
+                switch (h.*) {
+                    .cholesky => |*f| f.deinit(),
+                    .ldlt => |*f| f.deinit(),
+                    .lu => |*f| f.deinit(),
+                    .qr => |*f| f.deinit(),
+                }
+            } else {
+                switch (h.*) {
+                    .cholesky => |*f| f.deinit(allocator),
+                    .ldlt => |*f| f.deinit(allocator),
+                    .lu => |*f| f.deinit(allocator),
+                    .qr => |*f| f.deinit(allocator),
+                }
+            }
+            allocator.destroy(h);
+        }
+
         fn svdFactor(ws: ?*anyopaque, a: ?*const Mat, u: ?*const Mat, s: ?[*]B.RealScalar, vt: ?*const Mat, full: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
             const ip = info orelse return bad;
             ip.* = 0;
@@ -640,6 +918,12 @@ fn Api(comptime T: type) type {
             @export(&svdFactor, .{ .name = p ++ "svd_factor" });
             @export(&LdltFactorCompact(.zero).f, .{ .name = p ++ "ldlt_factor_compact_0b" });
             @export(&LdltFactorCompact(.one).f, .{ .name = p ++ "ldlt_factor_compact_1b" });
+            @export(&sparseCholeskyFactor, .{ .name = p ++ "sparse_cholesky_factor" });
+            @export(&sparseLdltFactor, .{ .name = p ++ "sparse_ldlt_factor" });
+            @export(&sparseLuFactor, .{ .name = p ++ "sparse_lu_factor" });
+            @export(&sparseQrFactor, .{ .name = p ++ "sparse_qr_factor" });
+            @export(&sparseFactorSolve, .{ .name = p ++ "sparse_factor_solve" });
+            @export(&sparseFactorFree, .{ .name = p ++ "sparse_factor_free" });
         }
     };
 }

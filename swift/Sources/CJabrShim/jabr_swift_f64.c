@@ -111,3 +111,21 @@ int jabr_swift_f64_eigen_general(jabr_workspace *ws, const jabr_matrix *a, doubl
 int jabr_swift_f64_svd_factor(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) {
     return jabr_swift_svd_factor(F64, ws, a, u, s, vt, full, threads, info);
 }
+int jabr_swift_f64_sparse_cholesky_factor(const jabr_sparse_csc *a, int check, void **out, size_t *info) {
+    return jabr_swift_sparse_cholesky_factor(F64, a, check, out, info);
+}
+int jabr_swift_f64_sparse_ldlt_factor(const jabr_sparse_csc *a, void **out, size_t *info) {
+    return jabr_swift_sparse_ldlt_factor(F64, a, out, info);
+}
+int jabr_swift_f64_sparse_lu_factor(const jabr_sparse_csc *a, void **out, size_t *info) {
+    return jabr_swift_sparse_lu_factor(F64, a, out, info);
+}
+int jabr_swift_f64_sparse_qr_factor(const jabr_sparse_csc *a, void **out, size_t *info) {
+    return jabr_swift_sparse_qr_factor(F64, a, out, info);
+}
+int jabr_swift_f64_sparse_factor_solve(const void *factor, const void *b, void *x) {
+    return jabr_swift_sparse_factor_solve(F64, factor, b, x);
+}
+void jabr_swift_f64_sparse_factor_free(void *factor) {
+    jabr_swift_sparse_factor_free(F64, factor);
+}
