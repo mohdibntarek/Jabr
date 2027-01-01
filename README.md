@@ -72,19 +72,20 @@ each other language owns its package directory. See
 <a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmark/compare/results/summary-dark.svg">
-  <img alt="Geometric-mean Float64 GEMM speed of Jabr and other libraries relative to OpenBLAS at 1 and 4 threads" src="benchmark/compare/results/summary-light.svg">
+  <img alt="Geometric-mean Float64 GEMM speed of Jabr and other libraries relative to OpenBLAS at 4 threads" src="benchmark/compare/results/summary-light.svg">
 </picture>
 </a>
 
 <a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmark/compare/results/cholesky-dark.svg">
-  <img alt="Geometric-mean Float64 Cholesky speed of Jabr and other libraries: dense relative to LAPACK at 1 and 4 threads, sparse relative to SuiteSparse CHOLMOD at 1 thread" src="benchmark/compare/results/cholesky-light.svg">
+  <img alt="Geometric-mean Float64 Cholesky speed of Jabr and other libraries: dense relative to LAPACK at 4 threads, sparse relative to SuiteSparse CHOLMOD single-threaded" src="benchmark/compare/results/cholesky-light.svg">
 </picture>
 </a>
 
-`Float64` GEMM speed relative to OpenBLAS, and `Float64` Cholesky speed (dense
-relative to LAPACK, sparse relative to SuiteSparse's CHOLMOD) for the most
+`Float64` GEMM speed relative to OpenBLAS at 4 threads, and `Float64` Cholesky
+speed (dense relative to LAPACK at 4 threads, sparse relative to SuiteSparse's
+CHOLMOD single-threaded, the only recorded sparse setting) for the most
 recently recorded run; each figure names the machine and the Jabr commit. Click
 either for the interactive per-kernel breakdown (including SYRK, TRSM, dense
 factorizations and sparse Cholesky, LDLᵀ, LU and QR) with every recorded

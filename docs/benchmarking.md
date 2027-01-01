@@ -120,7 +120,8 @@ rejects the run if either remains or the host name appears.
 `summarize.jl` then regenerates three things from every recorded run:
 `results/index.json` (every run on every machine, with its files),
 `results/summary.json` (this page's chart: the latest full run of each machine)
-and the README figures (`Float64` only, from the latest run overall):
+and the README figures (`Float64` only, 4 threads where recorded, from the
+latest run overall):
 `summary-*.svg` for GEMM against OpenBLAS and `cholesky-*.svg` for dense
 Cholesky against LAPACK and sparse Cholesky against SuiteSparse. Sparse results
 in `benchmark/sparse_factorizations/results/` are folded in as the sparse suite

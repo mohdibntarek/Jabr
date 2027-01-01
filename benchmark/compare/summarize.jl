@@ -12,9 +12,9 @@
 #                       (consumed by the widget on the docs Benchmarking page)
 #   summary-light.svg,  the README figure for the latest run: per-library
 #   summary-dark.svg    geometric-mean Float64 GEMM speed relative to OpenBLAS
-#                       at 1 and 4 threads
+#                       at 4 threads
 #   cholesky-light.svg, the README Cholesky figure: Float64 dense Cholesky
-#   cholesky-dark.svg   relative to LAPACK (1 and 4 threads) and sparse
+#   cholesky-dark.svg   relative to LAPACK (4 threads) and sparse
 #                       Cholesky relative to SuiteSparse (CHOLMOD, 1 thread)
 #
 # Sparse factorization results (../sparse_factorizations/results) are folded
@@ -326,17 +326,20 @@ function svg(
     c = THEMES[theme]
     W = 880
     pad = 24
-    colw = (W - 3 * pad) ÷ 2
+    ncol = min(2, length(panels))
+    colw = (W - (ncol + 1) * pad) ÷ ncol
     labelw = 150
     valw = 78
     rowh = 20
     plotw = colw - labelw - valw
     xof(r, x0, lo, hi) = x0 + labelw + plotw * (clamp(log2(r), lo, hi) - lo) / (hi - lo)
     io = IOBuffer()
-    prow(i) = maximum(length(panels[j][3]) for j in (2i - 1):min(2i, length(panels)))
+    prow(i) = maximum(
+        length(panels[j][3]) for j in (ncol * (i - 1) + 1):min(ncol * i, length(panels))
+    )
     ph(i) = 34 + rowh * prow(i) + 26
     top = 70 + 18 * length(metas)
-    npanel_rows = cld(length(panels), 2)
+    npanel_rows = cld(length(panels), ncol)
     H = top + sum(ph(i) for i in 1:npanel_rows) + 60
     font = "system-ui,-apple-system,'Segoe UI',sans-serif"
     print(
@@ -357,8 +360,8 @@ function svg(
     end
     y = top
     for row in 1:npanel_rows
-        for col in 1:2
-            idx = 2 * (row - 1) + col
+        for col in 1:ncol
+            idx = ncol * (row - 1) + col
             idx > length(panels) && break
             ptitle, suite, hs = panels[idx]
             base = BASELINE[suite]
@@ -569,10 +572,7 @@ function main()
     meta = "$(r["label"]); commit $(short(r["commit"])) of $(first(r["commit_date"], 10))$(get(r, "dirty", false) ? " (+ local changes)" : ""), run $(r["run_date"])."
     f64(pts) = [p for p in pts if p.type == "Float64"]
     gemm_bp = [p for p in f64(bp) if p.op in ("gemm_nn", "gemm_nt")]
-    panels = [
-        ("GEMM vs OpenBLAS, 1 thread", "blas", headline(gemm_bp, 1)),
-        ("GEMM vs OpenBLAS, 4 threads", "blas", headline(gemm_bp, 4)),
-    ]
+    panels = [("GEMM vs OpenBLAS, 4 threads", "blas", headline(gemm_bp, 4)),]
     for theme in ("light", "dark")
         write(
             joinpath(RESULTS, "summary-$(theme).svg"),
@@ -582,17 +582,14 @@ function main()
                 [meta];
                 title="Jabr Float64 GEMM benchmark summary: speed relative to OpenBLAS",
                 heading="Float64 GEMM speed relative to OpenBLAS (geometric mean over sizes)",
-                subtitle="GEMM NN/NT, Float64 only; each panel has its own log scale. Right of 1× = faster.",
+                subtitle="GEMM NN/NT, Float64, 4 threads. Right of 1× = faster.",
                 what="GEMM",
                 figscope=FIGURE_SCOPE,
             ),
         )
     end
     chol_fp = [p for p in f64(fp) if p.op == "cholesky"]
-    chol_panels = Any[
-        ("Dense Cholesky vs LAPACK, 1 thread", "fact", headline(chol_fp, 1)),
-        ("Dense Cholesky vs LAPACK, 4 threads", "fact", headline(chol_fp, 4)),
-    ]
+    chol_panels = Any[("Dense Cholesky vs LAPACK, 4 threads", "fact", headline(chol_fp, 4)),]
     chol_metas = ["Dense: $(meta)"]
     chol_sp = [p for p in sparse_pts if p.op == "cholesky"]
     if !isempty(chol_sp)
@@ -619,7 +616,7 @@ function main()
                 chol_metas;
                 title="Jabr Float64 Cholesky benchmark summary: dense vs LAPACK, sparse vs SuiteSparse",
                 heading="Float64 Cholesky speed: dense vs LAPACK, sparse vs SuiteSparse (geometric mean)",
-                subtitle="Float64 only; each panel has its own log scale. Right of 1× = faster than the reference.",
+                subtitle="Float64; dense at 4 threads; sparse single-threaded (the only recorded setting). Each panel has its own log scale; right of 1× = faster.",
                 what="Cholesky",
             ),
         )
