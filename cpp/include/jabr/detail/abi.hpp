@@ -615,12 +615,16 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
         WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, zig.data(),
                             ansi_len, nullptr, nullptr);
     }
+    // Checked through the wide path: how std::filesystem decodes a narrow
+    // string differs between standard libraries (UTF-8 in MinGW's libstdc++).
+    const std::filesystem::path zig_path(wide);
 #else
     const std::string zig = path;
+    const std::filesystem::path zig_path(zig);
 #endif
     // Run after a cd into native/, so a relative path would name another file.
     std::error_code zec;
-    if (!std::filesystem::path(zig).is_absolute() || !std::filesystem::is_regular_file(zig, zec))
+    if (!zig_path.is_absolute() || !std::filesystem::is_regular_file(zig_path, zec))
         throw Error("load", Status::InvalidArgument, 0,
                     "fetch-zig printed " + path + ", which is not an absolute path to a file");
     return zig;

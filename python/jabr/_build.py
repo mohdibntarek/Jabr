@@ -294,7 +294,9 @@ def fetch_zig(native, verbose=True):
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"
-        cmd = ["sh", str(script)]
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        # empty entry (the current directory).
+        cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise RuntimeError(
             f"cannot build libjabr: {script}, which provides the pinned Zig, is "
