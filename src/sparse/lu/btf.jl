@@ -768,6 +768,12 @@ end
 
 function _klu_validate_pattern(an::KluAnalysis, S::SparseMatrixCSC)
     size(S, 1) == size(S, 2) || throw(DimensionMismatch("KLU requires a square matrix"))
+    n = length(an.p)
+    size(S, 1) == n || throw(
+        DimensionMismatch(
+            "KLU analysis is for a $n×$n matrix; got $(size(S, 1))×$(size(S, 2))"
+        ),
+    )
     (
         length(S.colptr) == length(an.colptr) &&
         S.colptr == an.colptr &&

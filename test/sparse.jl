@@ -548,3 +548,42 @@ end
     @test LinearAlgebra.lu(Jabr.hermitian(P, :L)) isa Jabr.LuFactor
     @test LinearAlgebra.qr(Symmetric(P)) isa Jabr.QrFactor
 end
+
+@testset "sparse adjoint solves: dense-backed, solve!, RHS safety (round 8)" begin
+    M =
+        [4.0 1.0 0.5; 2.0 5.0 1.0; 0.0 1.0 3.0] +
+        im * [0.0 0.5 0.0; 0.2 0.0 0.3; 0.1 0.0 0.0]
+    b = ComplexF64[1, 2im, 3]
+    # a dense-backed (full, non-packed) L/U factor: forward and adjoint solves
+    # (the forward path once ran BLAS on the longer pooled scratch buffer)
+    Jabr.lu(Jabr.SparseMatrixCSC(rand(9, 9) + 9I)) \ rand(9)  # grow the pooled scratch
+    Fd = LinearAlgebra.lu(M, NoPivot())
+    F = Jabr.LuFactor(
+        Jabr._dense_csc(Fd.L),
+        Jabr._dense_csc(Fd.U),
+        [1, 2, 3],
+        [1, 2, 3],
+        [1, 2, 3],
+        [1, 2, 3],
+    )
+    @test F \ b ≈ M \ b
+    @test F' \ b ≈ M' \ b
+    @test transpose(F) \ b ≈ transpose(M) \ b
+    # `Jabr.solve!(x, F', b)` as for the untransposed factors
+    Fs = Jabr.lu(Jabr.SparseMatrixCSC(M))
+    x = zeros(ComplexF64, 3)
+    @test Jabr.solve!(x, Fs', b) === x && x ≈ M' \ b
+    @test Jabr.solve!(x, transpose(Jabr.lu(Jabr.SparseMatrixCSC(M); method=:klu)), b) ≈
+        transpose(M) \ b
+    # a complex Cholesky transpose solve leaves the RHS intact when it throws
+    H = M * M' + 3I
+    G = Jabr.cholesky(Jabr.SparseMatrixCSC(H))
+    @test Jabr.solve!(x, transpose(G), b) ≈ transpose(H) \ b
+    y = copy(b)
+    @test_throws ArgumentError Jabr.ldiv!(transpose(G), y; parallel=true)
+    @test y == b
+    @test_throws DimensionMismatch Jabr.ldiv!(transpose(G), [b; 1])
+    # KLU refactorization with a different size is a DimensionMismatch
+    an = Jabr.klu_analyze(Jabr.SparseMatrixCSC(M))
+    @test_throws DimensionMismatch Jabr.klu_factorize(an, Jabr.SparseMatrixCSC(rand(4, 4)))
+end

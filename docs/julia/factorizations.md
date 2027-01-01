@@ -307,7 +307,7 @@ wide QR), whose minimum-norm solution is longer than `B`, throws a
 
 Adjoint and transpose solves work as in `LinearAlgebra`: `F' \ b` solves
 `Aᴴ x = b` and `transpose(F) \ b` solves `Aᵀ x = b` (also through
-`Jabr.ldiv!`/`LinearAlgebra.ldiv!`). For sparse LU (every method, including
+`Jabr.ldiv!`/`LinearAlgebra.ldiv!` and `Jabr.solve!(x, F', b)`). For sparse LU (every method, including
 KLU) they reuse the stored factors, permutations and scalings. A sparse
 Cholesky or LDLᵀ factor is of a Hermitian matrix, so `F'` is `F`, as is
 `transpose(F)` for a real factor; a complex factor's transpose solves

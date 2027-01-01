@@ -928,10 +928,12 @@ function _lu_solve_triangular!(F::LuFactor{TF}, bp::AbstractVector) where {TF}
         end
     elseif F.L.dense
         # Non-packed dense-backed factors: unpack and use BLAS triangular solves
+        # (`bp` is pooled scratch and may be longer than `n`.)
         ML = Matrix(F.L)
         MU = Matrix(F.U)
-        ldiv!(lower(ML), bp)
-        ldiv!(upper(MU), bp)
+        bpn = view(bp, 1:n)
+        ldiv!(unitlower(ML), bpn)
+        ldiv!(upper(MU), bpn)
     else
         Lp = F.L.colptr
         Li = F.L.rowval
@@ -1087,21 +1089,21 @@ factor_nnz(F::LuFactor) = nnz(F.L) + nnz(F.U)
 function _lu_adj_triangular!(L::SparseMatrixCSC, U::SparseMatrixCSC, y, cj::Bool)
     n = size(L, 1)
     if L.dense || U.dense
-        ML = Matrix(L)
-        MU = Matrix(U)
+        # Dense-backed (packed or full) factors: read the entries in place
+        # rather than unpacking two n×n matrices for every right-hand side.
         @inbounds for j in 1:n
             s = y[j]
             for i in 1:(j - 1)
-                s -= _cj(MU[i, j], cj) * y[i]
+                s -= _cj(_getindex(U, i, j), cj) * y[i]
             end
-            d = MU[j, j]
+            d = _getindex(U, j, j)
             iszero(d) && throw(SingularException(j))
             y[j] = s / _cj(d, cj)
         end
         @inbounds for j in n:-1:1
             s = y[j]
             for i in (j + 1):n
-                s -= _cj(ML[i, j], cj) * y[i]
+                s -= _cj(_getindex(L, i, j), cj) * y[i]
             end
             y[j] = s
         end
@@ -1173,8 +1175,16 @@ function ldiv!(
     B::AbstractVecOrMat;
     parallel=:auto,
 )
+    _check_rhs_rows(size(A.parent, 1), B)
     conj!(B)
-    ldiv!(A.parent, B; parallel=parallel)
+    try
+        ldiv!(A.parent, B; parallel=parallel)
+    catch
+        # Argument errors (e.g. `parallel = true` on a vector) throw before the
+        # solve touches `B`: hand the caller's right-hand side back unchanged.
+        conj!(B)
+        rethrow()
+    end
     return conj!(B)
 end
 function Base.:\(
