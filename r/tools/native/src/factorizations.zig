@@ -839,6 +839,61 @@ fn copyMatrixInput(comptime T: type, p: [*]T, ld: usize, a: jabr.Blas3(T).MatRef
     }
 }
 
+fn luPivotColReal(comptime T: type, colj: [*]const T, row0: usize, row_end: usize) usize {
+    const VW = comptime factVW(T);
+    const V = @Vector(VW, T);
+    const IV = @Vector(VW, usize);
+    const pv_abs = @abs(colj[row0]);
+    if (pv_abs != pv_abs) return row0;
+    var bv: V = @splat(pv_abs);
+    var bi: IV = @splat(row0);
+    var lanes: IV = undefined;
+    inline for (0..VW) |l| lanes[l] = l;
+    var i = row0;
+    while (i + VW <= row_end) : (i += VW) {
+        const v = @as(*align(1) const V, @ptrCast(colj + i)).*;
+        const av = @abs(v);
+        const mask = av > bv;
+        bv = @select(T, mask, av, bv);
+        const basev: IV = @splat(i);
+        const lane_idx = basev + lanes;
+        bi = @select(usize, mask, lane_idx, bi);
+    }
+    var best_val = bv[0];
+    var best_idx = bi[0];
+    inline for (1..VW) |l| {
+        const v = bv[l];
+        const idx = bi[l];
+        if (v > best_val or (v == best_val and idx < best_idx)) {
+            best_val = v;
+            best_idx = idx;
+        }
+    }
+    while (i < row_end) : (i += 1) {
+        const av = @abs(colj[i]);
+        if (av > best_val) {
+            best_val = av;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
+fn luBlocksize(m: usize, n: usize) usize {
+    const big = m != 0 and n > (40_000 - 1) / m;
+    return if (big) 8 else 16;
+}
+
+fn luThreshold() usize {
+    return if (blas3_config.arch == .x86_avx512) 48 else 32;
+}
+
+fn luNsplit(comptime T: type, n: usize) usize {
+    const k = @max(2, 128 / @sizeOf(T));
+    const k2 = k / 2;
+    return if (n >= k) ((n + k2) / k) * k2 else n / 2;
+}
+
 fn luBase(
     comptime T: type,
     p: [*]T,
@@ -859,37 +914,41 @@ fn luBase(
         const gj = c0 + j;
         const colj = p + gj * ld;
         const row0 = r0 + j;
-        var pvt = row0;
-        var amax = factAbs1(T, colj[row0]);
-        var i = row0 + 1;
         const row_end = r0 + m;
-        while (i + 3 < row_end) : (i += 4) {
-            const a0 = factAbs1(T, colj[i]);
-            const a1 = factAbs1(T, colj[i + 1]);
-            const a2 = factAbs1(T, colj[i + 2]);
-            const a3 = factAbs1(T, colj[i + 3]);
-            if (Rops.gtReal(a0, amax)) {
-                amax = a0;
-                pvt = i;
+        var pvt = row0;
+        if (T == f32 or T == f64) {
+            pvt = luPivotColReal(T, colj, row0, row_end);
+        } else {
+            var amax = factAbs1(T, colj[row0]);
+            var i = row0 + 1;
+            while (i + 3 < row_end) : (i += 4) {
+                const a0 = factAbs1(T, colj[i]);
+                const a1 = factAbs1(T, colj[i + 1]);
+                const a2 = factAbs1(T, colj[i + 2]);
+                const a3 = factAbs1(T, colj[i + 3]);
+                if (Rops.gtReal(a0, amax)) {
+                    amax = a0;
+                    pvt = i;
+                }
+                if (Rops.gtReal(a1, amax)) {
+                    amax = a1;
+                    pvt = i + 1;
+                }
+                if (Rops.gtReal(a2, amax)) {
+                    amax = a2;
+                    pvt = i + 2;
+                }
+                if (Rops.gtReal(a3, amax)) {
+                    amax = a3;
+                    pvt = i + 3;
+                }
             }
-            if (Rops.gtReal(a1, amax)) {
-                amax = a1;
-                pvt = i + 1;
-            }
-            if (Rops.gtReal(a2, amax)) {
-                amax = a2;
-                pvt = i + 2;
-            }
-            if (Rops.gtReal(a3, amax)) {
-                amax = a3;
-                pvt = i + 3;
-            }
-        }
-        while (i < row_end) : (i += 1) {
-            const av = factAbs1(T, colj[i]);
-            if (Rops.gtReal(av, amax)) {
-                amax = av;
-                pvt = i;
+            while (i < row_end) : (i += 1) {
+                const av = factAbs1(T, colj[i]);
+                if (Rops.gtReal(av, amax)) {
+                    amax = av;
+                    pvt = i;
+                }
             }
         }
         ipiv[gj] = pvt;
@@ -906,7 +965,7 @@ fn luBase(
         if (len > 0) {
             factScaleByInv(T, colj + row0 + 1, colj[row0], len);
             var cc = j + 1;
-            while (cc + 3 < mn) : (cc += 4) {
+            while (cc + 3 < n) : (cc += 4) {
                 const col0 = p + (c0 + cc) * ld;
                 const col1 = p + (c0 + cc + 1) * ld;
                 const col2 = p + (c0 + cc + 2) * ld;
@@ -936,7 +995,7 @@ fn luBase(
                     if (!ops.isZero(uv3)) factAxpy(T, col3 + row0 + 1, colj + row0 + 1, ops.neg(uv3), len);
                 }
             }
-            while (cc < mn) : (cc += 1) {
+            while (cc < n) : (cc += 1) {
                 const colc = p + (c0 + cc) * ld;
                 const uk = colc[row0];
                 if (!ops.isZero(uk)) {
@@ -968,7 +1027,17 @@ fn luRec(
         try luBase(T, p, ld, ipiv, r0, c0, m, n, check, info);
         return;
     }
-    const n1 = n >> 1;
+    if (m < n) {
+        // Wide matrix: factor the left square, apply its interchanges to the
+        // remaining columns and solve them against the unit lower factor.
+        try luRec(T, ws, p, ld, ipiv, r0, c0, m, m, cutoff, check, info, threads);
+        luLaswpCols(T, ws, p, ld, ipiv, c0 + m, c0 + n, c0, c0 + m, threads);
+        const l11w = B.MatRef{ .ptr = p + r0 + c0 * ld, .rows = m, .cols = m, .ld = ld, .layout = .col_major };
+        const u12w = B.MatMut{ .ptr = p + r0 + (c0 + m) * ld, .rows = m, .cols = n - m, .ld = ld, .layout = .col_major };
+        try B.triStrided(ws, l11w, false, false, false, true, u12w, ops.one(), true, false, threads);
+        return;
+    }
+    const n1 = luNsplit(T, n);
     const n2 = n - n1;
     try luRec(T, ws, p, ld, ipiv, r0, c0, m, n1, cutoff, check, info, threads);
     luLaswpCols(T, ws, p, ld, ipiv, c0 + n1, c0 + n, c0, c0 + n1, threads);
@@ -995,9 +1064,6 @@ pub fn luFactor(
     threads: usize,
     info: *usize,
 ) jabr.Error!void {
-    const B = jabr.Blas3(T);
-    const ops = FactorOps(T);
-    const Rops = FactorOps(ops.RealScalar);
     info.* = 0;
     try checkThreads(T, ws, threads);
     try checkInputLd(T, a);
@@ -1016,62 +1082,14 @@ pub fn luFactor(
         while (idx < kdim) : (idx += 1) piv[idx] = encodeIndex(base, idx);
         return;
     }
-    if (m >= n) {
-        const cutoff: usize = 8;
-        try luRec(T, ws, p, ld, piv, 0, 0, m, n, cutoff, check, info, threads);
-        var idx: usize = 0;
-        while (idx < kdim) : (idx += 1) {
-            piv[idx] = encodeIndex(base, piv[idx]);
-        }
-        return;
+    if (kdim <= luThreshold()) {
+        try luBase(T, p, ld, piv, 0, 0, m, n, check, info);
+    } else {
+        try luRec(T, ws, p, ld, piv, 0, 0, m, n, luBlocksize(m, n), check, info, threads);
     }
-    // Wide matrices (m < n): blocked panel path.
-    var j0: usize = 0;
-    const nb: usize = if (kdim <= 64) kdim else 64;
-    while (j0 < kdim) {
-        const jb = @min(nb, kdim - j0);
-        const j2 = j0 + jb;
-        var k = j0;
-        while (k < j2) : (k += 1) {
-            var pivrow = k;
-            var amax = factAbs1(T, p[k + k * ld]);
-            var i = k + 1;
-            while (i < m) : (i += 1) {
-                const av = factAbs1(T, p[i + k * ld]);
-                if (Rops.gtReal(av, amax)) {
-                    amax = av;
-                    pivrow = i;
-                }
-            }
-            piv[k] = encodeIndex(base, pivrow);
-            if (pivrow != k) factSwapRowsPanel(T, p, ld, k, pivrow, 0, n);
-            const pivval = p[k + k * ld];
-            if (ops.isZero(pivval)) {
-                if (info.* == 0) info.* = k + 1;
-                if (check) return error.Singular;
-                i = k + 1;
-                while (i < m) : (i += 1) p[i + k * ld] = ops.zero();
-                continue;
-            }
-            if (k + 1 < m) factScaleByInv(T, p + (k + 1) + k * ld, pivval, m - k - 1);
-            var c = k + 1;
-            while (c < j2) : (c += 1) {
-                const ukc = p[k + c * ld];
-                if (!ops.isZero(ukc)) factAxpy(T, p + (k + 1) + c * ld, p + (k + 1) + k * ld, ops.neg(ukc), m - k - 1);
-            }
-        }
-        if (j2 < n) {
-            const top_cols = n - j2;
-            const l11_ref = B.MatRef{ .ptr = p + j0 + j0 * ld, .rows = jb, .cols = jb, .ld = ld, .layout = .col_major };
-            const top_mut = B.MatMut{ .ptr = p + j0 + j2 * ld, .rows = jb, .cols = top_cols, .ld = ld, .layout = .col_major };
-            try B.triStrided(ws, l11_ref, false, false, false, true, top_mut, ops.one(), true, false, threads);
-            if (j2 < m) {
-                const a21 = B.MatRef{ .ptr = p + j2 + j0 * ld, .rows = m - j2, .cols = jb, .ld = ld, .layout = .col_major };
-                const a22 = B.MatMut{ .ptr = p + j2 + j2 * ld, .rows = m - j2, .cols = top_cols, .ld = ld, .layout = .col_major };
-                try B.gemmStrided(ws, a22, a21, false, false, top_mut.asRef(), false, false, ops.neg(ops.one()), ops.one(), threads);
-            }
-        }
-        j0 = j2;
+    var idx: usize = 0;
+    while (idx < kdim) : (idx += 1) {
+        piv[idx] = encodeIndex(base, piv[idx]);
     }
 }
 
