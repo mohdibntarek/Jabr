@@ -130,8 +130,9 @@ The triangular factor `L` is unit lower; `D` stores the 1×1/2×2 block diagonal
 Factors built in fresh storage (by `cholesky`, `ldlt`, `lu`, `qr`, `lq` and
 the `lu!`/`qr!`/`ldlt!`/`lq!` variants), eigenvectors and singular vectors
 are tight column-major matrices (`ld == rows`), so `unbox` returns them
-without a copy. `cholesky!(A)` on a layout matrix factors in `A`'s own
-storage, so its factor keeps `A`'s layout and leading dimension.
+without a copy. `cholesky!(A)` on a layout matrix copies the factor back
+into `A` and returns a factor over `A`, so it keeps `A`'s layout and
+leading dimension.
 
 ### Determinants and status
 
@@ -174,10 +175,15 @@ x = colmajor(A) \ [1.0, 4.0]
   paths.
 - **LDLᵀ**: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman
   uses a blocked partial-factorization panel with 1×1/2×2 pivots and a
-  triangular-level-3 trailing `gemmt` update, followed by explicit dense
-  `L`/`D`/`p` extraction.
-- **LU**: partial pivoting with recursive right-looking panels (TRSM/GEMM
-  inside the panel), row interchanges, and GEMM trailing updates.
+  triangular-level-3 trailing `gemmt` update, followed by explicit `L`/`p`
+  extraction; `Float32`/`Float64`/`ComplexF32`/`ComplexF64` extract the
+  1×1/2×2 `D` blocks directly (no dense n×n `D`), other scalars through a
+  dense scratch `D`.
+- **LU**: partial pivoting. For `Float32`/`Float64`/`ComplexF32`/
+  `ComplexF64` with `m >= n`, a fully recursive column split (TRSM/GEMM
+  updates, threaded row interchanges) over the whole matrix; wide and
+  generic-scalar inputs use blocked right-looking panels with GEMM trailing
+  updates.
 - **QR**: blocked compact-WY Householder with GEMM trailing updates; column
   pivoting uses a blocked Businger–Golub panel (downdated norms plus a
   compact trailing GEMM update), matching the pivoted-product surface.

@@ -372,6 +372,8 @@ end
             @test Q.data.ld == nn
             @test isapprox(Matrix(Q), A; rtol=r, atol=r)
             Lq = Jabr.lq(wrap(fam, A))
+            @test Lq.qr.data.ld == nn
+            @test unbox(Lq.qr.data) isa Matrix{T}
             @test isapprox(Matrix(Lq), A; rtol=r, atol=r)
             H = A + A'
             L = Jabr.ldlt(wrap(fam, H); pivot=true)

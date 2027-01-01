@@ -1477,10 +1477,10 @@ fn factDotConj4(
         var r3: T = @reduce(.Add, s3);
         while (i < len) : (i += 1) {
             const xv = x[i];
-            r0 += xv * y0[i];
-            r1 += xv * y1[i];
-            r2 += xv * y2[i];
-            r3 += xv * y3[i];
+            r0 = @mulAdd(T, xv, y0[i], r0);
+            r1 = @mulAdd(T, xv, y1[i], r1);
+            r2 = @mulAdd(T, xv, y2[i], r2);
+            r3 = @mulAdd(T, xv, y3[i], r3);
         }
         return .{ r0, r1, r2, r3 };
     }
@@ -4046,6 +4046,62 @@ test "dense factorization: compact ldlt matches dense ldlt" {
     try checkLdltCompactMatchesDense(jabr.ComplexF64, false);
     try checkLdltCompactMatchesDense(f16, false);
     try checkLdltCompactMatchesDense(Quad, false);
+}
+
+fn checkThreadedLuQrDeterministic(comptime T: type, n: usize, ld: usize) !void {
+    const B = jabr.Blas3(T);
+    const allocator = testing.allocator;
+    var ws1 = try B.Workspace.init(allocator, testing.io, 1);
+    defer ws1.deinit();
+    var ws4 = try B.Workspace.init(allocator, testing.io, 4);
+    defer ws4.deinit();
+    const A = try allocator.alloc(T, ld * n);
+    defer allocator.free(A);
+    var s: u64 = 0x9e3779b97f4a7c15;
+    for (A, 0..) |*v, idx| {
+        s = s *% 6364136223846793005 +% 1442695040888963407;
+        const u = @as(f64, @floatFromInt((s >> 33) & 0xffff)) / 65536.0 - 0.5;
+        const re: f64 = if (idx % ld == idx / ld) u + 4.0 else u;
+        v.* = compactTestScalar(T, re, 0.5 * u);
+    }
+    const aref = B.MatRef{ .ptr = A.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+    const bufs = try allocator.alloc(T, 2 * ld * n);
+    defer allocator.free(bufs);
+    const piv = try allocator.alloc(usize, 2 * n);
+    defer allocator.free(piv);
+    const tau = try allocator.alloc(T, 2 * n);
+    defer allocator.free(tau);
+    var info: usize = 0;
+    // LU: the threaded row interchanges must match the serial ones bitwise.
+    for ([_]usize{ 0, 1 }) |r| {
+        const out = B.MatMut{ .ptr = bufs.ptr + r * ld * n, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+        if (r == 0) {
+            try luFactor(T, .zero, &ws1, aref, out, piv[0..n], true, 1, &info);
+        } else {
+            try luFactor(T, .zero, &ws4, aref, out, piv[n..], true, 4, &info);
+        }
+        try testing.expectEqual(@as(usize, 0), info);
+    }
+    try testing.expectEqualSlices(usize, piv[0..n], piv[n..]);
+    for (bufs[0 .. ld * n], bufs[ld * n ..]) |x, y| try expectScalarEq(T, x, y);
+    // Pivoted QR: the threaded projection dots must match the serial ones.
+    for ([_]usize{ 0, 1 }) |r| {
+        const out = B.MatMut{ .ptr = bufs.ptr + r * ld * n, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+        if (r == 0) {
+            try qrFactor(T, .zero, &ws1, aref, out, tau[0..n], piv[0..n], true, 1, &info);
+        } else {
+            try qrFactor(T, .zero, &ws4, aref, out, tau[n..], piv[n..], true, 4, &info);
+        }
+    }
+    try testing.expectEqualSlices(usize, piv[0..n], piv[n..]);
+    for (tau[0..n], tau[n..]) |x, y| try expectScalarEq(T, x, y);
+    for (bufs[0 .. ld * n], bufs[ld * n ..]) |x, y| try expectScalarEq(T, x, y);
+}
+
+test "dense factorization: threaded lu and pivoted qr match serial bitwise" {
+    try checkThreadedLuQrDeterministic(f64, 300, 307);
+    try checkThreadedLuQrDeterministic(f32, 257, 257);
+    try checkThreadedLuQrDeterministic(jabr.ComplexF64, 150, 153);
 }
 
 test "dense factorization: complex symmetric cholesky is rejected" {
