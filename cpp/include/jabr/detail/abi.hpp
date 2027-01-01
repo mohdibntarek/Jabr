@@ -546,7 +546,34 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
                     "getting the pinned Zig failed (see the fetch-zig messages above); set "
                     "JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig "
                     "on PATH");
+#ifdef _WIN32
+    // fetch-zig.ps1 prints UTF-8, but the build command goes through _popen
+    // and cmd.exe, which read it in the ANSI code page: convert, and refuse a
+    // path that code page cannot spell rather than run a mangled one.
+    const int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(),
+                                             static_cast<int>(path.size()), nullptr, 0);
+    if (wide_len <= 0)
+        throw Error("load", Status::InvalidArgument, 0,
+                    "fetch-zig printed a Zig path that is not valid UTF-8: " + path);
+    std::wstring wide(static_cast<std::size_t>(wide_len), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()),
+                        wide.data(), wide_len);
+    BOOL lossy = FALSE;
+    const int ansi_len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len,
+                                             nullptr, 0, nullptr, &lossy);
+    if (ansi_len <= 0 || lossy)
+        throw Error("load", Status::InvalidArgument, 0,
+                    "the pinned Zig's path " + path +
+                        " cannot be written in this system's code page, which the C++ binding "
+                        "runs Zig through; set JABR_CACHE_DIR to a directory with a plainer "
+                        "name, or JABR_ZIG to an installed Zig 0.17+");
+    std::string ansi(static_cast<std::size_t>(ansi_len), '\0');
+    WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, ansi.data(), ansi_len,
+                        nullptr, nullptr);
+    return ansi;
+#else
     return path;
+#endif
 }
 
 inline std::filesystem::path build_native(const std::filesystem::path& native,

@@ -173,11 +173,6 @@ internal static class Loader
         return File.GetLastWriteTimeUtc(lib) >= NewestSourceMtime(nativeDir);
     }
 
-    // The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
-    // (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
-    // it, verified against the pinned SHA-256, and prints its path. Null when
-    // JABR_ZIG_DOWNLOAD=0 turns downloading off (zig on PATH is used instead).
-    // The script's messages go straight to stderr.
     // Windows PowerShell by its full path: a bare "powershell" is also looked
     // up in the current directory, which may hold a planted one.
     private static string PowerShell()
@@ -188,6 +183,11 @@ internal static class Loader
         return System.IO.Path.Combine(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     }
 
+    // The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+    // (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+    // it, verified against the pinned SHA-256, and prints its path. Null when
+    // JABR_ZIG_DOWNLOAD=0 turns downloading off (zig on PATH is used instead).
+    // The script's messages go straight to stderr.
     private static string? PinnedZig(string nativeDir)
     {
         var windows = OperatingSystem.IsWindows();
@@ -196,7 +196,9 @@ internal static class Loader
             throw new JabrException($"{script}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary");
         var psi = new ProcessStartInfo
         {
-            FileName = windows ? PowerShell() : "sh",
+            // /bin/sh, not "sh": .NET looks a bare name up in the current
+            // directory too, which may hold a planted one.
+            FileName = windows ? PowerShell() : "/bin/sh",
             RedirectStandardOutput = true,
             // fetch-zig prints the path as UTF-8.
             StandardOutputEncoding = System.Text.Encoding.UTF8,

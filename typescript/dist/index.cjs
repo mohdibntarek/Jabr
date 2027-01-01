@@ -9601,16 +9601,31 @@ async function pinnedZig(nativeDir) {
     );
   }
   const spec = "node:child_process";
-  const { spawnSync } = await import(
+  const { spawn } = await import(
     /* @vite-ignore */
     spec
   );
-  const res = win ? spawnSync(
+  const [cmd, args] = win ? [
     powershellPath(globalThis.process?.env ?? {}),
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-    { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" }
-  ) : spawnSync("sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
-  if (res.error) throw new JabrError(`could not run ${script}: ${String(res.error.message)}`);
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]
+  ] : ["sh", [script]];
+  const res = await new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "inherit"] });
+    } catch (err) {
+      reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`));
+      return;
+    }
+    const chunks = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (c) => chunks.push(c));
+    child.on(
+      "error",
+      (err) => reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`))
+    );
+    child.on("close", (status) => resolve({ status, stdout: chunks.join("") }));
+  });
   if (res.status === 3) return void 0;
   const lines = String(res.stdout ?? "").trim().split(/\r?\n/);
   const found = lines[lines.length - 1]?.trim();
@@ -9683,20 +9698,37 @@ async function runZigBuild(requestedZig, nativeDir, types) {
     detail = new TextDecoder().decode(out.stderr ?? new Uint8Array()).trim().slice(-2e3);
   } else {
     const spec = "node:child_process";
-    const { spawnSync } = await import(
+    const { spawn } = await import(
       /* @vite-ignore */
       spec
     );
-    const res = spawnSync(zig, args, {
-      cwd: nativeDir,
-      stdio: ["ignore", "ignore", "pipe"],
-      encoding: "utf8",
-      // Large enough for a long compile log; it is cut to its tail below.
-      maxBuffer: 64 * 1024 * 1024
-    });
+    const res = await new Promise(
+      (resolve) => {
+        let child;
+        try {
+          child = spawn(zig, args, { cwd: nativeDir, stdio: ["ignore", "ignore", "pipe"] });
+        } catch (error) {
+          resolve({ error, status: null, stderr: "" });
+          return;
+        }
+        let tail = "";
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (c) => {
+          tail = (tail + c).slice(-8e3);
+        });
+        let failed;
+        child.on("error", (error) => {
+          failed = error;
+        });
+        child.on(
+          "close",
+          (status2) => resolve({ error: failed, status: status2, stderr: tail })
+        );
+      }
+    );
     if (res.error) notInstalled(res.error);
     status = res.status ?? 1;
-    detail = String(res.stderr ?? "").trim().slice(-2e3);
+    detail = res.stderr.trim().slice(-2e3);
   }
   if (status !== 0) {
     throw new JabrError(

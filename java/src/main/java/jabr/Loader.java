@@ -210,12 +210,6 @@ final class Loader {
     }
 
     /**
-     * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (fetch-zig.ps1 on Windows)
-     * reuses the per-user cached copy or downloads it, verified against the pinned SHA-256, and
-     * prints its path. Null when JABR_ZIG_DOWNLOAD=0 turns downloading off ({@code zig} on PATH is
-     * used instead). The script's messages go straight to stderr.
-     */
-    /**
      * Windows PowerShell by its full path: a bare {@code powershell} is also
      * looked up in the current directory, which may hold a planted one.
      */
@@ -227,6 +221,12 @@ final class Loader {
         return Path.of(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString();
     }
 
+    /**
+     * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (fetch-zig.ps1 on Windows)
+     * reuses the per-user cached copy or downloads it, verified against the pinned SHA-256, and
+     * prints its path. Null when JABR_ZIG_DOWNLOAD=0 turns downloading off ({@code zig} on PATH is
+     * used instead). The script's messages go straight to stderr.
+     */
     private static String pinnedZig(Path nativeDir) {
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
         Path script = nativeDir.resolve("tools").resolve(windows ? "fetch-zig.ps1" : "fetch-zig.sh");
@@ -236,8 +236,11 @@ final class Loader {
         ProcessBuilder pb = windows
                 ? new ProcessBuilder(powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", script.toString())
-                : new ProcessBuilder("sh", script.toString());
+                : new ProcessBuilder("/bin/sh", script.toString());
         pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+        // No stdin: ProcessBuilder's default is a pipe that stays open, on
+        // which Windows PowerShell can wait forever.
+        pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File(windows ? "NUL" : "/dev/null")));
         try {
             Process proc = pb.start();
             String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();

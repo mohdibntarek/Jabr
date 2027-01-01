@@ -4550,15 +4550,32 @@ async function pinnedZig(nativeDir: string): Promise<string | undefined> {
     );
   }
   const spec = "node:child_process";
-  const { spawnSync } = await import(/* @vite-ignore */ spec);
-  const res = win
-    ? spawnSync(
+  const { spawn } = await import(/* @vite-ignore */ spec);
+  // Asynchronous: the download can take minutes, and loadJabr must not block
+  // the event loop meanwhile.
+  const [cmd, args] = win
+    ? [
         powershellPath((globalThis as any).process?.env ?? {}),
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-        { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" },
-      )
-    : spawnSync("sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
-  if (res.error) throw new JabrError(`could not run ${script}: ${String(res.error.message)}`);
+      ]
+    : ["sh", [script]];
+  const res = await new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
+    let child: any;
+    try {
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "inherit"] });
+    } catch (err: any) {
+      reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`));
+      return;
+    }
+    const chunks: string[] = [];
+    // Decoded by the stream, so a character split across chunks stays whole.
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (c: string) => chunks.push(c));
+    child.on("error", (err: any) =>
+      reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`)),
+    );
+    child.on("close", (status: number | null) => resolve({ status, stdout: chunks.join("") }));
+  });
   if (res.status === 3) return undefined;
   const lines = String(res.stdout ?? "")
     .trim()
@@ -4668,19 +4685,35 @@ async function runZigBuild(
       .slice(-2000);
   } else {
     const spec = "node:child_process";
-    const { spawnSync } = await import(/* @vite-ignore */ spec);
-    const res = spawnSync(zig, args, {
-      cwd: nativeDir,
-      stdio: ["ignore", "ignore", "pipe"],
-      encoding: "utf8",
-      // Large enough for a long compile log; it is cut to its tail below.
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const { spawn } = await import(/* @vite-ignore */ spec);
+    // Asynchronous, so a build of several minutes does not block the event
+    // loop; only the tail of Zig's stderr is kept for the error.
+    const res = await new Promise<{ error?: any; status: number | null; stderr: string }>(
+      (resolve) => {
+        let child: any;
+        try {
+          child = spawn(zig, args, { cwd: nativeDir, stdio: ["ignore", "ignore", "pipe"] });
+        } catch (error: any) {
+          resolve({ error, status: null, stderr: "" });
+          return;
+        }
+        let tail = "";
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (c: string) => {
+          tail = (tail + c).slice(-8000);
+        });
+        let failed: any;
+        child.on("error", (error: any) => {
+          failed = error;
+        });
+        child.on("close", (status: number | null) =>
+          resolve({ error: failed, status, stderr: tail }),
+        );
+      },
+    );
     if (res.error) notInstalled(res.error);
     status = res.status ?? 1;
-    detail = String(res.stderr ?? "")
-      .trim()
-      .slice(-2000);
+    detail = res.stderr.trim().slice(-2000);
   }
   // Callers report why a build failed, so a failure is an error, not null.
   if (status !== 0) {

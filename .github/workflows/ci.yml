@@ -41,6 +41,7 @@ jobs:
       pull-requests: read
     outputs:
       zig: ${{ steps.classify.outputs.zig }}
+      fetch: ${{ steps.classify.outputs.fetch }}
       julia: ${{ steps.classify.outputs.julia }}
       python: ${{ steps.classify.outputs.python }}
       r: ${{ steps.classify.outputs.r }}
@@ -109,6 +110,7 @@ jobs:
           fortran=false
           fsharp=false
           mojo=false
+          fetch=false
           dense=false
           other=false
           dense_only=false
@@ -127,6 +129,7 @@ jobs:
             fortran=true
             fsharp=true
             mojo=true
+            fetch=true
             dense=true
             other=true
             echo "Running everything (tag, manual run, or no file list)."
@@ -136,6 +139,13 @@ jobs:
             while IFS= read -r file; do
               [ -n "$file" ] || continue
               case "$file" in
+                .github/workflows/ci.yml)
+                  # ZIG_VERSION must match the pinned Zig (zig-download).
+                  fetch=true ;;
+                r/tools/native/*)
+                  # R's copy of native/ (zig-download checks it is in sync).
+                  r=true
+                  fetch=true ;;
                 docs/*|*.md|LICENSE|scripts/*|.gitignore|.github/*)
                   ;; # docs/tooling only: covered by docs/format workflows or no tests
                 benchmark/*)
@@ -189,6 +199,7 @@ jobs:
                   julia=true ;;
                 native/*)
                   # The Julia tests also exercise libjabr (Jabr.Zig).
+                  fetch=true
                   zig=true
                   julia=true
                   python=true
@@ -218,6 +229,7 @@ jobs:
             fi
           fi
           echo "zig=$zig" >> "$GITHUB_OUTPUT"
+          echo "fetch=$fetch" >> "$GITHUB_OUTPUT"
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "r=$r" >> "$GITHUB_OUTPUT"
@@ -239,7 +251,7 @@ jobs:
   zig-download:
     name: Zig download (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.zig == 'true'
+    if: needs.changes.outputs.fetch == 'true'
     strategy:
       fail-fast: false
       matrix:

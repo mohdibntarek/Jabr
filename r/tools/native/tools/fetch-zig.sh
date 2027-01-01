@@ -53,6 +53,15 @@ case "$(uname -m)" in
   s390x) arch=s390x ;;
   *) arch=$(uname -m) ;;
 esac
+# A 64-bit kernel can run a 32-bit userland (e.g. 32-bit Raspberry Pi OS on
+# a 64-bit Pi kernel): uname reports the kernel, but the library must match
+# the programs that load it.
+if [ "$(getconf LONG_BIT 2>/dev/null)" = 32 ]; then
+  case "$arch" in
+    aarch64) arch=arm ;;
+    x86_64) arch=x86 ;;
+  esac
+fi
 platform="$arch-$os"
 line=$(awk -v p="$platform" '$1 == p { print $2, $3 }' "$pins")
 [ -n "$line" ] || fail "no Zig $version download is pinned for $platform; install Zig $version and set JABR_ZIG"
@@ -87,6 +96,10 @@ unsafe() { # path: prints why it cannot be trusted, if it cannot
     echo "it is owned by another user"
   elif [ -n "$(find "$1" -maxdepth 0 -perm -002 2>/dev/null)" ]; then
     echo "other users can write to it"
+  elif [ -n "$(find "$1" -maxdepth 0 -perm -020 ! -group "$(id -g)" 2>/dev/null)" ]; then
+    # Group-writable is fine only for this user's own (usually private)
+    # primary group.
+    echo "a group other users belong to can write to it"
   fi
 }
 check_trusted() { # path
