@@ -145,7 +145,7 @@ they stay finite when the determinant itself over- or underflows.
 With `check=true` (the default), a non-positive (or NaN) Cholesky pivot
 throws `Jabr.PosDefException(info)`, and a zero LU pivot or a zero/NaN LDLT
 pivot throws `Jabr.SingularException(info)`. These exception types are not
-exported (they would clash with Julia Julia `LinearAlgebra`'s), so refer to them
+exported (they would clash with Julia `LinearAlgebra`'s), so refer to them
 qualified. With `check=false` the factorization returns
 the partial factor and records the first bad 1-based pivot in `F.info`;
 `Jabr.issuccess(F)` is `info == 0`.
