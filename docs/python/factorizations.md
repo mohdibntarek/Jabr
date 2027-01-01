@@ -219,7 +219,7 @@ A = jabr.SparseCSC(
     (3, 3),
 )
 with jabr.SparseCholeskyFactor(A) as F:
-    print(F.solve(np.array([1.0, 2.0, 3.0])))   # [0.1786 0.2857 0.6786]
+    print(F.solve(np.array([1.0, 2.0, 3.0])))   # [0.17857143 0.28571429 0.67857143]
 
 T = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]])
 with jabr.SparseQRFactor(jabr.as_sparse_csc(T)) as Q:

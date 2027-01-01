@@ -132,6 +132,26 @@ function SparseMatrixCSC(
     return SparseMatrixCSC{T}(m, n, colptr, rowval, nzval)
 end
 
+# Any other argument types (e.g. `Int32` index vectors, views, ranges) cannot
+# be wrapped without a copy: say so instead of a bare `MethodError`.
+function SparseMatrixCSC(
+    m::Integer,
+    n::Integer,
+    colptr::AbstractVector{<:Integer},
+    rowval::AbstractVector{<:Integer},
+    nzval::AbstractVector,
+)
+    return throw(
+        ArgumentError(
+            "SparseMatrixCSC(m, n, colptr, rowval, nzval) wraps the arrays without " *
+            "copying, so it needs `Int` sizes and `Vector{Int}`, `Vector{Int}`, " *
+            "`Vector{T}` arrays; got $(typeof(m)), $(typeof(n)), $(typeof(colptr)), " *
+            "$(typeof(rowval)), $(typeof(nzval)). Convert them explicitly, or use " *
+            "`Jabr.canonicalize(m, n, colptr, rowval, nzval)`, which copies.",
+        ),
+    )
+end
+
 function SparseMatrixCSC(
     tri::Symbol, m::Integer, n::Integer, nzval::AbstractVector{T}
 ) where {T}

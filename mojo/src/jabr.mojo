@@ -1148,7 +1148,7 @@ def _validate_sparse_structure(op: String, a: SparseCSC, canonical: Bool) raises
         if ce < cs or ce > a.nnz:
             raise Error(op, ": colptr must be non-decreasing")
         for p in range(cs, ce):
-            if Int(a.rowval[p]) >= a.rows:
+            if a.rowval[p] >= UInt(a.rows):
                 raise Error(op, ": row index out of range")
             if canonical and p > cs and a.rowval[p] <= a.rowval[p - 1]:
                 raise Error(

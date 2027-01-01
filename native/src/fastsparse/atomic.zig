@@ -52,41 +52,5 @@ pub fn Value(comptime T: type) type {
             if (v < old) self.raw = v;
             return old;
         }
-        pub fn fetchMax(self: *Self, v: T, order: anytype) T {
-            _ = order;
-            const old = self.raw;
-            if (v > old) self.raw = v;
-            return old;
-        }
-        pub fn fetchAnd(self: *Self, v: T, order: anytype) T {
-            _ = order;
-            const old = self.raw;
-            self.raw &= v;
-            return old;
-        }
-        pub fn fetchOr(self: *Self, v: T, order: anytype) T {
-            _ = order;
-            const old = self.raw;
-            self.raw |= v;
-            return old;
-        }
-        pub fn fetchXor(self: *Self, v: T, order: anytype) T {
-            _ = order;
-            const old = self.raw;
-            self.raw ^= v;
-            return old;
-        }
-        pub fn cmpxchgStrong(self: *Self, expected: T, new: T, success: anytype, fail: anytype) ?T {
-            _ = success;
-            _ = fail;
-            if (self.raw == expected) {
-                self.raw = new;
-                return null;
-            }
-            return self.raw;
-        }
-        pub fn cmpxchgWeak(self: *Self, expected: T, new: T, success: anytype, fail: anytype) ?T {
-            return self.cmpxchgStrong(expected, new, success, fail);
-        }
     };
 }

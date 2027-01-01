@@ -270,11 +270,27 @@ sorted or summed). Non-canonical input — unsorted or duplicate row indices
 within a column, or out-of-range indices — throws an `ArgumentError`.
 `Jabr.canonicalize(m, n, colptr, rowval, nzval)` is the explicit repair: it
 sorts the rows of each column and sums duplicates (like SciPy's
-`sum_duplicates`) into new arrays, leaving the inputs untouched.
+`sum_duplicates`) into new arrays, leaving the inputs untouched; it accepts
+any integer index vectors, and summed entries that cancel to zero stay stored.
+The raw constructor wraps only `Int` sizes and `Vector{Int}`/`Vector{Int}`/
+`Vector{T}` arrays; other argument types (such as `Int32` indices) throw an
+`ArgumentError` rather than being converted.
+
+With `SparseArrays` loaded, `Jabr.SparseMatrixCSC(S)` converts a
+`SparseArrays.SparseMatrixCSC` (any index type) in `O(nnz)`, copying and, like
+the dense-matrix constructor, dropping stored zeros. Jabr's factorizations
+(`Jabr.cholesky`, `ldlt`, `bunchkaufman`, `lu`, `qr`, `lq`, `factorize`) throw
+an `ArgumentError` on a SparseArrays matrix instead of silently running the
+dense factorization: convert it first, or pass `Matrix(S)` for the dense one.
 
 Factor properties follow the standard library: QR has `F.Q`, `F.R`, `F.p` =
 `F.pcol` (column permutation, also `F.q`) and `F.prow`, with
-`F.Q * F.R ≈ A[F.prow, F.pcol]`; LQ has `F.L`, `F.Q` (the `n×n` operator whose
+`F.Q * F.R ≈ A[F.prow, F.pcol]`. `F.Q` (and `F.Q'`) multiply vectors and
+matrices with `m` rows from the left (`B * F.Q` needs `m` columns; a vector is
+an `m×1` matrix, so use `transpose(v) * F.Q`); other sizes throw a
+`DimensionMismatch`. The allocating products return the promoted element type
+(a complex `Q` times a real vector is complex), while `lmul!`/`rmul!` keep
+`B`'s type. LQ has `F.L`, `F.Q` (the `n×n` operator whose
 first `m` rows are the orthonormal factor) and `F.p`; sparse LU has `F.L`,
 `F.U`, `F.p` (rows), `F.q` (columns) and `F.Rs` (row scaling, as `UmfpackLU`)
 with `(F.Rs .* A .* F.C')[F.p, F.q] ≈ F.L * F.U`; simplicial Cholesky has
@@ -311,8 +327,9 @@ Adjoint and transpose solves work as in `LinearAlgebra`: `F' \ b` solves
 KLU) they reuse the stored factors, permutations and scalings. A sparse
 Cholesky or LDLᵀ factor is of a Hermitian matrix, so `F'` is `F`, as is
 `transpose(F)` for a real factor; a complex factor's transpose solves
-`x = conj(F \ conj(b))`. For LQ, `F' \ b` is the least-squares solve with
-`Aᴴ`; the sparse QR factors have no adjoint solve.
+`x = conj(F \ conj(b))`. For LQ, `F' \ b` and `transpose(F) \ b` are the
+least-squares solves with `Aᴴ` and `Aᵀ` (also through `Jabr.solve!(x, F', b)`
+with an `m`-row `x`); the sparse QR factors have no adjoint solve.
 
 `Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`

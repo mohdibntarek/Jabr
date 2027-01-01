@@ -579,18 +579,6 @@ pub fn SupernodesT(comptime I: type) type {
 /// Configured-index supernode partitions.
 pub const Supernodes = SupernodesT(types.Index);
 
-/// Port of the fundamental/relaxed supernode detection plus amalgamation at
-/// the end of `Direct.symbolic` (`fill.jl`). The arrays are allocated at the
-/// worst-case width (n+1, one supernode per column) and the valid counts are
-/// carried in `nfund`/`ns`.
-pub fn supernodeDetection(
-    allocator: std.mem.Allocator,
-    sym: *const Symbolic,
-    params: SupernodeParams,
-) !Supernodes {
-    return supernodeDetectionWith(types.Index, allocator, sym, params);
-}
-
 pub fn supernodeDetectionWith(
     comptime I: type,
     allocator: std.mem.Allocator,

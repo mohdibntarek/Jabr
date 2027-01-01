@@ -6,6 +6,7 @@
 //! types implementing the scalar protocol share the same kernels.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const factor_ops = @import("factor_ops.zig");
 const FactorOps = factor_ops.FactorOps;
 
@@ -1414,4 +1415,393 @@ test "sparse qr reports a zero R pivot at factor time" {
     const xv = [_]f64{ 1, 2 };
     const a = SparseMatrixView(f64){ .rows = 3, .cols = 2, .colptr = &cp, .rowval = &rv, .nzval = &xv };
     try testing.expectError(error.Singular, qrFactor(f64, .zero, allocator, a));
+}
+
+/// Dense column-major test matrices (`re`/`im`, `m×n`) converted to CSC for
+/// the generic path (`T`) or the fastsparse f64 path, plus dense products.
+const CrossCheck = struct {
+    const C64 = @import("complex.zig").Complex(f64);
+    const nmax = 24;
+
+    fn scalar(comptime T: type, re: f64, im: f64) T {
+        if (comptime T == C64 or T == @import("complex.zig").Complex(f32)) {
+            return .{ .re = @floatCast(re), .im = @floatCast(im) };
+        }
+        return @floatCast(re);
+    }
+
+    fn parts(comptime T: type, z: T) [2]f64 {
+        if (comptime @typeInfo(T) == .float) return .{ z, 0 };
+        return .{ z.re, z.im };
+    }
+
+    /// CSC of the dense matrix; `lower` keeps only rows >= column.
+    fn csc(comptime T: type, allocator: std.mem.Allocator, m: usize, n: usize, re: []const f64, im: []const f64, lower: bool) !SparseMatrix(T) {
+        var nnz: usize = 0;
+        for (0..n) |c| for (0..m) |r| {
+            if ((re[r + c * m] != 0 or im[r + c * m] != 0) and (!lower or r >= c)) nnz += 1;
+        };
+        const cp = try allocator.alloc(usize, n + 1);
+        errdefer allocator.free(cp);
+        const rv = try allocator.alloc(usize, nnz);
+        errdefer allocator.free(rv);
+        const xv = try allocator.alloc(T, nnz);
+        var k: usize = 0;
+        cp[0] = 0;
+        for (0..n) |c| {
+            for (0..m) |r| {
+                if ((re[r + c * m] != 0 or im[r + c * m] != 0) and (!lower or r >= c)) {
+                    rv[k] = r;
+                    xv[k] = scalar(T, re[r + c * m], im[r + c * m]);
+                    k += 1;
+                }
+            }
+            cp[c + 1] = k;
+        }
+        return .{ .rows = m, .cols = n, .colptr = cp, .rowval = rv, .nzval = xv };
+    }
+
+    /// Real `2m×2n` embedding [Re -Im; Im Re] of a complex matrix.
+    fn embed(m: usize, n: usize, re: []const f64, im: []const f64, out: []f64) void {
+        const mm = 2 * m;
+        for (0..n) |c| for (0..m) |r| {
+            const a = re[r + c * m];
+            const b = im[r + c * m];
+            out[r + c * mm] = a;
+            out[(r + m) + c * mm] = b;
+            out[r + (c + n) * mm] = -b;
+            out[(r + m) + (c + n) * mm] = a;
+        };
+    }
+
+    /// Reference f64 solve: the fastsparse backend of the C ABI when libc is
+    /// linked (`zig test -lc`), else the generic f64 path (the complex
+    /// results are then still checked against their real embedding).
+    fn refSolve(comptime kind: enum { lu, chol, ldlt, qr }, a: *const SparseMatrix(f64), b: []const f64, x: []f64) !void {
+        if (comptime builtin.link_libc) {
+            const fastapi = @import("fastsparse/api.zig");
+            const fa = std.heap.c_allocator;
+            const v: fastapi.View = .{ .rows = a.rows, .cols = a.cols, .colptr = a.colptr, .rowval = a.rowval, .nzval = a.nzval };
+            var f = try switch (kind) {
+                .lu => fastapi.lu(fa, v),
+                .chol => fastapi.cholesky(fa, v, true),
+                .ldlt => fastapi.ldlt(fa, v),
+                .qr => fastapi.qr(fa, v),
+            };
+            defer f.deinit();
+            try f.solve(b, x);
+        } else {
+            const allocator = testing.allocator;
+            switch (kind) {
+                .lu => {
+                    var f = try luFactor(f64, .zero, allocator, a.view());
+                    defer f.deinit(allocator);
+                    try luSolve(f64, .zero, &f, b, x);
+                },
+                .chol, .ldlt => {
+                    @memcpy(x, b);
+                    if (kind == .chol) {
+                        var f = try choleskyFactor(f64, .zero, allocator, a.view(), true);
+                        defer f.deinit(allocator);
+                        try f.solve(x);
+                    } else {
+                        var f = try ldltFactor(f64, .zero, allocator, a.view());
+                        defer f.deinit(allocator);
+                        try f.solve(x);
+                    }
+                },
+                .qr => {
+                    var f = try qrFactor(f64, .zero, allocator, a.view());
+                    defer f.deinit(allocator);
+                    try f.solve(allocator, b, x);
+                },
+            }
+        }
+    }
+
+    /// Random sparse dense-stored matrix with `density` fill.
+    fn random(rnd: std.Random, m: usize, n: usize, density: f64, re: []f64, im: []f64, complex: bool) void {
+        for (0..m * n) |k| {
+            re[k] = 0;
+            im[k] = 0;
+            if (rnd.float(f64) < density) {
+                re[k] = rnd.float(f64) * 2 - 1;
+                if (complex) im[k] = rnd.float(f64) * 2 - 1;
+            }
+        }
+    }
+
+    /// out = Aᴴ·A + shift·I (`n×n`, from the `m×n` complex A).
+    fn gram(m: usize, n: usize, re: []const f64, im: []const f64, shift: f64, ore: []f64, oim: []f64) void {
+        for (0..n) |i| for (0..n) |j| {
+            var sr: f64 = 0;
+            var si: f64 = 0;
+            for (0..m) |r| {
+                // conj(A[r,i]) * A[r,j]
+                const ar = re[r + i * m];
+                const ai = -im[r + i * m];
+                sr += ar * re[r + j * m] - ai * im[r + j * m];
+                si += ar * im[r + j * m] + ai * re[r + j * m];
+            }
+            ore[i + j * n] = sr + (if (i == j) shift else 0);
+            oim[i + j * n] = si;
+        };
+    }
+
+    /// max |A·x - b| for the dense complex `m×n` A.
+    fn residual(comptime T: type, m: usize, n: usize, re: []const f64, im: []const f64, x: []const T, b: []const T) f64 {
+        var worst: f64 = 0;
+        for (0..m) |r| {
+            var sr: f64 = 0;
+            var si: f64 = 0;
+            for (0..n) |c| {
+                const xv = parts(T, x[c]);
+                sr += re[r + c * m] * xv[0] - im[r + c * m] * xv[1];
+                si += re[r + c * m] * xv[1] + im[r + c * m] * xv[0];
+            }
+            const bv = parts(T, b[r]);
+            worst = @max(worst, @max(@abs(sr - bv[0]), @abs(si - bv[1])));
+        }
+        return worst;
+    }
+};
+
+test "sparse generic path: f64/f32/complex agree with the f64 reference and the real embedding" {
+    const C64 = CrossCheck.C64;
+    const C32 = @import("complex.zig").Complex(f32);
+    const allocator = testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0xc0ffee);
+    const rnd = prng.random();
+    const nm = CrossCheck.nmax;
+    var re: [4 * nm * nm]f64 = undefined;
+    var im: [4 * nm * nm]f64 = undefined;
+    var are: [4 * nm * nm]f64 = undefined;
+    var aim: [4 * nm * nm]f64 = undefined;
+    var emb: [4 * nm * nm]f64 = undefined;
+    const zeros: [4 * nm * nm]f64 = @splat(0);
+    var trial: usize = 0;
+    while (trial < 40) : (trial += 1) {
+        const n = rnd.intRangeAtMost(usize, 1, nm / 2);
+        const m = n + rnd.intRangeAtMost(usize, 0, 4);
+        // Right-hand sides (complex; the real runs use the real part).
+        var bre: [2 * nm]f64 = undefined;
+        var bim: [2 * nm]f64 = undefined;
+        for (0..2 * nm) |k| {
+            bre[k] = rnd.float(f64) * 2 - 1;
+            bim[k] = rnd.float(f64) * 2 - 1;
+        }
+        var bz: [nm]C64 = undefined;
+        for (0..nm) |k| bz[k] = .{ .re = bre[k], .im = bim[k] };
+        var bemb: [2 * nm]f64 = undefined;
+
+        // ---- LU: unsymmetric, zero diagonal, a hidden permutation keeps it
+        // nonsingular so partial pivoting must leave the diagonal. ----
+        CrossCheck.random(rnd, n, n, 0.3, &are, &aim, true);
+        var perm: [nm]usize = undefined;
+        for (0..n) |k| perm[k] = k;
+        rnd.shuffle(usize, perm[0..n]);
+        for (0..n) |k| {
+            are[perm[k] + k * n] = 3 + rnd.float(f64);
+            if (n > 1 and perm[k] != k) {
+                are[k + k * n] = 0;
+                aim[k + k * n] = 0;
+            }
+        }
+        {
+            var Ar = try CrossCheck.csc(f64, allocator, n, n, &are, &zeros, false);
+            defer Ar.deinit(allocator);
+            var Fg = try luFactor(f64, .zero, allocator, Ar.view());
+            defer Fg.deinit(allocator);
+            var xg: [nm]f64 = undefined;
+            try luSolve(f64, .zero, &Fg, bre[0..n], xg[0..n]);
+            var xf: [nm]f64 = undefined;
+            try CrossCheck.refSolve(.lu, &Ar, bre[0..n], xf[0..n]);
+            for (0..n) |k| try testing.expectApproxEqAbs(xf[k], xg[k], 1e-9 * (1 + @abs(xf[k])));
+            // f32
+            var A32 = try CrossCheck.csc(f32, allocator, n, n, &are, &zeros, false);
+            defer A32.deinit(allocator);
+            var F32 = try luFactor(f32, .zero, allocator, A32.view());
+            defer F32.deinit(allocator);
+            var b32: [nm]f32 = undefined;
+            var x32: [nm]f32 = undefined;
+            for (0..n) |k| b32[k] = @floatCast(bre[k]);
+            try luSolve(f32, .zero, &F32, b32[0..n], x32[0..n]);
+            for (0..n) |k| try testing.expectApproxEqAbs(xf[k], x32[k], 1e-2 * (1 + @abs(xf[k])));
+            // complex: compare with the fast LU of the real embedding
+            var Ac = try CrossCheck.csc(C64, allocator, n, n, &are, &aim, false);
+            defer Ac.deinit(allocator);
+            var Fc = try luFactor(C64, .zero, allocator, Ac.view());
+            defer Fc.deinit(allocator);
+            var xc: [nm]C64 = undefined;
+            try luSolve(C64, .zero, &Fc, bz[0..n], xc[0..n]);
+            CrossCheck.embed(n, n, &are, &aim, &emb);
+            var Ae = try CrossCheck.csc(f64, allocator, 2 * n, 2 * n, &emb, &zeros, false);
+            defer Ae.deinit(allocator);
+            for (0..n) |k| {
+                bemb[k] = bre[k];
+                bemb[k + n] = bim[k];
+            }
+            var xe: [2 * nm]f64 = undefined;
+            try CrossCheck.refSolve(.lu, &Ae, bemb[0 .. 2 * n], xe[0 .. 2 * n]);
+            for (0..n) |k| {
+                try testing.expectApproxEqAbs(xe[k], xc[k].re, 1e-8 * (1 + @abs(xe[k])));
+                try testing.expectApproxEqAbs(xe[k + n], xc[k].im, 1e-8 * (1 + @abs(xe[k + n])));
+            }
+            // complex f32 residual
+            var Ac32 = try CrossCheck.csc(C32, allocator, n, n, &are, &aim, false);
+            defer Ac32.deinit(allocator);
+            var Fc32 = try luFactor(C32, .zero, allocator, Ac32.view());
+            defer Fc32.deinit(allocator);
+            var bz32: [nm]C32 = undefined;
+            var xz32: [nm]C32 = undefined;
+            for (0..n) |k| bz32[k] = .{ .re = @floatCast(bre[k]), .im = @floatCast(bim[k]) };
+            try luSolve(C32, .zero, &Fc32, bz32[0..n], xz32[0..n]);
+            for (0..n) |k| {
+                try testing.expectApproxEqAbs(xc[k].re, xz32[k].re, 1e-2 * (1 + @abs(xc[k].re)));
+                try testing.expectApproxEqAbs(xc[k].im, xz32[k].im, 1e-2 * (1 + @abs(xc[k].im)));
+            }
+        }
+
+        // ---- Cholesky / LDLᴴ on a Hermitian positive definite Aᴴ·A + I, and
+        // unpivoted LDLᴴ on the quasi-definite [H Bᴴ; B -H]. ----
+        CrossCheck.random(rnd, m, n, 0.35, &re, &im, true);
+        var hre: [nm * nm]f64 = undefined;
+        var him: [nm * nm]f64 = undefined;
+        CrossCheck.gram(m, n, &re, &im, 1, &hre, &him);
+        inline for (.{ false, true }) |indefinite| {
+            const nn = if (indefinite) 2 * n else n;
+            if (indefinite) {
+                // [H Bᴴ; B -H] with B = the leading n×n block of the m×n A.
+                for (0..nn * nn) |k| {
+                    are[k] = 0;
+                    aim[k] = 0;
+                }
+                for (0..n) |i| for (0..n) |j| {
+                    are[i + j * nn] = hre[i + j * n];
+                    aim[i + j * nn] = him[i + j * n];
+                    are[(i + n) + (j + n) * nn] = -hre[i + j * n];
+                    aim[(i + n) + (j + n) * nn] = -him[i + j * n];
+                    are[(i + n) + j * nn] = re[i + j * m];
+                    aim[(i + n) + j * nn] = im[i + j * m];
+                    are[j + (i + n) * nn] = re[i + j * m];
+                    aim[j + (i + n) * nn] = -im[i + j * m];
+                };
+            } else {
+                @memcpy(are[0 .. n * n], hre[0 .. n * n]);
+                @memcpy(aim[0 .. n * n], him[0 .. n * n]);
+            }
+            // real part only (symmetric), generic vs fast
+            var Ar = try CrossCheck.csc(f64, allocator, nn, nn, &are, &zeros, true);
+            defer Ar.deinit(allocator);
+            var xf: [2 * nm]f64 = undefined;
+            var xg: [2 * nm]f64 = undefined;
+            if (!indefinite) {
+                try CrossCheck.refSolve(.chol, &Ar, bre[0..nn], xf[0..nn]);
+                var Fg = try choleskyFactor(f64, .zero, allocator, Ar.view(), true);
+                defer Fg.deinit(allocator);
+                @memcpy(xg[0..nn], bre[0..nn]);
+                try Fg.solve(xg[0..nn]);
+                for (0..nn) |k| try testing.expectApproxEqAbs(xf[k], xg[k], 1e-9 * (1 + @abs(xf[k])));
+            }
+            {
+                try CrossCheck.refSolve(.ldlt, &Ar, bre[0..nn], xf[0..nn]);
+                var Fg = try ldltFactor(f64, .zero, allocator, Ar.view());
+                defer Fg.deinit(allocator);
+                @memcpy(xg[0..nn], bre[0..nn]);
+                try Fg.solve(xg[0..nn]);
+                for (0..nn) |k| try testing.expectApproxEqAbs(xf[k], xg[k], 1e-8 * (1 + @abs(xf[k])));
+                var A32 = try CrossCheck.csc(f32, allocator, nn, nn, &are, &zeros, true);
+                defer A32.deinit(allocator);
+                var F32 = try ldltFactor(f32, .zero, allocator, A32.view());
+                defer F32.deinit(allocator);
+                var x32: [2 * nm]f32 = undefined;
+                for (0..nn) |k| x32[k] = @floatCast(bre[k]);
+                try F32.solve(x32[0..nn]);
+                for (0..nn) |k| try testing.expectApproxEqAbs(xf[k], x32[k], 1e-2 * (1 + @abs(xf[k])));
+            }
+            // complex Hermitian: residual against the full matrix and the
+            // fast LDLᵀ of the real symmetric embedding.
+            var Ac = try CrossCheck.csc(C64, allocator, nn, nn, &are, &aim, true);
+            defer Ac.deinit(allocator);
+            CrossCheck.embed(nn, nn, &are, &aim, &emb);
+            var Ae = try CrossCheck.csc(f64, allocator, 2 * nn, 2 * nn, &emb, &zeros, true);
+            defer Ae.deinit(allocator);
+            var bz2: [2 * nm]C64 = undefined;
+            for (0..nn) |k| {
+                bz2[k] = .{ .re = bre[k], .im = bim[k] };
+                bemb[k] = bre[k];
+                bemb[k + nn] = bim[k];
+            }
+            var xe: [4 * nm]f64 = undefined;
+            var bemb2: [4 * nm]f64 = undefined;
+            @memcpy(bemb2[0 .. 2 * nn], bemb[0 .. 2 * nn]);
+            try CrossCheck.refSolve(.ldlt, &Ae, bemb2[0 .. 2 * nn], xe[0 .. 2 * nn]);
+            var xc: [2 * nm]C64 = undefined;
+            inline for (.{ false, true }) |use_chol| {
+                if (!(use_chol and indefinite)) {
+                    @memcpy(xc[0..nn], bz2[0..nn]);
+                    if (use_chol) {
+                        var Fc = try choleskyFactor(C64, .zero, allocator, Ac.view(), true);
+                        defer Fc.deinit(allocator);
+                        try Fc.solve(xc[0..nn]);
+                    } else {
+                        var Fc = try ldltFactor(C64, .zero, allocator, Ac.view());
+                        defer Fc.deinit(allocator);
+                        try Fc.solve(xc[0..nn]);
+                    }
+                    try testing.expect(CrossCheck.residual(C64, nn, nn, &are, &aim, xc[0..nn], bz2[0..nn]) < 1e-9);
+                    for (0..nn) |k| {
+                        try testing.expectApproxEqAbs(xe[k], xc[k].re, 1e-8 * (1 + @abs(xe[k])));
+                        try testing.expectApproxEqAbs(xe[k + nn], xc[k].im, 1e-8 * (1 + @abs(xe[k + nn])));
+                    }
+                }
+            }
+        }
+
+        // ---- QR least squares on the m×n A (m >= n). ----
+        {
+            // Full column rank: add a scaled identity block on top.
+            for (0..n) |k| re[k + k * m] += 4;
+            var Ar = try CrossCheck.csc(f64, allocator, m, n, &re, &zeros, false);
+            defer Ar.deinit(allocator);
+            var xf: [nm]f64 = undefined;
+            try CrossCheck.refSolve(.qr, &Ar, bre[0..m], xf[0..n]);
+            var Fg = try qrFactor(f64, .zero, allocator, Ar.view());
+            defer Fg.deinit(allocator);
+            var xg: [nm]f64 = undefined;
+            try Fg.solve(allocator, bre[0..m], xg[0..n]);
+            for (0..n) |k| try testing.expectApproxEqAbs(xf[k], xg[k], 1e-9 * (1 + @abs(xf[k])));
+            var A32 = try CrossCheck.csc(f32, allocator, m, n, &re, &zeros, false);
+            defer A32.deinit(allocator);
+            var F32 = try qrFactor(f32, .zero, allocator, A32.view());
+            defer F32.deinit(allocator);
+            var b32: [nm]f32 = undefined;
+            var x32: [nm]f32 = undefined;
+            for (0..m) |k| b32[k] = @floatCast(bre[k]);
+            try F32.solve(allocator, b32[0..m], x32[0..n]);
+            for (0..n) |k| try testing.expectApproxEqAbs(xf[k], x32[k], 1e-2 * (1 + @abs(xf[k])));
+            // complex least squares == real least squares of the embedding
+            var Ac = try CrossCheck.csc(C64, allocator, m, n, &re, &im, false);
+            defer Ac.deinit(allocator);
+            var Fc = try qrFactor(C64, .zero, allocator, Ac.view());
+            defer Fc.deinit(allocator);
+            var bzm: [nm]C64 = undefined;
+            for (0..m) |k| bzm[k] = .{ .re = bre[k], .im = bim[k] };
+            var xc: [nm]C64 = undefined;
+            try Fc.solve(allocator, bzm[0..m], xc[0..n]);
+            CrossCheck.embed(m, n, &re, &im, &emb);
+            var Ae = try CrossCheck.csc(f64, allocator, 2 * m, 2 * n, &emb, &zeros, false);
+            defer Ae.deinit(allocator);
+            for (0..m) |k| {
+                bemb[k] = bre[k];
+                bemb[k + m] = bim[k];
+            }
+            var xe: [2 * nm]f64 = undefined;
+            try CrossCheck.refSolve(.qr, &Ae, bemb[0 .. 2 * m], xe[0 .. 2 * n]);
+            for (0..n) |k| {
+                try testing.expectApproxEqAbs(xe[k], xc[k].re, 1e-8 * (1 + @abs(xe[k])));
+                try testing.expectApproxEqAbs(xe[k + n], xc[k].im, 1e-8 * (1 + @abs(xe[k + n])));
+            }
+        }
+    }
 }

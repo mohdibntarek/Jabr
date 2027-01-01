@@ -322,7 +322,7 @@ Base.Matrix(F::WideQrFactor) = _reconstruct(F)
 # In-place solves of the rectangular factors (as the dense `ldiv!`): the
 # solution overwrites `B` when it fits (`Aᴴ` of an LQ factor is tall), and a
 # wide system's minimum-norm solution, longer than `B`, throws.
-for FT in (:WideQrFactor, :LqFactor, :(SparseAdjointFactor{<:Any,<:LqFactor}))
+for FT in (:WideQrFactor, :LqFactor, :(_SparseAdjOrTrans{<:Any,<:LqFactor}))
     @eval function ldiv!(F::$FT, B::AbstractVecOrMat; parallel=:auto)
         return _ldiv_into!(B, _rect_solve(F, B; parallel=parallel))
     end

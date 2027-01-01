@@ -32,8 +32,8 @@ public final class SparseMatrix {
      * ABI layout: {@code colptr} and {@code rowval} hold {@code size_t}
      * (64-bit) indices and {@code values} holds doubles. libjabr reads the
      * segments in place (zero copy); they must stay alive and unmodified while
-     * the matrix is used. Non-canonical input throws as for the array
-     * constructor.
+     * the matrix is used. Unsorted or duplicate row indices throw
+     * {@link IllegalArgumentException}; use {@link #canonicalize} instead.
      */
     public SparseMatrix(int rows, int cols, MemorySegment colptr, MemorySegment rowval, MemorySegment values) {
         if (colptr == null || rowval == null || values == null) {
