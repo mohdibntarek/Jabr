@@ -1,10 +1,10 @@
 # Jabr documentation
 
 Jabr covers row- and column-major matrices, structured and packed storage,
-BLAS levels 1–3, dense factorizations, and Julia `LinearAlgebra`-style and
-NumPy-style APIs. Its Julia and Zig kernels are independent of host BLAS and
-LAPACK libraries, and the [C ABI](capi.md) (`libjabr`) exposes the Zig kernels
-to other languages.
+BLAS levels 1–3, dense and sparse factorizations, eigen/SVD decompositions,
+and Julia `LinearAlgebra`-style and NumPy-style APIs. Its Julia and Zig kernels
+are independent of host BLAS and LAPACK libraries, and the [C ABI](capi.md)
+(`libjabr`) exposes the Zig kernels to other languages.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
@@ -31,8 +31,9 @@ Learn the core API:
 - [Operations and Julia `LinearAlgebra`](julia/operations.md): `*`, `\`, `/`,
   in-place updates, backend and thread selection, and optional Julia
   `LinearAlgebra` integration.
-- [Dense factorizations](julia/factorizations.md): Cholesky, LDLᵀ, LU, QR and
-  LQ factors, solves, and reconstruction.
+- [Dense and sparse factorizations](julia/factorizations.md): dense Cholesky,
+  LDLᵀ, LU, QR, LQ and eigen/SVD, plus sparse CSC Cholesky, LDLᵀ, LU/KLU, QR
+  and LQ factors, solves, and reconstruction.
 - [Full Julia example](julia/examples.md): one complete runnable program.
 
 Reference:
@@ -57,8 +58,9 @@ Learn the core API:
   types, zero-copy views, vectors, and packed matrices.
 - [Operations](zig/operations.md): `mul`, `ldiv`, `mulVec`, rank updates, and
   the BLAS-named functions.
-- [Dense factorizations](zig/factorizations.md): Cholesky, LDLᵀ, LU, QR and
-  LQ on strided descriptors.
+- [Dense and sparse factorizations](zig/factorizations.md): Cholesky, LDLᵀ,
+  LU, QR and LQ on strided descriptors, plus comptime-generic sparse CSC
+  factorizations in `jabr.sparse`.
 - [Full Zig example](zig/examples.md): one complete runnable program.
 
 Reference:

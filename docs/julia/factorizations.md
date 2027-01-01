@@ -227,3 +227,43 @@ and their complex counterparts, plus bitstype custom floats); non-bitstype
 scalars such as `BigFloat` raise an `ArgumentError`. The Zig backend uses
 built-in floats/complex types directly and supports the Zig factorization
 scalar protocol for other scalar types.
+
+## Sparse factorizations
+
+`Jabr.SparseMatrixCSC` is a self-contained compressed-sparse-column matrix type
+(no `SparseArrays` dependency). Sparse direct factorizations reuse the same
+entry points as dense factorizations (`Jabr.cholesky`, `Jabr.ldlt`, `Jabr.lu`,
+`Jabr.klu`/`:klu`, `Jabr.qr`, `Jabr.lq`) on sparse inputs and keep the same
+pivot/permutation conventions and `\`, `Jabr.ldiv!`, `Jabr.solve!` solve API.
+
+```julia
+using Jabr
+A = Jabr.SparseMatrixCSC([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
+F = Jabr.cholesky(A; ordering = :amd)        # or method=:simplicial/:supernodal...
+x = F \ [1.0, 2.0, 3.0]
+# Symbolic reuse and refactorization
+an = Jabr.analyze(A; ordering = :amd)
+F2 = Jabr.factorize(an, A)
+R = Jabr.Refactorization(A; method = :lu)
+```
+
+Sparse Cholesky, LDLᵀ (simplicial, Bunch–Kaufman, supernodal), LU/KLU
+(Gilbert–Peierls, right-looking, supernodal, multifrontal, dense), QR
+(simplicial, supernodal, multifrontal, dense, rank-revealing pivoting) and LQ
+(including wide matrices) are implemented purely on Jabr's Julia kernels and
+dense factorization primitives — no host BLAS/LAPACK calls are made. Orderings
+include `:natural`, AMD, COLAMD, nested dissection, geometric nested dissection
+and explicit permutations (`perm = p`, `p[new] = old`). All scalar types
+supported by the Julia kernels (`Float32`, `Float64`, complex types,
+`BigFloat`, `Float16`, custom scalars) work on sparse inputs. Scratch blocks
+reuse a task-local arena so repeated supernodal/multifrontal factorizations do
+not pay repeated allocation costs. The `LinearAlgebra` extension forwards
+`cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul!`, `rank`, and symmetric/Hermitian
+wrappers to the sparse implementations, and `det`/`logdet`/`logabsdet` for the
+square (LU, KLU, Cholesky, LDLᵀ) factors.
+
+`cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
+a matrix storing only one triangle is mirrored, a matrix storing both triangles
+must be Hermitian (otherwise an `ArgumentError` is thrown), and
+`Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)` select the triangle to use.
+Complex symmetric (non-Hermitian) views are rejected with an `ArgumentError`.

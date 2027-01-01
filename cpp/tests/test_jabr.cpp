@@ -1,5 +1,6 @@
 #include <jabr/jabr.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <iostream>
@@ -7,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 using namespace jabr;
 
@@ -251,6 +254,232 @@ static void testFactorizations() {
         singular = e.is_singular();
     }
     check(singular, "singular LU error");
+}
+
+static double max_residual(const MatrixF64& a, const VectorF64& x, const VectorF64& b) {
+    double worst = 0.0;
+    for (MatrixF64::Index i = 0; i < a.rows(); ++i) {
+        double sum = 0.0;
+        for (MatrixF64::Index j = 0; j < a.cols(); ++j)
+            sum += a(i, j) * x(j);
+        worst = std::max(worst, std::abs(sum - b(i)));
+    }
+    return worst;
+}
+
+static void testSparse() {
+    using Triplet = std::tuple<std::size_t, std::size_t, double>;
+    SparseMatrixF64 A = SparseMatrixF64::from_triplets(4, 4,
+                                                       std::vector<Triplet>{{0, 0, 4.0},
+                                                                            {1, 0, 1.0},
+                                                                            {0, 1, 1.0},
+                                                                            {1, 1, 4.0},
+                                                                            {2, 1, 1.0},
+                                                                            {1, 2, 1.0},
+                                                                            {2, 2, 4.0},
+                                                                            {3, 2, 1.0},
+                                                                            {2, 3, 1.0},
+                                                                            {3, 3, 4.0}});
+    check(A.rows() == 4 && A.cols() == 4, "sparse shape");
+    check(A.nnz() == 10, "sparse nnz");
+    check(A.colptr() == (std::vector<std::size_t>{0, 2, 5, 8, 10}), "sparse colptr");
+    check(A.rowval() == (std::vector<std::size_t>{0, 1, 0, 1, 2, 1, 2, 3, 2, 3}), "sparse rowval");
+    MatrixF64 dense = A.to_dense();
+    check(approx(dense(1, 2), 1.0) && approx(dense(3, 3), 4.0), "sparse to dense");
+
+    SparseMatrixF64 dup = SparseMatrixF64::from_triplets(2, 2, std::vector<std::size_t>{0, 0, 1},
+                                                         std::vector<std::size_t>{0, 0, 1},
+                                                         std::vector<double>{1.0, 2.0, 3.0});
+    check(dup.nnz() == 2 && approx(dup.nzval()[0], 3.0), "sparse duplicate triplets");
+    SparseMatrixF64 fromDense = SparseMatrixF64::from_dense(tridiag(4));
+    check(fromDense.nnz() == 10 && approx(fromDense.to_dense()(2, 1), 1.0), "sparse from dense");
+
+    auto expect_error = [](auto&& fn, Status status, const char* message) {
+        bool threw = false;
+        try {
+            fn();
+        } catch (const Error& e) {
+            threw = e.status() == status;
+        }
+        check(threw, message);
+    };
+
+    expect_error(
+        [&] {
+            (void)SparseMatrixF64::from_triplets(2, 2, std::vector<std::size_t>{2},
+                                                 std::vector<std::size_t>{0},
+                                                 std::vector<double>{1.0});
+        },
+        Status::InvalidArgument, "sparse triplet row out of range");
+    expect_error(
+        [&] {
+            (void)SparseMatrixF64(2, 1, std::vector<std::size_t>{0, 2},
+                                  std::vector<std::size_t>{1, 0}, std::vector<double>{1.0, 1.0});
+        },
+        Status::InvalidArgument, "sparse unsorted row indices");
+    expect_error(
+        [&] {
+            (void)SparseMatrixF64(2, 2, std::vector<std::size_t>{0, 1}, std::vector<std::size_t>{0},
+                                  std::vector<double>{1.0});
+        },
+        Status::DimensionMismatch, "sparse colptr length");
+    expect_error(
+        [&] {
+            (void)SparseMatrixF64(1, 1, std::vector<std::size_t>{0, 1}, std::vector<std::size_t>{1},
+                                  std::vector<double>{1.0});
+        },
+        Status::InvalidArgument, "sparse row out of range");
+    expect_error(
+        [&] {
+            (void)SparseMatrixF64(2, 2, std::vector<std::size_t>{0, 2, 1},
+                                  std::vector<std::size_t>{0, 1}, std::vector<double>{1.0, 1.0});
+        },
+        Status::InvalidArgument, "sparse nonmonotonic colptr");
+    expect_error(
+        [&] {
+            (void)SparseMatrixF64(2, 1, std::vector<std::size_t>{0, 1}, std::vector<std::size_t>{},
+                                  std::vector<double>{1.0});
+        },
+        Status::DimensionMismatch, "sparse rowval/nzval length");
+
+    VectorF64 b = {1, 2, 3, 4};
+    VectorF64 b2 = {4, 3, 2, 1};
+    MatrixF64 rhs = {{1, 4}, {2, 3}, {3, 2}, {4, 1}};
+
+    {
+        SparseCholeskyFactor<double> chol(A);
+        check(chol.success() && chol.info() == 0, "sparse cholesky metadata");
+        check(chol.rows() == 4 && chol.cols() == 4 && chol.valid(), "sparse cholesky dims");
+        VectorF64 x = chol.solve(b);
+        check(x.size() == 4 && max_residual(dense, x, b) < 1e-10, "sparse cholesky solve");
+        VectorF64 x2 = chol.solve(b2);
+        check(max_residual(dense, x2, b2) < 1e-10, "sparse cholesky repeated solve");
+        check(max_residual(dense, x, b) < 1e-10, "sparse cholesky solve unchanged");
+        MatrixF64 msol = chol.solve(rhs);
+        check(msol.rows() == 4 && msol.cols() == 2, "sparse cholesky matrix rhs shape");
+        VectorF64 col0 = {msol(0, 0), msol(1, 0), msol(2, 0), msol(3, 0)};
+        VectorF64 col1 = {msol(0, 1), msol(1, 1), msol(2, 1), msol(3, 1)};
+        check(max_residual(dense, col0, b) < 1e-10, "sparse cholesky matrix rhs col0");
+        check(max_residual(dense, col1, b2) < 1e-10, "sparse cholesky matrix rhs col1");
+        expect_error([&] { (void)chol.solve(VectorF64{1, 2, 3}); }, Status::DimensionMismatch,
+                     "sparse cholesky wrong rhs length");
+        expect_error([&] { (void)chol.solve(MatrixF64::zeros(3, 1)); }, Status::DimensionMismatch,
+                     "sparse cholesky wrong rhs rows");
+        chol.close();
+        check(!chol.valid(), "sparse cholesky closed");
+        expect_error([&] { (void)chol.solve(b); }, Status::InvalidArgument,
+                     "sparse cholesky solve after close");
+    }
+
+    {
+        SparseLDLTFactor<double> ldlt(A);
+        check(ldlt.success() && ldlt.info() == 0, "sparse ldlt metadata");
+        VectorF64 x = ldlt.solve(b);
+        check(max_residual(dense, x, b) < 1e-10, "sparse ldlt solve");
+        VectorF64 x2 = ldlt.solve(b2);
+        check(max_residual(dense, x2, b2) < 1e-10, "sparse ldlt repeated solve");
+        MatrixF64 msol = ldlt.solve(rhs);
+        check(msol.rows() == 4 && msol.cols() == 2, "sparse ldlt matrix rhs shape");
+        VectorF64 col1 = {msol(0, 1), msol(1, 1), msol(2, 1), msol(3, 1)};
+        check(max_residual(dense, col1, b2) < 1e-10, "sparse ldlt matrix rhs");
+    }
+
+    {
+        SparseLUFactor<double> lu(A);
+        check(lu.success() && lu.info() == 0, "sparse lu metadata");
+        VectorF64 x = lu.solve(b);
+        check(max_residual(dense, x, b) < 1e-10, "sparse lu solve");
+        VectorF64 x2 = lu.solve(b2);
+        check(max_residual(dense, x2, b2) < 1e-10, "sparse lu repeated solve");
+        MatrixF64 msol = lu.solve(rhs);
+        check(msol.rows() == 4 && msol.cols() == 2 && approx(msol(0, 1), x2(0)),
+              "sparse lu matrix rhs");
+    }
+
+    {
+        SparseLUFactor<double> lu(A);
+        SparseLUFactor<double> moved(std::move(lu));
+        check(!lu.valid() && moved.valid(), "sparse factor move constructor");
+        VectorF64 x = moved.solve(b);
+        check(max_residual(dense, x, b) < 1e-10, "sparse factor moved solve");
+        expect_error([&] { (void)lu.solve(b); }, Status::InvalidArgument,
+                     "sparse moved-from solve");
+        SparseLUFactor<double> assigned(A);
+        assigned = std::move(moved);
+        check(!moved.valid() && assigned.valid(), "sparse factor move assignment");
+        VectorF64 x2 = assigned.solve(b2);
+        check(max_residual(dense, x2, b2) < 1e-10, "sparse factor move assigned solve");
+    }
+
+    {
+        MatrixF64 tall = {{1, 0}, {1, 1}, {1, 2}, {1, 3}};
+        SparseMatrixF64 st = SparseMatrixF64::from_dense(tall);
+        SparseQRFactor<double> qr(st);
+        check(qr.success() && qr.info() == 0 && qr.rows() == 4 && qr.cols() == 2,
+              "sparse qr metadata");
+        VectorF64 qb = {1, 2, 3, 4};
+        VectorF64 qx = qr.solve(qb);
+        check(qx.size() == 2 && approx(qx(0), 1.0) && approx(qx(1), 1.0),
+              "sparse qr least squares");
+        VectorF64 qb2 = {1, 1, 1, 1};
+        VectorF64 qx2 = qr.solve(qb2);
+        check(approx(qx2(0), 1.0) && approx(qx2(1), 0.0), "sparse qr repeated solve");
+        MatrixF64 qrhs = {{1}, {2}, {3}, {4}};
+        MatrixF64 qm = qr.solve(qrhs);
+        check(qm.rows() == 2 && qm.cols() == 1 && approx(qm(0, 0), 1.0) && approx(qm(1, 0), 1.0),
+              "sparse qr matrix rhs");
+        expect_error([&] { (void)qr.solve(VectorF64{1, 2, 3}); }, Status::DimensionMismatch,
+                     "sparse qr wrong rhs length");
+    }
+
+    SparseMatrixF64 nonSpd = SparseMatrixF64::from_dense(MatrixF64{{1, 2}, {2, 1}});
+    expect_error([&] { (void)SparseCholeskyFactor<double>(nonSpd); }, Status::NotPositiveDefinite,
+                 "sparse cholesky not positive definite");
+    SparseMatrixF64 singular = SparseMatrixF64::from_dense(MatrixF64{{1, 2}, {2, 4}});
+    expect_error([&] { (void)SparseLDLTFactor<double>(singular); }, Status::Singular,
+                 "sparse ldlt singular");
+    expect_error([&] { (void)SparseLUFactor<double>(singular); }, Status::Singular,
+                 "sparse lu singular");
+    SparseMatrixF64 wide = SparseMatrixF64::from_dense(MatrixF64{{1, 2, 3}, {4, 5, 6}});
+    expect_error([&] { (void)SparseQRFactor<double>(wide); }, Status::DimensionMismatch,
+                 "sparse qr wide rejected");
+    expect_error([&] { (void)SparseLUFactor<double>(wide); }, Status::DimensionMismatch,
+                 "sparse lu non-square rejected");
+
+    if (has_type("c64")) {
+        using C = std::complex<double>;
+        Matrix<C> hdense = {{C(4, 0), C(1, 1)}, {C(1, -1), C(4, 0)}};
+        SparseMatrix<C> h = SparseMatrix<C>::from_dense(hdense);
+        Vector<C> cb = {C(1, 2), C(3, -1)};
+        {
+            SparseCholeskyFactor<C> chol(h);
+            Vector<C> x = chol.solve(cb);
+            Vector<C> r = hdense * x;
+            for (int i = 0; i < 2; ++i)
+                check(std::abs(r(i) - cb(i)) < 1e-10, "complex sparse cholesky");
+        }
+        {
+            SparseLDLTFactor<C> ldlt(h);
+            Vector<C> x = ldlt.solve(cb);
+            Vector<C> r = hdense * x;
+            for (int i = 0; i < 2; ++i)
+                check(std::abs(r(i) - cb(i)) < 1e-10, "complex sparse ldlt");
+        }
+        {
+            SparseLUFactor<C> lu(h);
+            Vector<C> x = lu.solve(cb);
+            Vector<C> r = hdense * x;
+            for (int i = 0; i < 2; ++i)
+                check(std::abs(r(i) - cb(i)) < 1e-10, "complex sparse lu");
+        }
+        {
+            SparseQRFactor<C> qr(h);
+            Vector<C> x = qr.solve(cb);
+            Vector<C> r = hdense * x;
+            for (int i = 0; i < 2; ++i)
+                check(std::abs(r(i) - cb(i)) < 1e-10, "complex sparse qr");
+        }
+    }
 }
 
 static void testComplex() {
@@ -516,6 +745,7 @@ int main() {
         testInfo();
         testMatrixAndBlas();
         testFactorizations();
+        testSparse();
         testNumpyApi();
         testSpectral();
         testComplex();

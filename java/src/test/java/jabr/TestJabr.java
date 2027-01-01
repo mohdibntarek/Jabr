@@ -169,6 +169,146 @@ public final class TestJabr {
                 aliasRejected = true;
             }
             check(aliasRejected, "gemm rejects an output aliasing an input");
+            // Sparse direct factorizations.
+            SparseMatrix spdS = new SparseMatrix(3, 3,
+                    new int[] {0, 2, 5, 7},
+                    new int[] {0, 1, 0, 1, 2, 1, 2},
+                    new double[] {4, 1, 1, 4, 1, 1, 4});
+            check(spdS.rows() == 3 && spdS.cols() == 3 && spdS.nnz() == 7, "sparse shape");
+            check(spdS.get(1, 2) == 1.0 && spdS.get(2, 0) == 0.0, "sparse get");
+            Matrix spdSD = spdS.toDense();
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    check(spdSD.get(i, j) == spd.get(i, j), "sparse toDense");
+            check(SparseMatrix.fromDense(spd).nnz() == 7, "sparse fromDense");
+            check(SparseMatrix.fromDense(spd).toDense().get(0, 0) == 4.0, "sparse fromDense value");
+            try {
+                new SparseMatrix(3, 3, new int[] {1, 2, 5, 7},
+                        new int[] {0, 1, 0, 1, 2, 1, 2},
+                        new double[] {4, 1, 1, 4, 1, 1, 4});
+                check(false, "sparse bad colptr[0] should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("colptr"), "sparse bad colptr message");
+            }
+            try {
+                new SparseMatrix(3, 3, new int[] {0, 2, 5, 7},
+                        new int[] {1, 0, 0, 1, 2, 1, 2},
+                        new double[] {4, 1, 1, 4, 1, 1, 4});
+                check(false, "sparse unsorted rowval should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("sorted"), "sparse unsorted message");
+            }
+            try {
+                new SparseMatrix(3, 3, new int[] {0, 2, 5, 5},
+                        new int[] {0, 1, 0, 1, 2, 1},
+                        new double[] {4, 1, 1, 4, 1, 1});
+                check(false, "sparse bad nnz should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("nnz"), "sparse bad nnz message");
+            }
+
+            Matrix rhsMulti = Matrix.array(new double[][] {{1, 2}, {2, 4}, {3, 6}});
+            double[] cholSolRef;
+            try (SparseCholeskyFactor sc = new SparseCholeskyFactor(spdS)) {
+                check(sc.success() && sc.info() == 0, "sparse cholesky info");
+                check(sc.rows() == 3 && sc.cols() == 3, "sparse cholesky shape");
+                double[] scSol = sc.solve(rhs);
+                cholSolRef = scSol;
+                check(Math.abs(4 * scSol[0] + scSol[1] - 1) < 1e-10
+                        && Math.abs(scSol[0] + 4 * scSol[1] + scSol[2] - 2) < 1e-10
+                        && Math.abs(scSol[1] + 4 * scSol[2] - 3) < 1e-10, "sparse cholesky solve");
+                Matrix scM = sc.solve(rhsMulti);
+                check(scM.rows() == 3 && scM.cols() == 2, "sparse cholesky matrix shape");
+                for (int i = 0; i < 3; ++i) {
+                    check(Math.abs(scM.get(i, 0) - scSol[i]) < 1e-10, "sparse cholesky matrix col 0");
+                    check(Math.abs(scM.get(i, 1) - 2 * scSol[i]) < 1e-10, "sparse cholesky matrix col 1");
+                }
+                double[][] scArr = sc.solve(new double[][] {{1, 2}, {2, 4}, {3, 6}});
+                check(scArr.length == 3 && scArr[0].length == 2, "sparse cholesky array shape");
+                check(Math.abs(scArr[1][1] - 2 * scSol[1]) < 1e-10, "sparse cholesky array value");
+            }
+            SparseCholeskyFactor closedFactor = new SparseCholeskyFactor(spdS);
+            closedFactor.close();
+            closedFactor.close();
+            closedFactor.destroy();
+            try {
+                closedFactor.solve(rhs);
+                check(false, "sparse factor after close should throw");
+            } catch (JabrException e) {
+                check(e.getMessage().contains("closed"), "sparse closed message");
+            }
+
+            try (SparseLDLTFactor sl = new SparseLDLTFactor(spdS)) {
+                check(sl.success() && sl.info() == 0, "sparse ldlt info");
+                double[] s = sl.solve(rhs);
+                for (int i = 0; i < 3; ++i)
+                    check(Math.abs(s[i] - cholSolRef[i]) < 1e-10, "sparse ldlt solve");
+                Matrix sm = sl.solve(rhsMulti);
+                for (int i = 0; i < 3; ++i)
+                    check(Math.abs(sm.get(i, 1) - 2 * s[i]) < 1e-10, "sparse ldlt matrix solve");
+            }
+            try (SparseLUFactor su = new SparseLUFactor(spdS)) {
+                check(su.success() && su.info() == 0, "sparse lu info");
+                double[] s = su.solve(rhs);
+                for (int i = 0; i < 3; ++i)
+                    check(Math.abs(s[i] - cholSolRef[i]) < 1e-10, "sparse lu solve");
+                Matrix sm = su.solve(rhsMulti);
+                double[][] luArray = su.solve(rhsMulti.toArray());
+                for (int i = 0; i < 3; ++i) {
+                    check(Math.abs(sm.get(i, 0) - s[i]) < 1e-10, "sparse lu matrix solve");
+                    check(Math.abs(luArray[i][1] - 2 * s[i]) < 1e-10, "sparse lu array solve");
+                }
+            }
+
+            SparseMatrix tallS = new SparseMatrix(4, 2,
+                    new int[] {0, 4, 7},
+                    new int[] {0, 1, 2, 3, 1, 2, 3},
+                    new double[] {1, 1, 1, 1, 1, 2, 3});
+            try (SparseQRFactor sq = new SparseQRFactor(tallS)) {
+                check(sq.success() && sq.info() == 0, "sparse qr info");
+                check(sq.rows() == 4 && sq.cols() == 2, "sparse qr shape");
+                double[] s = sq.solve(new double[] {1, 2, 3, 4});
+                check(Math.abs(s[0] - 1) < 1e-10 && Math.abs(s[1] - 1) < 1e-10, "sparse qr solve");
+                Matrix qb = Matrix.array(new double[][] {{1, 2}, {2, 4}, {3, 6}, {4, 8}});
+                Matrix qm = sq.solve(qb);
+                check(qm.rows() == 2 && qm.cols() == 2, "sparse qr matrix shape");
+                check(Math.abs(qm.get(0, 1) - 2) < 1e-10 && Math.abs(qm.get(1, 1) - 2) < 1e-10,
+                        "sparse qr matrix solve");
+                double[][] qa = sq.solve(qb.toArray());
+                check(qa.length == 2 && qa[1].length == 2, "sparse qr array shape");
+                check(Math.abs(qa[0][1] - 2) < 1e-10, "sparse qr array solve");
+            }
+
+            try (Workspace sws = new Workspace(1);
+                 SparseCholeskyFactor swc = sws.sparseCholesky(spdS);
+                 SparseLDLTFactor swl = sws.sparseLdlt(spdS);
+                 SparseLUFactor swu = sws.sparseLu(spdS);
+                 SparseQRFactor swq = sws.sparseQr(tallS)) {
+                check(Math.abs(swc.solve(rhs)[0] - cholSolRef[0]) < 1e-10, "ws sparse cholesky");
+                check(Math.abs(swl.solve(rhs)[1] - cholSolRef[1]) < 1e-10, "ws sparse ldlt");
+                check(Math.abs(swu.solve(rhs)[2] - cholSolRef[2]) < 1e-10, "ws sparse lu");
+                check(Math.abs(swq.solve(new double[] {1, 2, 3, 4})[0] - 1) < 1e-10,
+                        "ws sparse qr");
+            }
+
+            SparseMatrix indefinite = new SparseMatrix(2, 2,
+                    new int[] {0, 2, 4},
+                    new int[] {0, 1, 0, 1},
+                    new double[] {1, 2, 2, 1});
+            try {
+                new SparseCholeskyFactor(indefinite);
+                check(false, "sparse cholesky non-PD should throw");
+            } catch (JabrException e) {
+                check(e.status == 6 && e.isNotPositiveDefinite(), "sparse cholesky non-PD status");
+            }
+            SparseMatrix rect = new SparseMatrix(2, 3, new int[] {0, 1, 2, 3},
+                    new int[] {0, 1, 0}, new double[] {1, 1, 1});
+            try {
+                new SparseLUFactor(rect);
+                check(false, "sparse LU non-square should throw");
+            } catch (JabrException e) {
+                check(e.status == 2, "sparse LU non-square status");
+            }
             System.out.println("All Java tests passed.");
         } finally {
             ws.close();

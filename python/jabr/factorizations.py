@@ -1,4 +1,4 @@
-"""Dense factorizations backed by the Zig ``libjabr`` kernels.
+"""Dense and sparse factorizations backed by the Zig ``libjabr`` kernels.
 
 Factor constructors mirror the Zig/Julia API::
 
@@ -9,26 +9,36 @@ Factor constructors mirror the Zig/Julia API::
     A2 = F.reconstruct()
     d = F.det()
 
+Sparse CSC inputs (SciPy sparse matrices/arrays, :class:`jabr.SparseCSC`, or a
+dense matrix) are supported by ``SparseCholeskyFactor``,
+``SparseLDLTFactor``, ``SparseLUFactor`` and ``SparseQRFactor``; these own an
+opaque C handle and provide ``solve``/``ldiv``, context-manager cleanup and
+``close()``.
+
 All user-facing arrays are row-major (C-contiguous), all permutation/pivot
-arrays are 0-based, and factor solves use the Zig TRSM kernels.
+arrays are 0-based, and dense factor solves use the Zig TRSM kernels.
 """
 
 from __future__ import annotations
+
+import threading
 
 import numpy as np
 
 from . import _capi
 from ._array import prepare_operands, result_array, to_numpy
-from ._errors import DimensionMismatch, SingularError
+from ._errors import DimensionMismatch, InvalidArgument, SingularError
 from ._lib import (
     OP_C,
     OP_J,
     OP_N,
     OP_T,
     check_threads,
+    loaded_library,
     normalize_dtype,
     resolve_workspace,
 )
+from .sparse import _prepare_sparse
 from ._util import (
     _copy_back_rhs,
     _extract_result,
@@ -1276,3 +1286,209 @@ class TriangularFactor(_FactorBase):
         for i in range(self._shape[0]):
             d = d * arr[i, i]
         return np.asarray(d, dtype=self._dtype)[()]
+
+
+def _check_sparse_options(dtype, workspace, threads):
+    if workspace is not None:
+        resolve_workspace(workspace, dtype)
+    if threads is not None:
+        check_threads(threads)
+
+
+class _SparseFactorBase(_FactorBase):
+    """Base class for sparse direct factorizations owning a C handle."""
+
+    kind = "sparse"
+
+    def _init_sparse(self, csc, typ, handle, info, kind):
+        self._dtype = csc.dtype
+        self._shape = (int(csc.rows), int(csc.cols))
+        self._rows = int(csc.rows)
+        self._cols = int(csc.cols)
+        self._type = typ
+        self._handle = int(handle)
+        self._closed = False
+        self._lock = threading.RLock()
+        self.kind = kind
+        self.info = int(info)
+
+    @property
+    def rows(self):
+        return self._rows
+
+    @property
+    def cols(self):
+        return self._cols
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def _check_open(self):
+        if getattr(self, "_closed", True) or not getattr(self, "_handle", 0):
+            raise InvalidArgument("the sparse factor is closed")
+
+    def close(self):
+        """Release the underlying C factor handle (idempotent)."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if self._closed:
+                return
+            handle = self._handle
+            self._handle = 0
+            self._closed = True
+        if handle:
+            try:
+                _capi.sparse_factor_free(self._type, handle)
+            except Exception:
+                pass
+
+    def __enter__(self):
+        self._check_open()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def __del__(self):
+        try:
+            handle = getattr(self, "_handle", 0)
+            if handle and not getattr(self, "_closed", True):
+                self.close()
+        except Exception:
+            pass
+
+    def __repr__(self):
+        state = ", closed=True" if self._closed else ""
+        return (
+            f"{type(self).__name__}(shape={self._shape}, "
+            f"dtype={self._dtype.name}, info={self.info}{state})"
+        )
+
+    def _solve_work(self, b):
+        work, is_vec, _ = _normalize_rhs(b, self._dtype, self._rows)
+        nrhs = int(work.shape[1])
+        sol = np.empty((self._cols, nrhs), dtype=self._dtype, order="C")
+        with self._lock:
+            self._check_open()
+            if self._cols and nrhs:
+                for j in range(nrhs):
+                    bcol = np.ascontiguousarray(work[:, j], dtype=self._dtype)
+                    xcol = np.empty(self._cols, dtype=self._dtype)
+                    _capi.sparse_factor_solve(self._type, self._handle, bcol, xcol)
+                    sol[:, j] = xcol
+        return sol, is_vec
+
+    def solve(self, b, *, trans="N", workspace=None, threads=None):
+        if parse_op(trans) != OP_N:
+            raise NotImplementedError("sparse factor solves only support trans='N'")
+        _check_sparse_options(self._dtype, workspace, threads)
+        sol, is_vec = self._solve_work(b)
+        return _extract_result(sol, self._cols, is_vec)
+
+    def ldiv(self, x, *, out=None, trans="N", workspace=None, threads=None):
+        if parse_op(trans) != OP_N:
+            raise NotImplementedError("sparse factor solves only support trans='N'")
+        _check_sparse_options(self._dtype, workspace, threads)
+        target = _ldiv_target(x, out)
+        sol, _ = self._solve_work(x)
+        dest = to_numpy(target)
+        if dest is None or not isinstance(dest, np.ndarray):
+            raise TypeError("right-hand side must be a NumPy-compatible array")
+        if not dest.flags.writeable:
+            raise ValueError("in-place solve requires a writable right-hand side")
+        if dest.ndim == 1:
+            dest[: self._cols] = sol[:, 0]
+        elif dest.ndim == 2:
+            dest[: self._cols, :] = sol
+        else:
+            raise ValueError("right-hand side must be a vector or a 2-D matrix")
+        return target
+
+
+class SparseCholeskyFactor(_SparseFactorBase):
+    """Sparse Cholesky factorization ``A = L @ L.H`` from CSC input."""
+
+    kind = "sparse_cholesky"
+
+    def __init__(self, a, *, check=True, workspace=None, threads=None, dtype=None):
+        csc = _prepare_sparse(a, dtype=dtype)
+        if csc.rows != csc.cols:
+            raise DimensionMismatch(
+                f"Sparse Cholesky input must be square, got shape {csc.shape}"
+            )
+        _check_sparse_options(csc.dtype, workspace, threads)
+        typ = loaded_library().get_type(csc.dtype)
+        handle, info = _capi.sparse_cholesky_factor(typ, csc, check=bool(check))
+        try:
+            self._init_sparse(csc, typ, handle, info, self.kind)
+        except Exception:
+            _capi.sparse_factor_free(typ, handle)
+            raise
+        self.check = bool(check)
+
+
+class SparseLDLTFactor(_SparseFactorBase):
+    """Sparse unpivoted LDLT factorization ``A = L D L.H`` from CSC input."""
+
+    kind = "sparse_ldlt"
+
+    def __init__(self, a, *, workspace=None, threads=None, dtype=None):
+        csc = _prepare_sparse(a, dtype=dtype)
+        if csc.rows != csc.cols:
+            raise DimensionMismatch(
+                f"Sparse LDLT input must be square, got shape {csc.shape}"
+            )
+        _check_sparse_options(csc.dtype, workspace, threads)
+        typ = loaded_library().get_type(csc.dtype)
+        handle, info = _capi.sparse_ldlt_factor(typ, csc)
+        try:
+            self._init_sparse(csc, typ, handle, info, self.kind)
+        except Exception:
+            _capi.sparse_factor_free(typ, handle)
+            raise
+
+
+class SparseLUFactor(_SparseFactorBase):
+    """Sparse LU factorization with partial pivoting from CSC input."""
+
+    kind = "sparse_lu"
+
+    def __init__(self, a, *, workspace=None, threads=None, dtype=None):
+        csc = _prepare_sparse(a, dtype=dtype)
+        if csc.rows != csc.cols:
+            raise DimensionMismatch(
+                f"Sparse LU input must be square, got shape {csc.shape}"
+            )
+        _check_sparse_options(csc.dtype, workspace, threads)
+        typ = loaded_library().get_type(csc.dtype)
+        handle, info = _capi.sparse_lu_factor(typ, csc)
+        try:
+            self._init_sparse(csc, typ, handle, info, self.kind)
+        except Exception:
+            _capi.sparse_factor_free(typ, handle)
+            raise
+
+
+class SparseQRFactor(_SparseFactorBase):
+    """Sparse Householder QR factorization from CSC input (``rows >= cols``)."""
+
+    kind = "sparse_qr"
+
+    def __init__(self, a, *, workspace=None, threads=None, dtype=None):
+        csc = _prepare_sparse(a, dtype=dtype)
+        if csc.rows < csc.cols:
+            raise DimensionMismatch(
+                f"Sparse QR requires rows >= cols, got shape {csc.shape}"
+            )
+        _check_sparse_options(csc.dtype, workspace, threads)
+        typ = loaded_library().get_type(csc.dtype)
+        handle, info = _capi.sparse_qr_factor(typ, csc)
+        try:
+            self._init_sparse(csc, typ, handle, info, self.kind)
+        except Exception:
+            _capi.sparse_factor_free(typ, handle)
+            raise

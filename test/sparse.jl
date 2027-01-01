@@ -1,0 +1,254 @@
+using LinearAlgebra
+
+function _sparse_lap2(n::Int; T=Float64)
+    N = n * n
+    I = Int[]
+    J = Int[]
+    V = T[]
+    for j in 1:n, i in 1:n
+        k = (j - 1) * n + i
+        push!(I, k)
+        push!(J, k)
+        push!(V, T(4))
+        if i > 1
+            push!(I, k)
+            push!(J, k - 1)
+            push!(V, T(-1))
+        end
+        if i < n
+            push!(I, k)
+            push!(J, k + 1)
+            push!(V, T(-1))
+        end
+        if j > 1
+            push!(I, k)
+            push!(J, k - n)
+            push!(V, T(-1))
+        end
+        if j < n
+            push!(I, k)
+            push!(J, k + n)
+            push!(V, T(-1))
+        end
+    end
+    return Jabr.SparseMatrixCSC(I, J, V, N, N)
+end
+
+@testset "sparse matrix basics" begin
+    A = _sparse_lap2(3)
+    @test size(A) == (9, 9)
+    @test Jabr.nnz(A) > 9
+    @test Matrix(A)[1, 1] == 4
+    @test istril(A) == false && istriu(A) == false
+    @test issymmetric(A) && ishermitian(A)
+    @test_throws DimensionMismatch Jabr.SparseMatrixCSC([1], [1], [1.0], 2, 3) * ones(2)
+end
+
+@testset "sparse Cholesky methods" begin
+    A = _sparse_lap2(4)
+    Ma = Matrix(A)
+    b = collect(1.0:size(A, 1))
+    b ./= norm(b)
+    for m in (:simplicial, :ngpeyton, :baspacho, :mtl5, :blocked, :dense, :auto)
+        F = Jabr.cholesky(A; method=m, ordering=:natural)
+        x = F \ b
+        @test norm(Ma * x - b) < 1e-10
+        Lmat = F isa Jabr.AbstractSupernodal ? Matrix(F) : Matrix(F.L)
+        @test norm(Lmat * Lmat' - Ma) < 1e-10
+    end
+    # AMD and custom permutations
+    F1 = Jabr.cholesky(A; ordering=:amd)
+    F2 = Jabr.cholesky(A; ordering=:nd)
+    for F in (F1, F2)
+        @test norm(Ma * (F \ b) - b) < 1e-10
+    end
+    p = reverse(collect(1:size(A, 1)))
+    Fp = Jabr.cholesky(A; perm=p)
+    @test Jabr.perm(Fp) == p
+    @test norm(Ma * (Fp \ b) - b) < 1e-10
+end
+
+@testset "sparse LDLT" begin
+    A = _sparse_lap2(3)
+    n = size(A, 1)
+    Bm = Matrix(A) - 2.2 * Matrix{Float64}(I, n, n)
+    B = Jabr.SparseMatrixCSC(Bm)
+    b = collect(1.0:n)
+    for m in
+        (:simplicial, :bunch_kaufman, :ngpeyton, :mtl5, :bunch_kaufman_supernodal, :auto)
+        F = Jabr.ldlt(B; method=m, ordering=:natural)
+        x = F \ b
+        @test norm(Bm * x - b) < 1e-9
+    end
+    S = _sparse_lap2(3)
+    @test norm(Matrix(S) * (Jabr.ldlt(S; ordering=:natural) \ b) - b) < 1e-10
+end
+
+@testset "sparse LU and KLU" begin
+    A = _sparse_lap2(3)
+    n = size(A, 1)
+    Cm =
+        Matrix(A) +
+        0.3 * [sin(i + j) for i in 1:n, j in 1:n] .* (abs.(collect(1:n) .- collect(1:n)') .< 3)
+    C = Jabr.SparseMatrixCSC(Cm)
+    b = randn(n)
+    for m in
+        (:gilbert_peierls, :right_looking, :multifrontal, :supernodal, :klu, :dense, :auto)
+        F = Jabr.lu(C; method=m, ordering=:natural)
+        x = F \ b
+        @test norm(Cm * x - b) < 1e-9
+    end
+end
+
+@testset "sparse QR, LQ and plans" begin
+    A = _sparse_lap2(3)
+    n = size(A, 1)
+    b = randn(n)
+    for m in (:simplicial, :multifrontal, :supernodal, :dense, :auto)
+        F = Jabr.qr(A; method=m, ordering=:natural)
+        @test norm(Matrix(A) * (F \ b) - b) < 1e-9
+    end
+    # rank-revealing
+    Cm = [sin(0.3 * i + 0.7 * j) * (abs(i - j) < 3 ? 1.0 : 0.0) for i in 1:12, j in 1:6]
+    C = Jabr.SparseMatrixCSC(Cm)
+    F = Jabr.qr(C; pivot=:rank_revealing)
+    @test Jabr.rank(F) == 6
+    br = randn(12)
+    xr = F \ br
+    @test norm(Cm' * (Cm * xr - br)) < 1e-9
+    # wide LQ
+    Dm = [sin(0.4 * i + 0.2 * j) * (abs(i - j) < 3 ? 1.0 : 0.0) for i in 1:6, j in 1:12]
+    D = Jabr.SparseMatrixCSC(Dm)
+    bd = randn(6)
+    @test norm(Dm * (Jabr.lq(D) \ bd) - bd) < 1e-9
+    # analyze/factorize/refactorization
+    an = Jabr.analyze(A; ordering=:natural)
+    F = Jabr.factorize(an, A)
+    @test norm(Matrix(A) * (F \ b) - b) < 1e-9
+    R = Jabr.Refactorization(A; method=:lu)
+    A2 = Jabr.SparseMatrixCSC(Matrix(A) + 0.1 * Matrix{Float64}(I, n, n))
+    F2 = R(A2)
+    @test norm(Matrix(A2) * (F2 \ b) - b) < 1e-9
+end
+
+@testset "sparse generic scalars and complex" begin
+    b = Float64.(1:9)
+    A = _sparse_lap2(3)
+    Ab = _sparse_lap2(3; T=BigFloat)
+    bb = BigFloat.(b)
+    for f in (Jabr.cholesky, Jabr.ldlt, Jabr.lu, Jabr.qr)
+        F = f(Ab; ordering=:natural)
+        @test Float64(norm(Matrix(Ab) * (F \ bb) - bb)) < 1e-20
+    end
+    N = 9
+    Rm = [
+        complex(randn() * (rand() > 0.7), randn() * (rand() > 0.7)) for _ in 1:N, _ in 1:N
+    ]
+    Hm = Rm' * Rm + Matrix{ComplexF64}(I, N, N)
+    H = Jabr.SparseMatrixCSC(Hm)
+    bc = randn(ComplexF64, N)
+    for f in (Jabr.cholesky, Jabr.ldlt, Jabr.lu, Jabr.qr)
+        F = f(H; ordering=:natural)
+        @test norm(Hm * (F \ bc) - bc) < 1e-9
+    end
+end
+
+@testset "sparse LinearAlgebra extension" begin
+    A = _sparse_lap2(3)
+    b = collect(1.0:9)
+    @test norm(Matrix(A) * (cholesky(A) \ b) - b) < 1e-10
+    @test norm(Matrix(A) * (lu(A) \ b) - b) < 1e-10
+    @test norm(Matrix(A) * (qr(A) \ b) - b) < 1e-10
+    @test norm(Matrix(A) * (ldlt(A) \ b) - b) < 1e-10
+    F = cholesky(A)
+    @test det(F) ≈ det(Matrix(A))
+    @test logdet(F) ≈ log(abs(det(Matrix(A))))
+    @test rank(F) == 9
+    @test norm(A, 2) ≈ norm(Matrix(A), 2)
+    y = zeros(9)
+    mul!(y, A, ones(9))
+    @test y ≈ Matrix(A) * ones(9)
+    Fs = cholesky(Symmetric(A, :L))
+    @test norm(Matrix(A) * (Fs \ b) - b) < 1e-10
+end
+
+@testset "sparse symmetric/Hermitian inputs" begin
+    N = 8
+    Rm = [complex(sin(i + 2j), cos(3i - j)) * (abs(i - j) < 3) for i in 1:N, j in 1:N]
+    Hm = Rm' * Rm + 4 * Matrix{ComplexF64}(I, N, N)
+    Him = Hm - 6 * Matrix{ComplexF64}(I, N, N)  # Hermitian indefinite
+    bc = ComplexF64[complex(i, -i) for i in 1:N]
+    for M in (Hm, Him), uplo in (:L, :U)
+        tri = uplo === :L ? tril(M) : triu(M)
+        for src in (M, tri)
+            V = Jabr.hermitian(Jabr.SparseMatrixCSC(src), uplo)
+            @test norm(M * (Jabr.ldlt(V; ordering=:natural) \ bc) - bc) < 1e-9
+            M === Hm && @test norm(M * (Jabr.cholesky(V) \ bc) - bc) < 1e-9
+        end
+    end
+    # a complex symmetric (non-Hermitian) view would be read as Hermitian
+    Cs = Jabr.SparseMatrixCSC(Rm + transpose(Rm) + 8 * Matrix{ComplexF64}(I, N, N))
+    @test_throws ArgumentError Jabr.ldlt(Jabr.symmetric(Cs, :L))
+    @test_throws ArgumentError Jabr.cholesky(Jabr.symmetric(Cs, :L))
+    # a non-symmetric matrix with both triangles stored is rejected
+    Nm = Jabr.SparseMatrixCSC([4.0 1.0 0.0; 2.0 4.0 0.0; 0.0 0.0 4.0])
+    @test_throws ArgumentError Jabr.cholesky(Nm)
+    @test_throws ArgumentError Jabr.ldlt(Nm)
+    # explicitly stored zeros do not break value equality / symmetry
+    Z = Jabr.SparseMatrixCSC(2, 2, [1, 3, 4], [1, 2, 2], [1.0, 0.0, 2.0])
+    @test Z == Jabr.SparseMatrixCSC([1.0 0.0; 0.0 2.0])
+    @test issymmetric(Z)
+    @test Jabr.cholesky(Z) \ [1.0, 2.0] ≈ [1.0, 1.0]
+end
+
+@testset "sparse KLU determinant" begin
+    M = [4.0 1.0 0.0 0.0; 0.0 3.0 0.0 2.0; 1.0 0.0 0.0 5.0; 0.0 0.0 2.0 1.0]
+    F = Jabr.lu(Jabr.SparseMatrixCSC(M); method=:klu)
+    @test Jabr.det(F) ≈ det(M)
+    @test det(F) ≈ det(M)
+    @test logabsdet(F)[1] ≈ logabsdet(M)[1]
+    @test Jabr.det(Jabr.lu(Jabr.SparseMatrixCSC(zeros(0, 0)))) == 1
+end
+
+@testset "sparse Bunch–Kaufman pivot selection" begin
+    # Nonsingular matrices whose leading 2×2 block is (nearly) singular: the
+    # Bunch–Kaufman σ test must pick a 1×1 pivot instead of that 2×2 block.
+    b = [1.0, 2.0, 3.0]
+    for M in (
+        [0.6 1.0 0.0; 1.0 1 / 0.6 10.0; 0.0 10.0 1.0],
+        [0.005 1.0 0.0; 1.0 200.0 10.0; 0.0 10.0 1.0],
+    )
+        A = Jabr.SparseMatrixCSC(M)
+        for m in (:bunch_kaufman, :bunch_kaufman_reach, :bunch_kaufman_supernodal, :auto)
+            F = Jabr.ldlt(A; method=m, ordering=:natural)
+            @test norm(M * (F \ b) - b) < 1e-10
+        end
+    end
+    # :auto must not accept a tiny unpivoted pivot
+    M = [0.6 1.0 0.0; 1.0 1 / 0.6 + 1e-13 10.0; 0.0 10.0 1.0]
+    @test norm(M * (Jabr.ldlt(Jabr.SparseMatrixCSC(M); ordering=:natural) \ b) - b) < 1e-10
+end
+
+@testset "sparse solve edge cases" begin
+    A = Jabr.SparseMatrixCSC([4.0 1.0 0.0; 1.0 4.0 0.0; 0.0 0.0 2.0])
+    for F in (
+        Jabr.cholesky(A),
+        Jabr.cholesky(A; method=:ngpeyton),
+        Jabr.ldlt(A),
+        Jabr.lu(A),
+        Jabr.lu(A; method=:klu),
+    )
+        @test_throws DimensionMismatch F \ ones(2)
+        @test_throws DimensionMismatch F \ ones(4, 2)
+        @test_throws DimensionMismatch Jabr.ldiv!(F, ones(4))
+    end
+    E = Jabr.SparseMatrixCSC(zeros(0, 0))
+    @test Jabr.lu(E) \ Float64[] == Float64[]
+    # complex dense-backed Q operator: Qᴴ applied to a vector
+    Cm = ComplexF64[complex(sin(i + j), cos(i * j)) for i in 1:6, j in 1:6]
+    F = Jabr.qr(Jabr.SparseMatrixCSC(Cm); method=:dense)
+    Qm = Matrix(F.Q)
+    bc = ComplexF64[complex(i, 1) for i in 1:6]
+    @test F.Q' * bc ≈ Qm' * bc
+    @test Matrix(F.Q') ≈ Qm'
+end

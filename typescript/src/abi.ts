@@ -19,6 +19,7 @@ import {
   type MatRef,
   type RealTypedArray,
   type ScalarValue,
+  type SparseCscRef,
   type VecRef,
   type WsHandle,
   componentBytes,
@@ -42,8 +43,10 @@ export type RetKind = "i32" | "void" | "usize" | "ptr";
 
 export type Arg =
   | { kind: "ws"; value: WsHandle }
+  | { kind: "ptr"; value: any }
   | { kind: "mat"; value: MatRef | null; dir?: Dir; _tag?: Dtype }
   | { kind: "vec"; value: VecRef | null; dir?: Dir; _tag?: Dtype }
+  | { kind: "sparse"; value: SparseCscRef | null; _tag?: Dtype }
   | { kind: "scalar"; value: ScalarValue; tag: Dtype }
   | { kind: "scalarOut"; tag: Dtype }
   | { kind: "scalarInout"; value: ScalarValue; tag: Dtype }
@@ -251,6 +254,9 @@ export class WasmRuntime implements Runtime {
           case "ws":
             callArgs.push(Number(arg.value));
             break;
+          case "ptr":
+            callArgs.push(Number(arg.value ?? 0));
+            break;
           case "int":
             callArgs.push(arg.value | 0);
             break;
@@ -315,6 +321,52 @@ export class WasmRuntime implements Runtime {
             }
             cleanups.push(() => this.free(descPtr, 20));
             cleanups.push(() => this.free(dataPtr, dataLen));
+            break;
+          }
+          case "sparse": {
+            if (arg.value === null) {
+              callArgs.push(0);
+              break;
+            }
+            const ref = arg.value;
+            const tag = arg._tag;
+            if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+            const dataLen = ref.nnz * elementBytes(tag);
+            const colptrBytes = (ref.cols + 1) * 4;
+            const rowvalBytes = ref.nnz * 4;
+            const dataPtr = this.alloc(dataLen);
+            const colptrPtr = this.alloc(colptrBytes);
+            const rowvalPtr = this.alloc(rowvalBytes);
+            const descPtr = this.alloc(24);
+            callArgs.push(descPtr);
+            if (dataLen > 0) {
+              if (ref.data.byteLength < dataLen) {
+                throw new JabrError(
+                  `sparse matrix data buffer has ${ref.data.byteLength} bytes, need ${dataLen}`,
+                );
+              }
+              const dst = new Uint8Array(this.exports.memory.buffer, dataPtr, dataLen);
+              dst.set(new Uint8Array(ref.data.buffer, ref.data.byteOffset, dataLen));
+            }
+            if (colptrBytes > 0) {
+              const view = new Uint32Array(this.exports.memory.buffer, colptrPtr, ref.cols + 1);
+              for (let i = 0; i <= ref.cols; i++) view[i] = Number(ref.colptr[i] ?? 0) >>> 0;
+            }
+            if (rowvalBytes > 0) {
+              const view = new Uint32Array(this.exports.memory.buffer, rowvalPtr, ref.nnz);
+              for (let i = 0; i < ref.nnz; i++) view[i] = Number(ref.rowval[i] ?? 0) >>> 0;
+            }
+            const dv = new DataView(this.exports.memory.buffer, descPtr, 24);
+            dv.setUint32(0, dataPtr, true);
+            dv.setUint32(4, colptrPtr, true);
+            dv.setUint32(8, rowvalPtr, true);
+            dv.setUint32(12, ref.rows, true);
+            dv.setUint32(16, ref.cols, true);
+            dv.setUint32(20, ref.nnz, true);
+            cleanups.push(() => this.free(descPtr, 24));
+            cleanups.push(() => this.free(dataPtr, dataLen));
+            cleanups.push(() => this.free(colptrPtr, colptrBytes));
+            cleanups.push(() => this.free(rowvalPtr, rowvalBytes));
             break;
           }
           case "vec": {
@@ -607,8 +659,10 @@ interface KoffiState {
   koffi: any;
   matName: string;
   vecName: string;
+  sparseName: string;
   Mat: any;
   Vec: any;
+  SparseCsc: any;
 }
 
 let koffiState: KoffiState | null = null;
@@ -634,6 +688,7 @@ export async function getKoffi(): Promise<KoffiState> {
   const nonce = Math.random().toString(36).slice(2, 10);
   const matName = `jabr_matrix_${nonce}`;
   const vecName = `jabr_vector_${nonce}`;
+  const sparseName = `jabr_sparse_csc_${nonce}`;
   const Mat = koffi.struct(matName, {
     data: "void *",
     rows: "size_t",
@@ -646,7 +701,15 @@ export async function getKoffi(): Promise<KoffiState> {
     len: "size_t",
     inc: "intptr_t",
   });
-  koffiState = { koffi, matName, vecName, Mat, Vec };
+  const SparseCsc = koffi.struct(sparseName, {
+    data: "void *",
+    colptr: "size_t *",
+    rowval: "size_t *",
+    rows: "size_t",
+    cols: "size_t",
+    nnz: "size_t",
+  });
+  koffiState = { koffi, matName, vecName, sparseName, Mat, Vec, SparseCsc };
   return koffiState;
 }
 
@@ -685,9 +748,10 @@ export class NativeRuntime implements Runtime {
   }
 
   private argSignature(arg: Arg): string {
-    const { koffi, matName, vecName } = this.state;
+    const { matName, vecName, sparseName } = this.state;
     switch (arg.kind) {
       case "ws":
+      case "ptr":
         return "void *";
       case "int":
         return "int";
@@ -699,6 +763,8 @@ export class NativeRuntime implements Runtime {
         return `${matName} *`;
       case "vec":
         return `${vecName} *`;
+      case "sparse":
+        return `${sparseName} *`;
       case "scalar":
         return `${this.koffiPointerType(arg.tag)} *`;
       case "scalarOut":
@@ -791,12 +857,48 @@ export class NativeRuntime implements Runtime {
     for (const arg of args) {
       switch (arg.kind) {
         case "ws":
-          callArgs.push(arg.value);
+        case "ptr":
+          callArgs.push(arg.value ?? null);
           break;
         case "int":
         case "size":
           callArgs.push(arg.value);
           break;
+        case "sparse": {
+          if (arg.value === null) {
+            callArgs.push(null);
+            break;
+          }
+          const ref = arg.value;
+          const tag = arg._tag;
+          if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+          const Ctor = pointerSizeClass(this.state.koffi);
+          const wide = Ctor === BigUint64Array;
+          const cp = wide ? new BigUint64Array(ref.cols + 1) : new Uint32Array(ref.cols + 1);
+          for (let i = 0; i <= ref.cols; i++) {
+            const v = Number(ref.colptr[i] ?? 0);
+            if (wide) cp[i] = BigInt(v) as any;
+            else cp[i] = v >>> 0;
+          }
+          const rv = wide ? new BigUint64Array(ref.nnz) : new Uint32Array(ref.nnz);
+          for (let i = 0; i < ref.nnz; i++) {
+            const v = Number(ref.rowval[i] ?? 0);
+            if (wide) rv[i] = BigInt(v) as any;
+            else rv[i] = v >>> 0;
+          }
+          const comps = components(tag);
+          const data =
+            ref.data.length === ref.nnz * comps ? ref.data : ref.data.subarray(0, ref.nnz * comps);
+          callArgs.push({
+            data,
+            colptr: cp,
+            rowval: rv,
+            rows: ref.rows,
+            cols: ref.cols,
+            nnz: ref.nnz,
+          });
+          break;
+        }
         case "cstr":
           callArgs.push(arg.value);
           break;
@@ -1095,7 +1197,7 @@ export class ABI {
   raw(tag: string, name: string, args: Arg[], ret: RetKind = "i32"): InvokeResult {
     // Attach dtype metadata to matrix/vector args once, centrally.
     const prepared = args.map((arg) => {
-      if (arg.kind === "mat" || arg.kind === "vec") {
+      if (arg.kind === "mat" || arg.kind === "vec" || arg.kind === "sparse") {
         return { ...arg, _tag: (arg as { _tag?: string })._tag ?? (tag as Dtype) } as Arg;
       }
       return arg;

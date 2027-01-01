@@ -95,6 +95,15 @@ import {
   isPacked,
   rankUpdate as packedRankUpdate,
 } from "./packed.js";
+import {
+  SparseMatrixCSC,
+  SparseFactorization,
+  SparseCholeskyFactor,
+  SparseLDLTFactor,
+  SparseLUFactor,
+  SparseQRFactor,
+  type SparseFactorOptions,
+} from "./sparse.js";
 
 declare const __dirname: string | undefined;
 
@@ -1695,6 +1704,7 @@ export class Jabr implements JabrOwner {
   readonly Workspace!: new (dtype: Dtype, maxThreads?: number) => Workspace;
   private _defaultThreads: number;
   private _workspaces = new Map<Dtype, { handle: any; maxThreads: number }>();
+  private _sparseFactors = new Set<SparseFactorization>();
   private _closed = false;
 
   constructor(runtime: Runtime, options: LoadOptions = {}) {
@@ -1749,6 +1759,15 @@ export class Jabr implements JabrOwner {
       istril: this.istril,
       isdiag: this.isdiag,
       isposdef: this.isposdef,
+      sparse: this.sparse,
+      sparseMatrix: this.sparseMatrix,
+      sparseCholesky: this.sparseCholesky,
+      sparseLdlt: this.sparseLdlt,
+      sparseLDLT: this.sparseLDLT,
+      sparseLU: this.sparseLU,
+      sparseLu: this.sparseLu,
+      sparseQR: this.sparseQR,
+      sparseQr: this.sparseQr,
       cholesky: this.cholesky,
       ldlt: this.ldlt,
       bunchkaufman: this.bunchkaufman,
@@ -1866,6 +1885,15 @@ export class Jabr implements JabrOwner {
       "trsm",
       "trsmInto",
       "rankUpdate",
+      "sparse",
+      "sparseMatrix",
+      "sparseCholesky",
+      "sparseLdlt",
+      "sparseLDLT",
+      "sparseLU",
+      "sparseLu",
+      "sparseQR",
+      "sparseQr",
       "cholesky",
       "ldlt",
       "bunchkaufman",
@@ -1984,6 +2012,14 @@ export class Jabr implements JabrOwner {
             : "Rebuild libjabr with `jabr-build --types all --force` (or `zig build lib -Dtypes=all`)."),
       );
     }
+  }
+
+  _registerSparseFactor(factor: SparseFactorization): void {
+    this._sparseFactors.add(factor);
+  }
+
+  _unregisterSparseFactor(factor: SparseFactorization): void {
+    this._sparseFactors.delete(factor);
   }
 
   // ------------------------------------------------------------------------
@@ -2378,6 +2414,57 @@ export class Jabr implements JabrOwner {
       if (err instanceof PosDefError) return false;
       throw err;
     }
+  }
+
+  /**
+   * Build a normalized 0-based CSC sparse matrix from explicit CSC arrays
+   * (`jabr.sparse(rows, cols, colptr, rowval, values[, options])` or the
+   * Julia-style `(colptr, rowval, values, rows, cols[, options])`), an object
+   * `{ rows, cols, colptr, rowval, values }`, a dense matrix, or a nested array.
+   */
+  sparse(...args: any[]): SparseMatrixCSC {
+    let s: SparseMatrixCSC;
+    const first = args[0];
+    if (typeof first === "number") {
+      s = new SparseMatrixCSC(first, args[1], args[2], args[3], args[4], args[5]);
+    } else if (
+      args.length >= 5 &&
+      first !== null &&
+      typeof first === "object" &&
+      (Array.isArray(first) || ArrayBuffer.isView(first)) &&
+      typeof args[3] === "number" &&
+      typeof args[4] === "number"
+    ) {
+      s = new SparseMatrixCSC(first as any, args[1], args[2], args[3], args[4], args[5]);
+    } else if (first instanceof SparseMatrixCSC) {
+      const opts = args[1];
+      if (opts && typeof opts === "object" && Object.keys(opts).length > 0) {
+        s = new SparseMatrixCSC({
+          rows: first.rows,
+          cols: first.cols,
+          colptr: first.colptr,
+          rowval: first.rowval,
+          values: first.values,
+          dtype: first.dtype,
+          ...opts,
+        });
+      } else {
+        s = first;
+      }
+    } else if (isMatrixLike(first) || Array.isArray(first) || ArrayBuffer.isView(first)) {
+      s = SparseMatrixCSC.fromDense(first as any, args[1] ?? {});
+    } else if (first && typeof first === "object") {
+      s = new SparseMatrixCSC({ ...(first as any), ...(args[1] ?? {}) });
+    } else {
+      s = new SparseMatrixCSC(first, args[1], args[2], args[3], args[4], args[5]);
+    }
+    s._jabr = this;
+    this._requireType(s.dtype);
+    return s;
+  }
+
+  sparseMatrix(...args: any[]): SparseMatrixCSC {
+    return this.sparse(...args);
   }
 
   // Packed constructors are wired in packed.ts through the owner interface.
@@ -3402,6 +3489,38 @@ export class Jabr implements JabrOwner {
   // Factorizations
   // ------------------------------------------------------------------------
 
+  /** Sparse Cholesky `A = L L^H` of a square SPD sparse matrix. */
+  sparseCholesky(A: any, opts: SparseFactorOptions = {}): SparseCholeskyFactor {
+    return new SparseCholeskyFactor(this, A, opts);
+  }
+
+  /** Sparse `L D L^T` factorization of a square symmetric sparse matrix. */
+  sparseLdlt(A: any, opts: SparseFactorOptions = {}): SparseLDLTFactor {
+    return new SparseLDLTFactor(this, A, opts);
+  }
+
+  sparseLDLT(A: any, opts: SparseFactorOptions = {}): SparseLDLTFactor {
+    return this.sparseLdlt(A, opts);
+  }
+
+  /** Sparse partial-pivoting LU factorization of a square sparse matrix. */
+  sparseLU(A: any, opts: SparseFactorOptions = {}): SparseLUFactor {
+    return new SparseLUFactor(this, A, opts);
+  }
+
+  sparseLu(A: any, opts: SparseFactorOptions = {}): SparseLUFactor {
+    return this.sparseLU(A, opts);
+  }
+
+  /** Sparse Householder QR factorization (`rows >= cols`; least-squares solves). */
+  sparseQR(A: any, opts: SparseFactorOptions = {}): SparseQRFactor {
+    return new SparseQRFactor(this, A, opts);
+  }
+
+  sparseQr(A: any, opts: SparseFactorOptions = {}): SparseQRFactor {
+    return this.sparseQR(A, opts);
+  }
+
   cholesky(A: MatrixLike, opts: OperationOptions = {}): CholeskyFactor {
     if (!isMatrixLike(A)) throw new InvalidArgument("cholesky: expected a matrix");
     if (A.rows !== A.cols)
@@ -3760,6 +3879,14 @@ export class Jabr implements JabrOwner {
   close(): void {
     if (this._closed) return;
     this._closed = true;
+    for (const factor of Array.from(this._sparseFactors)) {
+      try {
+        factor.free();
+      } catch {
+        // ignore factor release failures during shutdown
+      }
+    }
+    this._sparseFactors.clear();
     for (const [tag, entry] of this._workspaces) {
       try {
         this._abi.workspaceDestroy(tag, entry.handle);

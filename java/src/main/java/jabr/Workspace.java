@@ -568,6 +568,34 @@ public final class Workspace implements AutoCloseable {
     }
 
     // ------------------------------------------------------------------
+    // Sparse direct factorizations
+    // ------------------------------------------------------------------
+
+    public synchronized SparseCholeskyFactor sparseCholesky(SparseMatrix a) {
+        return sparseCholesky(a, true);
+    }
+
+    public synchronized SparseCholeskyFactor sparseCholesky(SparseMatrix a, boolean check) {
+        ensureOpen();
+        return new SparseCholeskyFactor(a, check);
+    }
+
+    public synchronized SparseLDLTFactor sparseLdlt(SparseMatrix a) {
+        ensureOpen();
+        return new SparseLDLTFactor(a);
+    }
+
+    public synchronized SparseLUFactor sparseLu(SparseMatrix a) {
+        ensureOpen();
+        return new SparseLUFactor(a);
+    }
+
+    public synchronized SparseQRFactor sparseQr(SparseMatrix a) {
+        ensureOpen();
+        return new SparseQRFactor(a);
+    }
+
+    // ------------------------------------------------------------------
     // Spectral decompositions
     // ------------------------------------------------------------------
 

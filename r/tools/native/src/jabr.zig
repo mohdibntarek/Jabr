@@ -113,6 +113,7 @@ pub const spectral = @import("spectral.zig");
 pub const factor_ops = @import("factor_ops.zig");
 /// High-level dense factorization objects and constructors (`factors.zig`).
 pub const factors = @import("factors.zig");
+pub const sparse = @import("sparse.zig");
 /// Julia-style top-level BLAS and factorization wrappers (`api.zig`).
 pub const api = @import("api.zig");
 /// Correctly rounded decimal parsing for `f80` (`std.fmt.parseFloat(f80, ...)`

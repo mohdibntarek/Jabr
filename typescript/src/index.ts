@@ -19,6 +19,20 @@ export {
   type WorkspaceLike,
 } from "./jabr.js";
 
+export {
+  SparseMatrixCSC,
+  SparseMatrixCSC as SparseCSC,
+  SparseFactorization,
+  SparseCholeskyFactor,
+  SparseLDLTFactor,
+  SparseLUFactor,
+  SparseQRFactor,
+  type SparseMatrixOptions,
+  type SparseCSCInput,
+  type SparseFactorOptions,
+  type SparseFactorInput,
+} from "./sparse.js";
+
 export { NumpyAPI, NumpyLinalgAPI, type NumpyArrayOptions } from "./numpy.js";
 
 export {
@@ -88,4 +102,5 @@ export {
   type LayoutName,
   type MatRef,
   type VecRef,
+  type SparseCscRef,
 } from "./types.js";

@@ -108,6 +108,31 @@ type Matrix(inner: Jabr.Matrix) =
             raise (Jabr.JabrException("Matrix division: division by zero", 4, 0L, null))
         a * (1.0 / s)
 
+/// Compressed sparse column (CSC, 0-based) double-precision matrix.
+type SparseMatrix(inner: Jabr.SparseMatrix) =
+    new(rows: int, cols: int, colPtr: int[], rowVal: int[], nzVal: double[]) =
+        SparseMatrix(new Jabr.SparseMatrix(rows, cols, colPtr, rowVal, nzVal))
+
+    member _.Raw = inner
+    member _.Rows = inner.Rows
+    member _.Cols = inner.Cols
+    member _.Nnz = inner.Nnz
+    member _.ColPtr() = inner.ColPtr()
+    member _.RowVal() = inner.RowVal()
+    member _.NzVal() = inner.NzVal()
+    member _.ToDense() = Matrix(inner.ToDense())
+
+    static member Zeros(rows: int, cols: int) =
+        SparseMatrix(Jabr.SparseMatrix.Zeros(rows, cols))
+
+    static member FromTriplets(rows: int, cols: int, rowIdx: int[], colIdx: int[], values: double[]) =
+        SparseMatrix(Jabr.SparseMatrix.FromTriplets(rows, cols, rowIdx, colIdx, values))
+
+    static member FromDense(a: Matrix) =
+        SparseMatrix(Jabr.SparseMatrix.FromDense(a.Raw))
+
+    override _.ToString() = inner.ToString()
+
 /// Cholesky factorization A = L*L^T.
 type CholeskyFactor(inner: Jabr.CholeskyFactor) =
     member _.Raw = inner
@@ -181,6 +206,74 @@ type LQFactor(inner: Jabr.LQFactor) =
     member _.Solve(b: double[]) = inner.Solve(b)
     member _.Reconstruct() = Matrix(inner.Reconstruct())
     member _.Det() = inner.Det()
+
+/// Sparse Cholesky factorization A = L*L^T.
+type SparseCholeskyFactor(inner: Jabr.SparseCholeskyFactor) =
+    member _.Raw = inner
+    member _.Success = inner.Success
+    member _.Info = inner.Info
+    member _.Rows = inner.Rows
+    member _.Cols = inner.Cols
+    member _.IsDisposed = inner.IsDisposed
+    member _.Close() = inner.Close()
+    member _.Dispose() = inner.Dispose()
+    member _.Solve(b: Matrix) = Matrix(inner.Solve(b.Raw))
+    member _.Solve(b: double[]) = inner.Solve(b)
+    member _.Solve(b: double[,]) = inner.Solve(b)
+
+    interface IDisposable with
+        member _.Dispose() = inner.Dispose()
+
+/// Sparse LDL^T factorization.
+type SparseLDLTFactor(inner: Jabr.SparseLDLTFactor) =
+    member _.Raw = inner
+    member _.Success = inner.Success
+    member _.Info = inner.Info
+    member _.Rows = inner.Rows
+    member _.Cols = inner.Cols
+    member _.IsDisposed = inner.IsDisposed
+    member _.Close() = inner.Close()
+    member _.Dispose() = inner.Dispose()
+    member _.Solve(b: Matrix) = Matrix(inner.Solve(b.Raw))
+    member _.Solve(b: double[]) = inner.Solve(b)
+    member _.Solve(b: double[,]) = inner.Solve(b)
+
+    interface IDisposable with
+        member _.Dispose() = inner.Dispose()
+
+/// Sparse LU factorization with partial pivoting.
+type SparseLUFactor(inner: Jabr.SparseLUFactor) =
+    member _.Raw = inner
+    member _.Success = inner.Success
+    member _.Info = inner.Info
+    member _.Rows = inner.Rows
+    member _.Cols = inner.Cols
+    member _.IsDisposed = inner.IsDisposed
+    member _.Close() = inner.Close()
+    member _.Dispose() = inner.Dispose()
+    member _.Solve(b: Matrix) = Matrix(inner.Solve(b.Raw))
+    member _.Solve(b: double[]) = inner.Solve(b)
+    member _.Solve(b: double[,]) = inner.Solve(b)
+
+    interface IDisposable with
+        member _.Dispose() = inner.Dispose()
+
+/// Sparse Householder QR factorization (requires rows >= cols).
+type SparseQRFactor(inner: Jabr.SparseQRFactor) =
+    member _.Raw = inner
+    member _.Success = inner.Success
+    member _.Info = inner.Info
+    member _.Rows = inner.Rows
+    member _.Cols = inner.Cols
+    member _.IsDisposed = inner.IsDisposed
+    member _.Close() = inner.Close()
+    member _.Dispose() = inner.Dispose()
+    member _.Solve(b: Matrix) = Matrix(inner.Solve(b.Raw))
+    member _.Solve(b: double[]) = inner.Solve(b)
+    member _.Solve(b: double[,]) = inner.Solve(b)
+
+    interface IDisposable with
+        member _.Dispose() = inner.Dispose()
 
 /// Symmetric eigendecomposition A = V*diag(w)*V^T with real ascending eigenvalues.
 type SymEigenFactor(inner: Jabr.SymEigenFactor) =
@@ -263,6 +356,22 @@ type Workspace(maxThreads: int) =
         LDLTFactor(inner.Ldlt(a.Raw, unpivoted))
 
     member _.Lq(a: Matrix) = LQFactor(inner.Lq(a.Raw))
+
+    member _.SparseCholesky(a: SparseMatrix) =
+        SparseCholeskyFactor(inner.SparseCholesky(a.Raw, true))
+
+    member _.SparseCholesky(a: SparseMatrix, check: bool) =
+        SparseCholeskyFactor(inner.SparseCholesky(a.Raw, check))
+
+    member _.SparseLdlt(a: SparseMatrix) =
+        SparseLDLTFactor(inner.SparseLdlt(a.Raw))
+
+    member _.SparseLu(a: SparseMatrix) =
+        SparseLUFactor(inner.SparseLu(a.Raw))
+
+    member _.SparseQr(a: SparseMatrix) =
+        SparseQRFactor(inner.SparseQr(a.Raw))
+
     member _.EigenSym(a: Matrix, lower: bool) = SymEigenFactor(inner.EigenSym(a.Raw, lower))
     member _.Eigen(a: Matrix) = EigenFactor(inner.Eigen(a.Raw))
     member _.Svd(a: Matrix, full: bool) = SVDFactor(inner.Svd(a.Raw, full))
@@ -345,6 +454,26 @@ module LinearAlgebra =
         Internal.withFactorWorkspace (fun ws -> LDLTFactor(ws.Ldlt(a.Raw, true)))
 
     let lq (a: Matrix) = Internal.withFactorWorkspace (fun ws -> LQFactor(ws.Lq(a.Raw)))
+
+    /// Sparse Cholesky factorization of a 0-based CSC matrix.
+    let sparseCholesky (a: SparseMatrix) =
+        SparseCholeskyFactor(new Jabr.SparseCholeskyFactor(a.Raw, true))
+
+    /// Sparse Cholesky factorization with configurable pivot checking.
+    let sparseCholeskyCheck (a: SparseMatrix) (check: bool) =
+        SparseCholeskyFactor(new Jabr.SparseCholeskyFactor(a.Raw, check))
+
+    /// Sparse LDL^T factorization of a symmetric 0-based CSC matrix.
+    let sparseLdlt (a: SparseMatrix) =
+        SparseLDLTFactor(new Jabr.SparseLDLTFactor(a.Raw))
+
+    /// Sparse LU factorization with partial pivoting.
+    let sparseLu (a: SparseMatrix) =
+        SparseLUFactor(new Jabr.SparseLUFactor(a.Raw))
+
+    /// Sparse Householder QR factorization (requires rows >= cols).
+    let sparseQr (a: SparseMatrix) =
+        SparseQRFactor(new Jabr.SparseQRFactor(a.Raw))
 
     /// Symmetric eigendecomposition reading the upper triangle.
     let eigenSym (a: Matrix) =

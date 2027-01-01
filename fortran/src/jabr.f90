@@ -5,7 +5,7 @@
 ! kernels.  The companion module `jabr_numpy` provides a NumPy-style API.
 module jabr
   use, intrinsic :: iso_c_binding
-  use jabr_c, only: c_jabr_matrix, c_jabr_vector, &
+  use jabr_c, only: c_jabr_matrix, c_jabr_vector, c_jabr_sparse_csc, &
                     JABR_OK, JABR_OUT_OF_MEMORY, JABR_DIMENSION_MISMATCH, &
                     JABR_INVALID_THREAD_COUNT, JABR_INVALID_ARGUMENT, &
                     JABR_SINGULAR, JABR_NOT_POSITIVE_DEFINITE, &
@@ -37,6 +37,12 @@ module jabr
                     c_eigen_sym => jabr_f64_eigen_sym, &
                     c_eigen_general => jabr_f64_eigen_general, &
                     c_svd => jabr_f64_svd_factor, &
+                    c_sparse_cholesky => jabr_f64_sparse_cholesky_factor, &
+                    c_sparse_ldlt => jabr_f64_sparse_ldlt_factor, &
+                    c_sparse_lu => jabr_f64_sparse_lu_factor, &
+                    c_sparse_qr => jabr_f64_sparse_qr_factor, &
+                    c_sparse_solve => jabr_f64_sparse_factor_solve, &
+                    c_sparse_free => jabr_f64_sparse_factor_free, &
                     c_version => jabr_version, c_has_type => jabr_has_type, &
                     c_scalar_size => jabr_scalar_size, &
                     c_scalar_align => jabr_scalar_align, &
@@ -46,6 +52,10 @@ module jabr
 
   public :: workspace, cholesky_factor, lu_factor, qr_factor, ldlt_factor, lq_factor
   public :: sym_eigen_factor, eigen_factor, svd_factor
+  public :: sparse_csc, sparse_factor
+  public :: jabr_sparse_from_dense
+  public :: jabr_sparse_cholesky, jabr_sparse_ldlt, jabr_sparse_lu, jabr_sparse_qr
+  public :: jabr_sparse_solve, jabr_sparse_free
   public :: jabr_version, jabr_has_type, jabr_scalar_size, jabr_scalar_align
   public :: jabr_status_string
   public :: JABR_OK, JABR_OUT_OF_MEMORY, JABR_DIMENSION_MISMATCH
@@ -277,6 +287,40 @@ module jabr
     procedure :: info => svd_info
     procedure :: status => svd_status
   end type svd_factor
+
+  ! Compressed sparse column matrix using the C ABI layout: `colptr` has
+  ! `cols + 1` entries starting at 0, and `rowval` holds 0-based row indices
+  ! sorted ascending within each column.
+  type :: sparse_csc
+    integer :: rows = 0
+    integer :: cols = 0
+    integer :: nnz = 0
+    integer(c_size_t), allocatable :: colptr(:)
+    integer(c_size_t), allocatable :: rowval(:)
+    real(c_double), allocatable :: data(:)
+  end type sparse_csc
+
+  ! Opaque handle to a native sparse direct factorization.
+  type :: sparse_factor
+    private
+    type(c_ptr) :: handle = c_null_ptr
+    integer :: rows = 0
+    integer :: cols = 0
+    integer(c_int) :: raw_status = JABR_OK
+    integer(c_size_t) :: info_count = 0
+  contains
+    procedure :: solve_vec => sparse_solve_vec
+    procedure :: solve_mat => sparse_solve_mat
+    generic :: solve => solve_vec, solve_mat
+    procedure :: free => sparse_factor_free_method
+    procedure :: success => sparse_success
+    procedure :: info => sparse_info
+    procedure :: status => sparse_status
+  end type sparse_factor
+
+  interface jabr_sparse_solve
+    module procedure jabr_sparse_solve_vec, jabr_sparse_solve_mat
+  end interface jabr_sparse_solve
 
 contains
 
@@ -2420,5 +2464,237 @@ contains
     out = ws%mul(us, vt(1:k, :))
     call ws%destroy()
   end function svd_reconstruct
+
+  ! ------------------------------------------------------------------
+  ! Sparse direct factorizations
+  ! ------------------------------------------------------------------
+
+  function jabr_sparse_from_dense(a) result(s)
+    real(c_double), intent(in) :: a(:,:)
+    type(sparse_csc) :: s
+    integer :: m, n, i, j, k, nnz
+
+    m = size(a, 1)
+    n = size(a, 2)
+    nnz = 0
+    do j = 1, n
+      do i = 1, m
+        if (a(i, j) /= 0.0_c_double) nnz = nnz + 1
+      end do
+    end do
+    s%rows = m
+    s%cols = n
+    s%nnz = nnz
+    allocate(s%colptr(n + 1))
+    if (nnz > 0) allocate(s%rowval(nnz), s%data(nnz))
+    s%colptr(1) = 0
+    k = 0
+    do j = 1, n
+      do i = 1, m
+        if (a(i, j) /= 0.0_c_double) then
+          k = k + 1
+          s%rowval(k) = int(i - 1, c_size_t)
+          s%data(k) = a(i, j)
+        end if
+      end do
+      s%colptr(j + 1) = int(k, c_size_t)
+    end do
+  end function jabr_sparse_from_dense
+
+  logical function valid_sparse_csc(a) result(ok)
+    type(sparse_csc), intent(in) :: a
+    ok = .false.
+    if (a%rows < 0 .or. a%cols < 0 .or. a%nnz < 0) return
+    if (.not. allocated(a%colptr)) return
+    if (size(a%colptr) /= a%cols + 1) return
+    if (a%nnz == 0) then
+      if (allocated(a%rowval)) then
+        if (size(a%rowval) /= 0) return
+      end if
+      if (allocated(a%data)) then
+        if (size(a%data) /= 0) return
+      end if
+    else
+      if (.not. allocated(a%rowval) .or. .not. allocated(a%data)) return
+      if (size(a%rowval) /= a%nnz .or. size(a%data) /= a%nnz) return
+    end if
+    ok = .true.
+  end function valid_sparse_csc
+
+  subroutine sparse_csc_desc(a, desc)
+    type(sparse_csc), target, intent(in) :: a
+    type(c_jabr_sparse_csc), intent(out) :: desc
+    desc%data = c_null_ptr
+    desc%colptr = c_null_ptr
+    desc%rowval = c_null_ptr
+    desc%rows = int(a%rows, c_size_t)
+    desc%cols = int(a%cols, c_size_t)
+    desc%nnz = int(a%nnz, c_size_t)
+    if (allocated(a%data)) then
+      if (size(a%data) > 0) desc%data = c_loc(a%data(1))
+    end if
+    if (allocated(a%colptr)) then
+      if (size(a%colptr) > 0) desc%colptr = c_loc(a%colptr(1))
+    end if
+    if (allocated(a%rowval)) then
+      if (size(a%rowval) > 0) desc%rowval = c_loc(a%rowval(1))
+    end if
+  end subroutine sparse_csc_desc
+
+  function jabr_sparse_cholesky(a, check) result(f)
+    type(sparse_csc), target, intent(in) :: a
+    logical, intent(in), optional :: check
+    type(sparse_factor) :: f
+    logical :: chk
+    chk = .true.
+    if (present(check)) chk = check
+    call sparse_factor_construct(a, 1, chk, f)
+  end function jabr_sparse_cholesky
+
+  function jabr_sparse_ldlt(a) result(f)
+    type(sparse_csc), target, intent(in) :: a
+    type(sparse_factor) :: f
+    call sparse_factor_construct(a, 2, .false., f)
+  end function jabr_sparse_ldlt
+
+  function jabr_sparse_lu(a) result(f)
+    type(sparse_csc), target, intent(in) :: a
+    type(sparse_factor) :: f
+    call sparse_factor_construct(a, 3, .false., f)
+  end function jabr_sparse_lu
+
+  function jabr_sparse_qr(a) result(f)
+    type(sparse_csc), target, intent(in) :: a
+    type(sparse_factor) :: f
+    call sparse_factor_construct(a, 4, .false., f)
+  end function jabr_sparse_qr
+
+  subroutine sparse_factor_construct(a, kind, check, f)
+    type(sparse_csc), target, intent(in) :: a
+    integer, intent(in) :: kind
+    logical, intent(in) :: check
+    type(sparse_factor), intent(out) :: f
+    type(c_jabr_sparse_csc) :: desc
+    type(c_ptr) :: handle
+    integer(c_size_t) :: info
+    integer(c_int) :: st
+
+    f%rows = a%rows
+    f%cols = a%cols
+    f%handle = c_null_ptr
+    f%raw_status = JABR_INVALID_ARGUMENT
+    f%info_count = 0
+    if (.not. valid_sparse_csc(a)) return
+    if (kind == 4 .and. a%rows < a%cols) then
+      f%raw_status = JABR_DIMENSION_MISMATCH
+      return
+    end if
+    call sparse_csc_desc(a, desc)
+    handle = c_null_ptr
+    info = 0
+    select case (kind)
+    case (1)
+      st = c_sparse_cholesky(desc, merge(1_c_int, 0_c_int, check), handle, info)
+    case (2)
+      st = c_sparse_ldlt(desc, handle, info)
+    case (3)
+      st = c_sparse_lu(desc, handle, info)
+    case default
+      st = c_sparse_qr(desc, handle, info)
+    end select
+    if (st /= JABR_OK) then
+      if (c_associated(handle)) call c_sparse_free(handle)
+      handle = c_null_ptr
+    end if
+    f%handle = handle
+    f%raw_status = st
+    f%info_count = info
+  end subroutine sparse_factor_construct
+
+  subroutine require_sparse_success(self, op)
+    class(sparse_factor), intent(in) :: self
+    character(len=*), intent(in) :: op
+    if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+    if (.not. c_associated(self%handle)) call fail(op, JABR_INVALID_ARGUMENT)
+  end subroutine require_sparse_success
+
+  function sparse_solve_vec(self, b) result(x)
+    class(sparse_factor), intent(in) :: self
+    real(c_double), intent(in) :: b(:)
+    real(c_double), allocatable :: x(:)
+    real(c_double), allocatable, target :: bt(:), xt(:)
+    integer(c_int) :: st
+
+    call require_sparse_success(self, "sparse.solve")
+    if (size(b) /= self%rows) call fail("sparse.solve", JABR_DIMENSION_MISMATCH)
+    allocate(x(self%cols))
+    if (self%cols == 0) return
+    allocate(bt(max(1, self%rows)), xt(max(1, self%cols)))
+    bt = 0.0_c_double
+    xt = 0.0_c_double
+    if (self%rows > 0) bt(1:self%rows) = b
+    st = c_sparse_solve(self%handle, bt, xt)
+    call check_status("sparse.solve", st)
+    x = xt(1:self%cols)
+  end function sparse_solve_vec
+
+  function sparse_solve_mat(self, b) result(x)
+    class(sparse_factor), intent(in) :: self
+    real(c_double), intent(in) :: b(:,:)
+    real(c_double), allocatable :: x(:,:), col(:)
+    integer :: i, j
+
+    call require_sparse_success(self, "sparse.solve")
+    if (size(b, 1) /= self%rows) call fail("sparse.solve", JABR_DIMENSION_MISMATCH)
+    allocate(x(self%cols, size(b, 2)))
+    do j = 1, size(b, 2)
+      col = self%solve_vec(b(:, j))
+      do i = 1, self%cols
+        x(i, j) = col(i)
+      end do
+    end do
+  end function sparse_solve_mat
+
+  subroutine sparse_factor_free_method(self)
+    class(sparse_factor), intent(inout) :: self
+    if (c_associated(self%handle)) then
+      call c_sparse_free(self%handle)
+      self%handle = c_null_ptr
+    end if
+  end subroutine sparse_factor_free_method
+
+  subroutine jabr_sparse_free(f)
+    type(sparse_factor), intent(inout) :: f
+    call f%free()
+  end subroutine jabr_sparse_free
+
+  function jabr_sparse_solve_vec(f, b) result(x)
+    type(sparse_factor), intent(in) :: f
+    real(c_double), intent(in) :: b(:)
+    real(c_double), allocatable :: x(:)
+    x = f%solve_vec(b)
+  end function jabr_sparse_solve_vec
+
+  function jabr_sparse_solve_mat(f, b) result(x)
+    type(sparse_factor), intent(in) :: f
+    real(c_double), intent(in) :: b(:,:)
+    real(c_double), allocatable :: x(:,:)
+    x = f%solve_mat(b)
+  end function jabr_sparse_solve_mat
+
+  logical function sparse_success(self) result(ok)
+    class(sparse_factor), intent(in) :: self
+    ok = self%raw_status == JABR_OK .and. c_associated(self%handle)
+  end function sparse_success
+
+  integer function sparse_info(self) result(n)
+    class(sparse_factor), intent(in) :: self
+    n = int(self%info_count)
+  end function sparse_info
+
+  integer function sparse_status(self) result(st)
+    class(sparse_factor), intent(in) :: self
+    st = self%raw_status
+  end function sparse_status
 
 end module jabr

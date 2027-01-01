@@ -90,7 +90,18 @@ pub fn build(b: *std.Build) void {
     // C-ABI library (`libjabr.so`/`.dylib`/`.dll` plus a static archive) and
     // its header, used by the Julia `Jabr.Zig` backend and any other language.
     const lib_step = b.step("lib", "Build the C-ABI shared and static libraries (zig-out/lib, zig-out/include)");
-    inline for (.{ std.builtin.LinkMode.dynamic, std.builtin.LinkMode.static }) |linkage| {
+    // Record the `-Dtypes` spec next to the library, so hosts (Jabr's
+    // `compile_zig` freshness check) know which types every build exports,
+    // including builds run by hand. It is installed only after every library
+    // installs, so a failed build leaves the record describing the old library.
+    const types_record = b.addWriteFiles().add("libjabr.types", types_opt);
+    const record_install = b.addInstallLibFile(types_record, "libjabr.types");
+    lib_step.dependOn(&record_install.step);
+    // No library installs unless every library compiled, so a partly failed
+    // build never pairs a new library with the old record.
+    var lib_compiles: [2]?*std.Build.Step = .{ null, null };
+    var lib_installs: [2]?*std.Build.Step = .{ null, null };
+    inline for (.{ std.builtin.LinkMode.dynamic, std.builtin.LinkMode.static }, 0..) |linkage, li| {
         // wasm has no stable shared-library format: static library only.
         const skip = linkage == .dynamic and target.result.cpu.arch.isWasm();
         if (!skip) {
@@ -106,8 +117,12 @@ pub fn build(b: *std.Build) void {
             const capi_options = b.addOptions();
             capi_options.addOption([]const u8, "types", types_opt);
             capi_mod.addOptions("build_options", capi_options);
+            // MSVC names both the static archive and the DLL's import library
+            // jabr.lib; give the archive its own name so it cannot overwrite
+            // the import library (other ABIs use distinct file names).
+            const msvc_static = linkage == .static and target.result.abi == .msvc;
             const lib = b.addLibrary(.{
-                .name = "jabr",
+                .name = if (msvc_static) "jabr_static" else "jabr",
                 .linkage = linkage,
                 .root_module = capi_mod,
                 .use_llvm = use_llvm,
@@ -118,15 +133,19 @@ pub fn build(b: *std.Build) void {
             lib.bundle_compiler_rt = true;
             const install = b.addInstallArtifact(lib, .{});
             lib_step.dependOn(&install.step);
+            record_install.step.dependOn(&install.step);
+            lib_compiles[li] = &lib.step;
+            lib_installs[li] = &install.step;
+        }
+    }
+    for (lib_installs, 0..) |maybe_install, i| {
+        const install = maybe_install orelse continue;
+        for (lib_compiles, 0..) |maybe_compile, j| {
+            if (i != j) if (maybe_compile) |compile| install.dependOn(compile);
         }
     }
     const header = b.addInstallHeaderFile(b.path("include/jabr.h"), "jabr.h");
     lib_step.dependOn(&header.step);
-    // Record the `-Dtypes` spec next to the library, so hosts (Jabr's
-    // `compile_zig` freshness check) know which types every build exports,
-    // including builds run by hand.
-    const types_record = b.addWriteFiles().add("libjabr.types", types_opt);
-    lib_step.dependOn(&b.addInstallLibFile(types_record, "libjabr.types").step);
 
     // Standalone WASI WebAssembly module (`jabr.wasm`) for the TypeScript and
     // JavaScript wrapper. It is single-threaded, links no libc and imports

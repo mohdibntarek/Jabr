@@ -8,6 +8,18 @@ static void Check(bool ok, string message)
 
 static bool Near(double a, double b, double tol = 1e-10) => Math.Abs(a - b) <= tol;
 
+static double MaxResidual(Matrix a, double[] x, double[] b)
+{
+    double worst = 0.0;
+    for (int i = 0; i < a.Rows; ++i)
+    {
+        double sum = 0.0;
+        for (int j = 0; j < a.Cols; ++j) sum += a[i, j] * x[j];
+        worst = Math.Max(worst, Math.Abs(sum - b[i]));
+    }
+    return worst;
+}
+
 JabrInfo.Load();
 Check(JabrInfo.Version == 4, "ABI version");
 Check(JabrInfo.HasType("f64"), "f64 compiled");
@@ -162,4 +174,250 @@ using (var tmp = new Workspace())
 }
 Check(Near(detached.Reconstruct()[1, 2], sa[1, 2]), "svd reconstruct after dispose");
 Check(Near(detachedEig.Reconstruct()[0, 1], sym[0, 1]), "eigen reconstruct after dispose");
+
+// Sparse direct factorizations (0-based CSC).
+var spdTriplets = new (int Row, int Col, double Value)[]
+{
+    (0, 0, 4.0), (1, 0, 1.0),
+    (0, 1, 1.0), (1, 1, 4.0), (2, 1, 1.0),
+    (1, 2, 1.0), (2, 2, 4.0), (3, 2, 1.0),
+    (2, 3, 1.0), (3, 3, 4.0),
+};
+var sparseA = SparseMatrix.FromTriplets(4, 4, spdTriplets);
+Check(sparseA.Rows == 4 && sparseA.Cols == 4 && sparseA.Nnz == 10, "sparse from triplets");
+Check(sparseA.ColPtr().SequenceEqual(new[] { 0, 2, 5, 8, 10 }), "sparse colptr");
+Check(sparseA.RowVal().SequenceEqual(new[] { 0, 1, 0, 1, 2, 1, 2, 3, 2, 3 }),
+    "sparse rowval");
+Check(sparseA.NzVal()[0] == 4.0 && sparseA.ToDense()[1, 2] == 1.0, "sparse values");
+var denseSparseA = sparseA.ToDense();
+Check(denseSparseA.Rows == 4 && Near(denseSparseA[3, 3], 4.0), "sparse to dense");
+
+var duplicateSparse = SparseMatrix.FromTriplets(2, 2,
+    new[] { (0, 0, 1.0), (0, 0, 2.0), (1, 1, 3.0) });
+Check(duplicateSparse.Nnz == 2 && Near(duplicateSparse.NzVal()[0], 3.0),
+    "sparse duplicate triplets summed");
+var denseRoundTrip = SparseMatrix.FromDense(spd);
+Check(denseRoundTrip.Nnz == 7 && Near(denseRoundTrip.ToDense()[2, 1], 1.0),
+    "sparse from dense");
+
+bool sparseThrew = false;
+try
+{
+    SparseMatrix.FromTriplets(2, 2, new[] { (2, 0, 1.0) });
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 4;
+}
+Check(sparseThrew, "sparse triplet out of range");
+sparseThrew = false;
+try
+{
+    _ = new SparseMatrix(2, 1, new[] { 0, 2 }, new[] { 1, 0 }, new[] { 1.0, 1.0 });
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 4;
+}
+Check(sparseThrew, "sparse unsorted row indices");
+sparseThrew = false;
+try
+{
+    _ = new SparseMatrix(2, 2, new[] { 0, 1 }, new[] { 0 }, new[] { 1.0 });
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 2;
+}
+Check(sparseThrew, "sparse colptr length");
+sparseThrew = false;
+try
+{
+    _ = new SparseMatrix(1, 1, new[] { 0, 1 }, new[] { 1 }, new[] { 1.0 });
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 4;
+}
+Check(sparseThrew, "sparse row out of range");
+
+double[] sparseRhs = { 1, 2, 3, 4 };
+double[] sparseRhs2 = { 4, 3, 2, 1 };
+
+var sparseChol = new SparseCholeskyFactor(sparseA);
+Check(sparseChol.Success && sparseChol.Info == 0 && sparseChol.Rows == 4
+    && sparseChol.Cols == 4, "sparse cholesky metadata");
+var sparseX = sparseChol.Solve(sparseRhs);
+Check(MaxResidual(denseSparseA, sparseX, sparseRhs) < 1e-10, "sparse cholesky solve");
+var sparseX2 = sparseChol.Solve(sparseRhs2);
+Check(MaxResidual(denseSparseA, sparseX2, sparseRhs2) < 1e-10, "sparse cholesky repeated solve");
+Check(MaxResidual(denseSparseA, sparseX, sparseRhs) < 1e-10, "sparse cholesky solve unchanged");
+var sparseRhsMat = Matrix.Array(new[]
+{
+    new[] { 1.0, 4.0 }, new[] { 2.0, 3.0 }, new[] { 3.0, 2.0 }, new[] { 4.0, 1.0 },
+});
+var sparseMsol = sparseChol.Solve(sparseRhsMat);
+Check(sparseMsol.Rows == 4 && sparseMsol.Cols == 2, "sparse cholesky matrix rhs shape");
+Check(MaxResidual(denseSparseA, new[] { sparseMsol[0, 0], sparseMsol[1, 0], sparseMsol[2, 0], sparseMsol[3, 0] },
+    new[] { 1.0, 2.0, 3.0, 4.0 }) < 1e-10, "sparse cholesky matrix rhs col0");
+Check(MaxResidual(denseSparseA, new[] { sparseMsol[0, 1], sparseMsol[1, 1], sparseMsol[2, 1], sparseMsol[3, 1] },
+    new[] { 4.0, 3.0, 2.0, 1.0 }) < 1e-10, "sparse cholesky matrix rhs col1");
+var sparseArrSol = sparseChol.Solve(sparseRhsMat.ToArray());
+Check(sparseArrSol.GetLength(0) == 4 && sparseArrSol.GetLength(1) == 2
+    && Near(sparseArrSol[2, 1], sparseMsol[2, 1]), "sparse cholesky 2d rhs");
+sparseChol.Close();
+sparseChol.Close();
+Check(sparseChol.IsDisposed, "sparse cholesky closed");
+sparseThrew = false;
+try
+{
+    sparseChol.Solve(sparseRhs);
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 4;
+}
+Check(sparseThrew, "sparse cholesky solve after close");
+sparseChol.Dispose();
+
+using (var sparseLdlt = new SparseLDLTFactor(sparseA))
+{
+    Check(sparseLdlt.Success && sparseLdlt.Info == 0, "sparse ldlt metadata");
+    var lx = sparseLdlt.Solve(sparseRhs);
+    Check(MaxResidual(denseSparseA, lx, sparseRhs) < 1e-10, "sparse ldlt solve");
+    var lx2 = sparseLdlt.Solve(sparseRhs2);
+    Check(MaxResidual(denseSparseA, lx2, sparseRhs2) < 1e-10, "sparse ldlt repeated solve");
+    var lxMat = sparseLdlt.Solve(sparseRhsMat);
+    Check(lxMat.Rows == 4 && lxMat.Cols == 2 && MaxResidual(denseSparseA,
+        new[] { lxMat[0, 0], lxMat[1, 0], lxMat[2, 0], lxMat[3, 0] },
+        new[] { 1.0, 2.0, 3.0, 4.0 }) < 1e-10, "sparse ldlt matrix rhs");
+}
+
+using (var sparseLu = new SparseLUFactor(sparseA))
+{
+    Check(sparseLu.Success && sparseLu.Info == 0, "sparse lu metadata");
+    var ux = sparseLu.Solve(sparseRhs);
+    Check(MaxResidual(denseSparseA, ux, sparseRhs) < 1e-10, "sparse lu solve");
+    var ux2 = sparseLu.Solve(sparseRhs2);
+    Check(MaxResidual(denseSparseA, ux2, sparseRhs2) < 1e-10, "sparse lu repeated solve");
+    var uxMat = sparseLu.Solve(sparseRhsMat.ToArray());
+    Check(uxMat.GetLength(0) == 4 && Near(uxMat[0, 1], ux2[0]), "sparse lu 2d rhs");
+}
+
+using (var sparseQr = new SparseQRFactor(SparseMatrix.FromDense(tall)))
+{
+    Check(sparseQr.Success && sparseQr.Rows == 4 && sparseQr.Cols == 2, "sparse qr metadata");
+    var qsol = sparseQr.Solve(new[] { 1.0, 2.0, 3.0, 4.0 });
+    Check(qsol.Length == 2 && Near(qsol[0], 1.0) && Near(qsol[1], 1.0), "sparse qr least squares");
+    var qsol2 = sparseQr.Solve(new[] { 1.0, 1.0, 1.0, 1.0 });
+    Check(qsol2.Length == 2 && Near(qsol2[0], 1.0) && Near(qsol2[1], 0.0),
+        "sparse qr repeated solve");
+    var qbMat = Matrix.Array(new[] { new[] { 1.0 }, new[] { 2.0 }, new[] { 3.0 }, new[] { 4.0 } });
+    var qsolMat = sparseQr.Solve(qbMat);
+    Check(qsolMat.Rows == 2 && qsolMat.Cols == 1 && Near(qsolMat[0, 0], 1.0)
+        && Near(qsolMat[1, 0], 1.0), "sparse qr matrix rhs");
+    var qsolArr = sparseQr.Solve(qbMat.ToArray());
+    Check(qsolArr.GetLength(0) == 2 && Near(qsolArr[1, 0], 1.0), "sparse qr 2d rhs");
+}
+
+using (var wsSparseLu = ws.SparseLu(sparseA))
+{
+    var wsSol = wsSparseLu.Solve(sparseRhs);
+    Check(MaxResidual(denseSparseA, wsSol, sparseRhs) < 1e-10, "workspace sparse lu");
+}
+using (var wsSparseChol = ws.SparseCholesky(sparseA))
+{
+    Check(wsSparseChol.Success, "workspace sparse cholesky");
+}
+using (var wsSparseLdlt = ws.SparseLdlt(sparseA))
+{
+    Check(wsSparseLdlt.Success, "workspace sparse ldlt");
+}
+using (var wsSparseQr = ws.SparseQr(SparseMatrix.FromDense(tall)))
+{
+    Check(wsSparseQr.Success, "workspace sparse qr");
+}
+
+sparseThrew = false;
+try
+{
+    _ = new SparseCholeskyFactor(SparseMatrix.FromDense(
+        Matrix.Array(new[] { new[] { 1.0, 2.0 }, new[] { 2.0, 1.0 } })));
+}
+catch (JabrException e)
+{
+    sparseThrew = e.IsNotPositiveDefinite;
+}
+Check(sparseThrew, "sparse cholesky not positive definite");
+
+sparseThrew = false;
+try
+{
+    _ = new SparseLDLTFactor(SparseMatrix.FromDense(
+        Matrix.Array(new[] { new[] { 1.0, 2.0 }, new[] { 2.0, 4.0 } })));
+}
+catch (JabrException e)
+{
+    sparseThrew = e.IsSingular;
+}
+Check(sparseThrew, "sparse ldlt singular");
+
+sparseThrew = false;
+try
+{
+    _ = new SparseLUFactor(SparseMatrix.FromDense(
+        Matrix.Array(new[] { new[] { 1.0, 2.0 }, new[] { 2.0, 4.0 } })));
+}
+catch (JabrException e)
+{
+    sparseThrew = e.IsSingular;
+}
+Check(sparseThrew, "sparse lu singular");
+
+sparseThrew = false;
+try
+{
+    _ = new SparseQRFactor(SparseMatrix.FromDense(a23));
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 2;
+}
+Check(sparseThrew, "sparse qr wide rejected");
+
+sparseThrew = false;
+try
+{
+    _ = new SparseLUFactor(SparseMatrix.FromDense(a23));
+}
+catch (JabrException e)
+{
+    sparseThrew = e.Status == 2;
+}
+Check(sparseThrew, "sparse lu non-square rejected");
+
+using (var sparseCholCheck = new SparseCholeskyFactor(sparseA))
+{
+    sparseThrew = false;
+    try
+    {
+        sparseCholCheck.Solve(new[] { 1.0, 2.0, 3.0 });
+    }
+    catch (JabrException e)
+    {
+        sparseThrew = e.Status == 2;
+    }
+    Check(sparseThrew, "sparse wrong rhs length");
+    sparseThrew = false;
+    try
+    {
+        sparseCholCheck.Solve(Matrix.Array(new[] { new[] { 1.0 }, new[] { 2.0 }, new[] { 3.0 } }));
+    }
+    catch (JabrException e)
+    {
+        sparseThrew = e.Status == 2;
+    }
+    Check(sparseThrew, "sparse wrong matrix rhs rows");
+}
+
 Console.WriteLine("All C# tests passed.");

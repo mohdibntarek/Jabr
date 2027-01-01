@@ -50,8 +50,13 @@ from .factorizations import (
     LUFactor,
     QRFactor,
     SVDFactor,
+    SparseCholeskyFactor,
+    SparseLDLTFactor,
+    SparseLUFactor,
+    SparseQRFactor,
     TriangularFactor,
 )
+from .sparse import SparseCSC, as_sparse_csc
 from .linalg import (
     bunchkaufman,
     cho_factor,
@@ -211,6 +216,12 @@ __all__ = [
     "SVDFactor",
     "LQFactor",
     "TriangularFactor",
+    "SparseCSC",
+    "as_sparse_csc",
+    "SparseCholeskyFactor",
+    "SparseLDLTFactor",
+    "SparseLUFactor",
+    "SparseQRFactor",
     # NumPy-style linalg
     "matmul",
     "dot",

@@ -74,6 +74,23 @@ class CVector(ctypes.Structure):
     ]
 
 
+class CSparseCSC(ctypes.Structure):
+    """C ``jabr_sparse_csc`` descriptor (0-based compressed sparse columns)."""
+
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("colptr", ctypes.POINTER(ctypes.c_size_t)),
+        ("rowval", ctypes.POINTER(ctypes.c_size_t)),
+        ("rows", ctypes.c_size_t),
+        ("cols", ctypes.c_size_t),
+        ("nnz", ctypes.c_size_t),
+    ]
+
+
+# Common C ABI naming alias.
+jabr_sparse_csc = CSparseCSC
+
+
 class CComplexF32(ctypes.Structure):
     _fields_ = [("re", ctypes.c_float), ("im", ctypes.c_float)]
 
@@ -328,6 +345,16 @@ class _TypeAPI:
         self.ldlt_factor_1b = bind("ldlt_factor_1b", I, ldlt_args)
         self.ldlt_unpivoted_factor_0b = bind("ldlt_unpivoted_factor_0b", I, ldlt_args)
         self.ldlt_unpivoted_factor_1b = bind("ldlt_unpivoted_factor_1b", I, ldlt_args)
+
+        # Sparse direct factorizations (0-based CSC input, opaque handles).
+        PS = ctypes.POINTER(CSparseCSC)
+        PO = ctypes.POINTER(PVoid)
+        self.sparse_cholesky_factor = bind("sparse_cholesky_factor", I, [PS, I, PO, PZ])
+        self.sparse_ldlt_factor = bind("sparse_ldlt_factor", I, [PS, PO, PZ])
+        self.sparse_lu_factor = bind("sparse_lu_factor", I, [PS, PO, PZ])
+        self.sparse_qr_factor = bind("sparse_qr_factor", I, [PS, PO, PZ])
+        self.sparse_factor_solve = bind("sparse_factor_solve", I, [PVoid, PT, PT])
+        self.sparse_factor_free = bind("sparse_factor_free", RNone, [PVoid])
 
         # Dense spectral decompositions.  ``values``/``s`` are real (R) for
         # eigen_sym and svd_factor; eigen_general writes complex values, and
