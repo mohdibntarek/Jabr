@@ -123,13 +123,25 @@ end
 # column never overwrites one that has not moved yet; `unsafe_copyto!` on
 # pointers is a memmove) and return a tight matrix over that memory. Only
 # call it on fresh factor storage nothing else references.
-function _tight_factor(F::AbstractLayoutMatrix{T,ColMajor}) where {T}
+#
+# With `threads > 1` (large factors only) the columns are split into
+# contiguous chunks moved concurrently. A chunk's destinations can overlap
+# only the sources of the last few columns of the chunk before it, so those
+# columns are first saved to scratch (all chunks, in parallel); after that
+# every chunk moves left to right independently.
+function _tight_factor(F::AbstractLayoutMatrix{T,ColMajor}, threads::Integer=1) where {T}
     m, n, ld = F.rows, F.cols, F.ld
     ld == m && return F
+    nw = isbitstype(T) ? min(Int(threads), Threads.nthreads(), (n - 1) ÷ 64) : 1
+    nw = widemul(m, n) * sizeof(T) >= (1 << 22) ? nw : 1
     GC.@preserve F begin
         p = pointer(F)
-        for j in 1:(n - 1)
-            unsafe_copyto!(p + j * m * sizeof(T), p + j * ld * sizeof(T), m)
+        if nw <= 1
+            for j in 1:(n - 1)
+                unsafe_copyto!(p + j * m * sizeof(T), p + j * ld * sizeof(T), m)
+            end
+        else
+            _tight_move_threaded!(p, m, n, ld, nw)
         end
     end
     return if F isa Zig.LayoutMatrix
@@ -137,6 +149,45 @@ function _tight_factor(F::AbstractLayoutMatrix{T,ColMajor}) where {T}
     else
         Julia.LayoutMatrix{T,ColMajor}(F.mem, F.offset, m, n, m)
     end
+end
+
+function _tight_move_threaded!(p::Ptr{T}, m::Int, n::Int, ld::Int, nw::Int) where {T}
+    # Chunk t moves columns [c[t], c[t+1]) (column 0 stays in place).
+    c = [1 + div((n - 1) * t, nw) for t in 0:nw]
+    # Columns of chunk t whose source reaches the next chunk's first
+    # destination c[t+1]*m: i*ld + m > c[t+1]*m.
+    s = [max(c[t], div(c[t + 1] * m - m, ld) + 1) for t in 1:nw]
+    off = zeros(Int, nw + 1)
+    for t in 1:nw
+        off[t + 1] = off[t] + (c[t + 1] - s[t]) * m
+    end
+    scratch = Vector{T}(undef, off[end])
+    GC.@preserve scratch begin
+        q = pointer(scratch)
+        sz = sizeof(T)
+        JuliaBlas3._run_parallel_workers(
+            nw,
+            w -> begin
+                t = w + 1
+                for i in s[t]:(c[t + 1] - 1)
+                    unsafe_copyto!(q + (off[t] + (i - s[t]) * m) * sz, p + i * ld * sz, m)
+                end
+            end,
+        )
+        JuliaBlas3._run_parallel_workers(
+            nw,
+            w -> begin
+                t = w + 1
+                for i in c[t]:(s[t] - 1)
+                    unsafe_copyto!(p + i * m * sz, p + i * ld * sz, m)
+                end
+                for i in s[t]:(c[t + 1] - 1)
+                    unsafe_copyto!(p + i * m * sz, q + (off[t] + (i - s[t]) * m) * sz, m)
+                end
+            end,
+        )
+    end
+    return nothing
 end
 
 # Tight (unpadded) column-major output of the same family as A, for results
@@ -2276,6 +2327,7 @@ function _zig_cholesky_factor!(
     w::Zig.Workspace{T},
     threads::Integer,
 ) where {T}
+    JuliaBlas3._pool_park!()  # spinning Julia workers would slow libjabr's threads
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_cholesky_factor"))
     # Ensure the input is a Zig layout matrix; copy if it is a view/plain
@@ -2312,6 +2364,7 @@ function _zig_lu_factor!(
     w::Zig.Workspace{T},
     threads::Integer,
 ) where {T}
+    JuliaBlas3._pool_park!()  # spinning Julia workers would slow libjabr's threads
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_lu_factor_1b"))
     Pin = if P isa Zig.LayoutMatrix
@@ -2370,6 +2423,7 @@ function _zig_qr_factor!(
     w::Zig.Workspace{T},
     threads::Integer,
 ) where {T}
+    JuliaBlas3._pool_park!()  # spinning Julia workers would slow libjabr's threads
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_qr_factor_1b"))
     Pin = if P isa Zig.LayoutMatrix
@@ -2415,6 +2469,7 @@ function _zig_ldlt_factor!(
     w::Zig.Workspace{T},
     threads::Integer,
 ) where {T}
+    JuliaBlas3._pool_park!()  # spinning Julia workers would slow libjabr's threads
     tag = _ZIG_FACTOR_TAGS[T]
     suffix = pivot ? "_ldlt_factor_1b" : "_ldlt_unpivoted_factor_1b"
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, suffix))
@@ -2466,6 +2521,7 @@ function _zig_ldlt_factor_compact!(
     w::Zig.Workspace{T},
     threads::Integer,
 ) where {T}
+    JuliaBlas3._pool_park!()  # spinning Julia workers would slow libjabr's threads
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_ldlt_factor_compact_1b"))
     Pin = if P isa Zig.LayoutMatrix
@@ -2554,7 +2610,9 @@ function cholesky(
     if _is_zig_dense(A)
         Fz = F::Zig.ColMajorMatrix{T}
         if fused
-            hok = _f_sym_check_copy!(Fz, A, upper, true, threads, true)
+            # libjabr zeroes the strict upper triangle of an aliased input
+            # itself, so the copy skips it (less memory traffic).
+            hok = _f_sym_check_copy!(Fz, A, upper, true, threads, false)
             hok || _throw_dense_not_sym(A, :cholesky)
             P = Fz
             upper = false
@@ -2562,7 +2620,7 @@ function cholesky(
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
         info = _chol_check_finite(Fz, info, check)
-        return CholeskyFactor(_tight_factor(Fz), info)
+        return CholeskyFactor(_tight_factor(Fz, threads), info)
     else
         if fused
             hok = _f_sym_check_copy!(F, A, upper, true, threads, true)
@@ -2572,7 +2630,7 @@ function cholesky(
         fused || _copy_lower_sym!(F, P, upper, herm)
         info = _jl_cholesky!(F, check, threads, w)
         info = _chol_check_finite(F, info, check)
-        return CholeskyFactor(_tight_factor(F), info)
+        return CholeskyFactor(_tight_factor(F, threads), info)
     end
 end
 
@@ -2696,7 +2754,9 @@ function ldlt(
             )
             _ldlt_compact_from_dense!(Ddiag, Dsub, Dz, block2)
         end
-        return LDLTFactor(_tight_factor(Lz), Ddiag, Dsub, p, block2, info, :L, herm, pivot)
+        return LDLTFactor(
+            _tight_factor(Lz, threads), Ddiag, Dsub, p, block2, info, :L, herm, pivot
+        )
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivot
@@ -2731,7 +2791,9 @@ function ldlt(
                 end
             end
         end
-        return LDLTFactor(_tight_factor(L), Ddiag, Dsub, p, block2, info, :L, herm, pivot)
+        return LDLTFactor(
+            _tight_factor(L, threads), Ddiag, Dsub, p, block2, info, :L, herm, pivot
+        )
     end
 end
 
@@ -2788,12 +2850,12 @@ function lu(
         info = _zig_lu_factor!(
             Fz, _zig_factor_source!(Fz, A, threads), p, ipiv, check, w, threads
         )
-        return LUFactor(_tight_factor(Fz), p, ipiv, m, n, info)
+        return LUFactor(_tight_factor(Fz, threads), p, ipiv, m, n, info)
     else
         _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _jl_lu!(F, p, ipiv, check, threads, w)
-        return LUFactor(_tight_factor(F), p, ipiv, m, n, info)
+        return LUFactor(_tight_factor(F, threads), p, ipiv, m, n, info)
     end
 end
 
@@ -2861,7 +2923,7 @@ function qr(
         info = _zig_qr_factor!(
             Fz, _zig_factor_source!(Fz, A, threads), tau, p, pivoted, w, threads
         )
-        return QRFactor(_tight_factor(Fz), tau, p, m, n, full, pivoted, info)
+        return QRFactor(_tight_factor(Fz, threads), tau, p, m, n, full, pivoted, info)
     else
         _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2875,7 +2937,7 @@ function qr(
         else
             info = _jl_qr_blocked!(F, tau, p, threads, w)
         end
-        return QRFactor(_tight_factor(F), tau, p, m, n, full, pivoted, info)
+        return QRFactor(_tight_factor(F, threads), tau, p, m, n, full, pivoted, info)
     end
 end
 
@@ -3007,7 +3069,7 @@ function _qr_factor_inplace(At::AbstractMatrix{T}; threads::Integer, ws=nothing)
     else
         info = _jl_qr_blocked!(At, tau, p, threads, w)
     end
-    return QRFactor(_tight_factor(At), tau, p, m, n, false, false, info)
+    return QRFactor(_tight_factor(At, threads), tau, p, m, n, false, false, info)
 end
 
 function lq(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)

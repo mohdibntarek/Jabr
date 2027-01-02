@@ -5414,6 +5414,9 @@ const _WORKER_ERR = Ref{Any}(nothing)
 const _WORKER_BUSY = Threads.Atomic{Bool}(false)
 const _WORKER_READY = Ref(false)
 const _WORKER_NT = Ref(0)
+# Set by `_pool_park!` to send spinning workers to sleep at once; cleared by
+# the next dispatch.
+const _WORKER_PARK = Threads.Atomic{Bool}(false)
 
 @inline function _pool_ptr(k::Int)
     return reinterpret(Ptr{UInt32}, pointer(_WORKER_STATES) + k * _WS_STRIDE)
@@ -5439,7 +5442,7 @@ function _pool_worker_loop(k::Int)
             ccall(:jl_cpu_pause, Cvoid, ())
             Base.GC.safepoint()
             wait_counter += UInt32(1)
-            if wait_counter > _WS_MAX_SPIN
+            if wait_counter > _WS_MAX_SPIN || _WORKER_PARK[]
                 wait_counter = UInt32(0)
                 if _pool_cas_u32!(p, _WS_SPIN, _WS_WAIT)
                     c = _WORKER_CONDS[k]
@@ -5452,6 +5455,16 @@ function _pool_worker_loop(k::Int)
             end
         end
     end
+    return nothing
+end
+
+# Sends the pool's idle spinning workers to sleep now instead of after their
+# spin budget (up to milliseconds). Call before handing the cores to other
+# threads, e.g. a multi-threaded libjabr call right after a threaded Julia
+# pass (the check + copy front ends), where spinning workers would compete
+# with the native pool's threads. The next dispatch wakes them as usual.
+function _pool_park!()
+    _WORKER_READY[] && (_WORKER_PARK[] = true)
     return nothing
 end
 
@@ -5546,6 +5559,7 @@ end
 function _pool_dispatch!(nw::Int, f::F) where {F}
     # Defensive: never publish over a share that is still in flight.
     _pool_wait_idle(nw)
+    _WORKER_PARK[] = false
     _WORKER_ERR[] = nothing
     _WORKER_JOB[] = f
     for k in 1:(nw - 1)
