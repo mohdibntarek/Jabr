@@ -20,6 +20,39 @@
 
 export EigenFactor, SVDFactor
 
+# Flush-to-zero for converging QR sweeps (the same guard as the Zig kernels'
+# `FlushSubnormals`).  Entries that decay into the subnormal range lie far
+# below every deflation threshold, yet x86 computes with them about 100x
+# slower, and converging Schur sweeps spend much of their time on such
+# operands.  Flushing is only safe when no input entry is itself that small:
+# DAZ would read a genuine tiny entry as zero and lose an exact eigenvalue, so
+# the mode stays off when any nonzero entry lies below floatmin/eps.  Callers
+# leave before the final rescaling, so outputs are never flushed.  The mode is
+# per thread: only serial kernels with no yield points may use it.
+@inline function _s_has_tiny(x::R, thr::R) where {R<:Real}
+    return !iszero(x) && abs(x) < thr
+end
+@inline _s_has_tiny(x::Complex{R}, thr::R) where {R<:Real} =
+    _s_has_tiny(real(x), thr) || _s_has_tiny(imag(x), thr)
+
+# Enter FTZ/DAZ unless a nonzero entry of column-major M (only rows
+# i <= j + band of column j) is below floatmin/eps.  Returns the previous mode
+# for `_s_ftz_leave`, or `nothing` when the mode was not changed.
+function _s_ftz_enter(M::Matrix{T}, band::Int) where {T}
+    R = real(T)
+    (R === Float32 || R === Float64) || return nothing
+    thr = floatmin(R) / eps(R)
+    n, m = size(M)
+    @inbounds for j in 1:m, i in 1:min(n, j + band)
+        _s_has_tiny(M[i, j], thr) && return nothing
+    end
+    prev = get_zero_subnormals()
+    set_zero_subnormals(true)
+    return prev
+end
+_s_ftz_leave(prev::Nothing) = nothing
+_s_ftz_leave(prev::Bool) = (set_zero_subnormals(prev); nothing)
+
 struct EigenFactor{T,R,M<:AbstractLayoutMatrix{T}} <: AbstractFactorization{T}
     values::Vector{R}
     vectors::M
@@ -1995,6 +2028,15 @@ function _s_schur_qr!(H::Matrix{ComplexF16}, Z::Union{Nothing,Matrix{ComplexF16}
 end
 
 function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
+    ftz = _s_ftz_enter(H, 1)
+    try
+        return _s_schur_qr_sweep!(H, Z)
+    finally
+        _s_ftz_leave(ftz)
+    end
+end
+
+function _s_schur_qr_sweep!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
     R = real(C)
     n = size(H, 1)
     want_z = Z !== nothing
@@ -2084,13 +2126,17 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
                 end
                 c, s = _s_givens_c(x, y)
                 c0 = max(1, k - 1)
-                # conceptual left rotation of H rows k,k+1, columns c0..n
+                # Eigenvalues only (no Z): as zlahqr with wantt = false, keep
+                # the rotations inside the active window [l, m).
+                c_end = want_z ? n : m
+                r0 = want_z ? 1 : l
+                # conceptual left rotation of H rows k,k+1, columns c0..c_end
                 p1 = _fpadd(pHT, (k - 1) * n + (c0 - 1))
                 p2 = _fpadd(pHT, k * n + (c0 - 1))
-                _s_rot_cols_left!(p1, p2, n - c0 + 1, c, s)
-                # conceptual right rotation of H columns k,k+1, rows 1..r1
+                _s_rot_cols_left!(p1, p2, c_end - c0 + 1, c, s)
+                # conceptual right rotation of H columns k,k+1, rows r0..r1
                 r1 = min(k + 2, m)
-                _s_left_rot!(HT, n, k, k + 1, 1, r1, c, conj(s))
+                _s_left_rot!(HT, n, k, k + 1, r0, r1, c, conj(s))
                 if Z !== nothing
                     _s_right_rotH!(Z, n, k, k + 1, 1, n, c, s)
                 end

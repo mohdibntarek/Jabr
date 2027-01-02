@@ -159,7 +159,9 @@ end
                 tol * max(1, LinearAlgebra.norm(A))
             ref = LinearAlgebra.eigen(copy(A))
             @test spec_set_matches(vals, ref.values, 5e-4)
-            @test spec_set_matches(Jabr.eigvals(M), vals, 1e-6)
+            # eigvals skips the updates outside the active window (LAPACK's
+            # wantt = false), so it agrees with eigen to rounding, not bitwise.
+            @test spec_set_matches(Jabr.eigvals(M), vals, max(1e-6, 50 * eps(R)))
             if n <= 5
                 Mr = Matrix(F)
                 @test maximum(abs.(Mr .- A)) < tol * max(1, LinearAlgebra.norm(A))
