@@ -1,32 +1,32 @@
 engine	label	family	N	rows	cols	nnz	factor	method	threads	ms	min_ms	resid	nsamples	status
-# smf_version=0.3.4 blas=openblas ordering=0 scaling=3 pivoting=0 julia_nthreads=1
-smf	lap2d_60	lap2d	60	3600	3600	17760	chol	smf_auto	1	1.62061	1.60545	6.76902e-14	5	ok
-smf	lap2d_60	lap2d	60	3600	3600	17760	ldlt	smf_auto	1	1.65734	1.62355	6.76346e-14	5	ok
+# smf_version=0.3.4 blas=openblas threads=1 ordering=0 scaling=3 pivoting=0 julia_nthreads=1
+smf	lap2d_60	lap2d	60	3600	3600	17760	chol	smf_auto	1	1.57043	1.53427	6.76902e-14	5	ok
+smf	lap2d_60	lap2d	60	3600	3600	17760	ldlt	smf_auto	1	1.62567	1.60288	6.76346e-14	5	ok
 smf	lap2d_60	lap2d	60	3600	3600	17760	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	lap2d_60	lap2d	60	3600	3600	17760	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	lap2d_120	lap2d	120	14400	14400	71520	chol	smf_auto	1	6.01892	5.92297	2.50258e-13	5	ok
-smf	lap2d_120	lap2d	120	14400	14400	71520	ldlt	smf_auto	1	6.73225	6.39435	2.59386e-13	5	ok
+smf	lap2d_120	lap2d	120	14400	14400	71520	chol	smf_auto	1	6.07587	5.98832	2.50258e-13	5	ok
+smf	lap2d_120	lap2d	120	14400	14400	71520	ldlt	smf_auto	1	6.41703	6.36278	2.59386e-13	5	ok
 smf	lap2d_120	lap2d	120	14400	14400	71520	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	lap2d_120	lap2d	120	14400	14400	71520	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	lap2d_100	lap2d	100	10000	10000	49600	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	lap3d_16	lap3d	16	4096	4096	27136	chol	smf_auto	1	5.35073	5.19401	8.31691e-15	5	ok
-smf	lap3d_16	lap3d	16	4096	4096	27136	ldlt	smf_auto	1	5.73466	5.69918	8.35634e-15	5	ok
+smf	lap3d_16	lap3d	16	4096	4096	27136	chol	smf_auto	1	5.31114	5.22469	8.31691e-15	5	ok
+smf	lap3d_16	lap3d	16	4096	4096	27136	ldlt	smf_auto	1	5.75912	5.68028	8.35634e-15	5	ok
 smf	lap3d_16	lap3d	16	4096	4096	27136	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	lap3d_20	lap3d	20	8000	8000	53600	chol	smf_auto	1	15.1946	14.941	1.2721e-14	5	ok
-smf	lap3d_20	lap3d	20	8000	8000	53600	ldlt	smf_auto	1	18.4365	17.9136	1.28891e-14	5	ok
+smf	lap3d_20	lap3d	20	8000	8000	53600	chol	smf_auto	1	14.9475	14.8819	1.2721e-14	5	ok
+smf	lap3d_20	lap3d	20	8000	8000	53600	ldlt	smf_auto	1	16.6485	16.5591	1.28891e-14	5	ok
 smf	lap3d_20	lap3d	20	8000	8000	53600	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	conv2d_60	conv2d	60	3600	3600	17760	chol	smf_auto	1	1.58602	1.5663	0.916829	5	ok
-smf	conv2d_60	conv2d	60	3600	3600	17760	ldlt	smf_auto	1	1.63235	1.61453	0.916829	5	ok
+smf	conv2d_60	conv2d	60	3600	3600	17760	chol	smf_auto	1	1.55998	1.53053	0.916829	5	ok
+smf	conv2d_60	conv2d	60	3600	3600	17760	ldlt	smf_auto	1	1.62076	1.61325	0.916829	5	ok
 smf	conv2d_60	conv2d	60	3600	3600	17760	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	conv2d_60	conv2d	60	3600	3600	17760	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	elastic_16	elastic	16	768	768	10944	chol	smf_auto	1	0.327309	0.306239	1.38089e-14	5	ok
-smf	elastic_16	elastic	16	768	768	10944	ldlt	smf_auto	1	0.441079	0.423733	7.67922e-15	5	ok
-smf	elastic_20	elastic	20	1200	1200	17280	chol	smf_auto	1	0.589116	0.586624	2.21481e-14	5	ok
-smf	elastic_20	elastic	20	1200	1200	17280	ldlt	smf_auto	1	0.858651	0.837729	1.17404e-14	5	ok
-smf	kkt_10	kkt	10	110	110	660	ldlt	smf_auto	1	0.072812	0.069025	4.20501e-16	5	ok
+smf	elastic_16	elastic	16	768	768	10944	chol	smf_auto	1	0.299743	0.293164	1.38089e-14	5	ok
+smf	elastic_16	elastic	16	768	768	10944	ldlt	smf_auto	1	0.422591	0.411893	7.67922e-15	5	ok
+smf	elastic_20	elastic	20	1200	1200	17280	chol	smf_auto	1	0.575703	0.571292	2.21481e-14	5	ok
+smf	elastic_20	elastic	20	1200	1200	17280	ldlt	smf_auto	1	0.837483	0.832487	1.17404e-14	5	ok
+smf	kkt_10	kkt	10	110	110	660	ldlt	smf_auto	1	0.063948	0.055839	4.20501e-16	5	ok
 smf	kkt_10	kkt	10	110	110	660	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	kkt_10	kkt	10	110	110	660	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	kkt_20	kkt	20	420	420	2720	ldlt	smf_auto	1	0.311686	0.310283	4.20222e-15	5	ok
+smf	kkt_20	kkt	20	420	420	2720	ldlt	smf_auto	1	0.308497	0.29899	4.20222e-15	5	ok
 smf	kkt_20	kkt	20	420	420	2720	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	kkt_20	kkt	20	420	420	2720	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	random_200	random	200	200	200	1044	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
@@ -34,10 +34,52 @@ smf	random_200	random	200	200	200	1044	qr	unsupported	1	NaN	NaN	NaN	5	unsupporte
 smf	random_500	random	500	500	500	2576	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	random_500	random	500	500	500	2576	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	block_256	block	256	256	256	2048	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
-smf	dense_180	dense_spd	180	180	180	32400	chol	smf_auto	1	0.287633	0.281325	6.41788e-16	5	ok
-smf	dense_200	dense_spd	200	200	200	40000	chol	smf_auto	1	0.370408	0.347117	7.15297e-16	5	ok
-smf	dense_200	dense_spd	200	200	200	40000	ldlt	smf_auto	1	0.38312	0.365852	7.40153e-16	5	ok
+smf	dense_180	dense_spd	180	180	180	32400	chol	smf_auto	1	0.276587	0.272598	6.41788e-16	5	ok
+smf	dense_200	dense_spd	200	200	200	40000	chol	smf_auto	1	0.35342	0.343835	7.15297e-16	5	ok
+smf	dense_200	dense_spd	200	200	200	40000	ldlt	smf_auto	1	0.407325	0.377902	7.40153e-16	5	ok
 smf	dense_200	dense_spd	200	200	200	40000	lu	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	dense_200	dense_spd	200	200	200	40000	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	tall_200	tall	200	400	200	467	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
 smf	wide_200	wide	200	200	400	466	qr	unsupported	1	NaN	NaN	NaN	5	unsupported factor
+# smf_version=0.3.4 blas=openblas threads=4 ordering=0 scaling=3 pivoting=0 julia_nthreads=1
+smf	lap2d_60	lap2d	60	3600	3600	17760	chol	smf_auto	4	1.82914	1.7444	6.73178e-14	5	ok
+smf	lap2d_60	lap2d	60	3600	3600	17760	ldlt	smf_auto	4	1.72167	1.65953	6.68578e-14	5	ok
+smf	lap2d_60	lap2d	60	3600	3600	17760	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	lap2d_60	lap2d	60	3600	3600	17760	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	lap2d_120	lap2d	120	14400	14400	71520	chol	smf_auto	4	4.87678	4.7285	2.4756e-13	5	ok
+smf	lap2d_120	lap2d	120	14400	14400	71520	ldlt	smf_auto	4	5.19344	5.02354	2.56937e-13	5	ok
+smf	lap2d_120	lap2d	120	14400	14400	71520	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	lap2d_120	lap2d	120	14400	14400	71520	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	lap2d_100	lap2d	100	10000	10000	49600	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	lap3d_16	lap3d	16	4096	4096	27136	chol	smf_auto	4	4.59086	4.16017	8.24897e-15	5	ok
+smf	lap3d_16	lap3d	16	4096	4096	27136	ldlt	smf_auto	4	4.726	4.58138	8.39804e-15	5	ok
+smf	lap3d_16	lap3d	16	4096	4096	27136	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	lap3d_20	lap3d	20	8000	8000	53600	chol	smf_auto	4	11.0307	10.7933	1.27707e-14	5	ok
+smf	lap3d_20	lap3d	20	8000	8000	53600	ldlt	smf_auto	4	12.4313	12.4006	1.26423e-14	5	ok
+smf	lap3d_20	lap3d	20	8000	8000	53600	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	conv2d_60	conv2d	60	3600	3600	17760	chol	smf_auto	4	1.53061	1.48338	0.916829	5	ok
+smf	conv2d_60	conv2d	60	3600	3600	17760	ldlt	smf_auto	4	1.59413	1.57077	0.916829	5	ok
+smf	conv2d_60	conv2d	60	3600	3600	17760	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	conv2d_60	conv2d	60	3600	3600	17760	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	elastic_16	elastic	16	768	768	10944	chol	smf_auto	4	0.309698	0.30637	1.38089e-14	5	ok
+smf	elastic_16	elastic	16	768	768	10944	ldlt	smf_auto	4	0.439688	0.437264	7.67922e-15	5	ok
+smf	elastic_20	elastic	20	1200	1200	17280	chol	smf_auto	4	0.605996	0.598317	2.21481e-14	5	ok
+smf	elastic_20	elastic	20	1200	1200	17280	ldlt	smf_auto	4	0.905097	0.886251	1.17404e-14	5	ok
+smf	kkt_10	kkt	10	110	110	660	ldlt	smf_auto	4	0.069213	0.058744	4.20501e-16	5	ok
+smf	kkt_10	kkt	10	110	110	660	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	kkt_10	kkt	10	110	110	660	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	kkt_20	kkt	20	420	420	2720	ldlt	smf_auto	4	0.316314	0.316086	4.20222e-15	5	ok
+smf	kkt_20	kkt	20	420	420	2720	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	kkt_20	kkt	20	420	420	2720	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	random_200	random	200	200	200	1044	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	random_200	random	200	200	200	1044	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	random_500	random	500	500	500	2576	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	random_500	random	500	500	500	2576	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	block_256	block	256	256	256	2048	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	dense_180	dense_spd	180	180	180	32400	chol	smf_auto	4	0.291607	0.281877	6.41788e-16	5	ok
+smf	dense_200	dense_spd	200	200	200	40000	chol	smf_auto	4	0.349473	0.335642	7.15297e-16	5	ok
+smf	dense_200	dense_spd	200	200	200	40000	ldlt	smf_auto	4	0.385378	0.367138	7.40153e-16	5	ok
+smf	dense_200	dense_spd	200	200	200	40000	lu	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	dense_200	dense_spd	200	200	200	40000	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	tall_200	tall	200	400	200	467	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor
+smf	wide_200	wide	200	200	400	466	qr	unsupported	4	NaN	NaN	NaN	5	unsupported factor

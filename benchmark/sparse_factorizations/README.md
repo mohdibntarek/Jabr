@@ -115,15 +115,19 @@ commit. This writes `results/<machine>/summary.md` with absolute medians, wins, 
 ## Recorded results
 
 Host: 12th Gen Intel Core i9-12900K, WSL2 Linux, Julia 1.12.6, Zig 0.17,
-`Float64` CSC, single-thread. External versions: SuiteSparse from Julia 1.12
-SparseArrays (CHOLMOD/UMFPACK/SPQR), MUMPS 5.9.2, Eigen 3.4.0, faer 0.24.4,
-SMF 0.3.4. SuiteSparse's dense kernels call the OpenBLAS bundled with Julia
-(through libblastrampoline), limited to one thread by `OPENBLAS_NUM_THREADS=1`.
-The external engines were recorded when the sparse solvers were added (#97);
-the Jabr (Julia) and Jabr (Zig) timings were refreshed later the same day at
-commit f646abc (#109) on the same case list. See `results/intel-core-i9-12900k/summary.md`
-for the full table and `results/intel-core-i9-12900k/*.tsv` for raw timings and residuals.
+`Float64` CSC. External versions: SuiteSparse from Julia 1.12 SparseArrays
+(CHOLMOD/UMFPACK/SPQR), MUMPS 5.9.2, Eigen 3.4.0, faer 0.24.4, SMF 0.3.4.
+The 1- and 4-thread results were recorded on the same host at commit b8da427
+with distinct physical-core pinning for the 4-thread runs; engines with only a
+single-threaded path are recorded at 1 thread. Sequential MUMPS timings are
+retained from the earlier same-host run (#97); all other engines were refreshed
+at b8da427. SuiteSparse's dense kernels call the BLAS bundled with Julia
+(through libblastrampoline) at the requested thread count. See
+`results/intel-core-i9-12900k/summary.md` for the full tables and
+`results/intel-core-i9-12900k/*.tsv` for raw timings and residuals.
 
 Headline single-thread result on the 39 valid non-symmetric-factorization rows:
-Jabr Zig is faster than the best external engine on 36/39 rows (median 0.54x of
-the best external time), and Jabr Julia on 35/39 rows (median 0.63x).
+Jabr Zig is faster than the best external engine on 37/39 rows (median 0.53x of
+the best external time), and Jabr Julia on 35/39 rows (median 0.57x). At 4
+threads on the same 39 rows, Jabr Julia is faster than the best external engine
+on 30/39 rows (median 0.52x).

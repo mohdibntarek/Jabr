@@ -3,5 +3,5 @@
 # "sparse", speed relative to SuiteSparse) and the README Cholesky figure.
 machine = "intel-core-i9-12900k"
 # Jabr commit of the Jabr (Julia) and Jabr (Zig) timings.
-commit = "f646abc0ab23df70d2fb616a71e35ef900efc159fbe253aca593cec99f8c8b5c"
-notes = "Sparse suite: single thread, Float64, WSL2 Linux on the same host; Jabr timings refreshed at commit f646abc, external engines recorded earlier the same day (#97) on the same case list; SuiteSparse used Julia's bundled OpenBLAS, single-threaded."
+commit = "b8da4276912c4ee0d79324c8bf01865d30ec9936aad4700935b10295bbece7fe"
+notes = "Sparse suite: Float64, WSL2 Linux on the same host; 1- and 4-thread results recorded at commit b8da427 with distinct physical-core pinning for the 4-thread runs. Engines with only a single-threaded path are recorded at 1 thread. Sequential MUMPS timings are retained from the earlier same-host run (#97); all other engines were refreshed at b8da427. SuiteSparse used Julia's bundled BLAS at the requested thread count."
