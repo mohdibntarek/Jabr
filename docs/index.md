@@ -22,6 +22,8 @@ language binding through the C ABI's
 
 Source code: [github.com/mohdibntarek/Jabr](https://github.com/mohdibntarek/Jabr)
 
+Blog post: [Jabr on the author's blog](https://mohdibntarek.github.io/quarto_blog/posts/jabr/index.html)
+
 ## Julia
 
 [**Julia quick start →**](julia/index.md) — install Jabr and multiply your

@@ -14,6 +14,8 @@ Zig implementation. BLAS levels 1–3, dense and sparse factorizations, and
 eigen/SVD decompositions are implemented from scratch; no host BLAS or LAPACK
 library is called.
 
+For background on Jabr, read the [blog post](https://mohdibntarek.github.io/quarto_blog/posts/jabr/index.html).
+
 ## Documentation
 
 Full installation instructions, quick-start guides, API references, BLAS and
