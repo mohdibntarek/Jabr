@@ -1,22 +1,26 @@
-//! Allocator selection for the WASI single-threaded build.
+//! Allocator selection for the fastsparse backend.
 //!
-//! Native builds keep the original `smp_allocator`/`page_allocator` behavior.
-//! Single-threaded WASI targets cannot use `smp_allocator` (it asserts a
-//! multi-threaded target) or `page_allocator` (unavailable on wasm), so they
-//! use wasi-libc's thread-safe `c_allocator` instead.
+//! Multi-threaded builds use `smp_allocator` and `page_allocator`.
+//! Single-threaded builds (`-fsingle-threaded`) cannot use `smp_allocator`,
+//! which asserts a multi-threaded target, so they use libc's `c_allocator`
+//! and must link libc.
+//!
+//! The standalone WASI module (`zig build wasi`) does not use this backend:
+//! it links no libc, and `capi.zig` routes its sparse factorizations through
+//! the generic Zig path with `std.heap.wasm_allocator`.
 
 const std = @import("std");
 const builtin = @import("builtin");
 
-/// General-purpose allocator: `smp_allocator` on multi-threaded hosts, libc
-/// `c_allocator` on single-threaded WASI (where `smp_allocator` is invalid).
+/// General-purpose allocator: `smp_allocator` in multi-threaded builds, libc
+/// `c_allocator` in single-threaded builds (where `smp_allocator` is invalid).
 pub const smp: std.mem.Allocator = if (builtin.single_threaded)
     std.heap.c_allocator
 else
     std.heap.smp_allocator;
 
-/// Page-backed allocator for large allocations: `page_allocator` on hosts,
-/// libc `c_allocator` fallback on single-threaded WASI.
+/// Page-backed allocator for large allocations: `page_allocator` in
+/// multi-threaded builds, libc `c_allocator` in single-threaded builds.
 pub const page: std.mem.Allocator = if (builtin.single_threaded)
     std.heap.c_allocator
 else
