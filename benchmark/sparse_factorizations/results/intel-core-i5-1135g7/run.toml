@@ -4,4 +4,4 @@
 machine = "intel-core-i5-1135g7"
 # Jabr commit of the Jabr (Julia) and Jabr (Zig) timings.
 commit = "5aa0650bfd9682d7f167927a805285671b6d808211faef81a03d19b6c0d653b6"
-notes = "Sparse suite: single thread (pinned to one CPU), Float64, Fedora Linux laptop; Jabr and SuiteSparse timings recorded in the same run on the same case list; SuiteSparse used Julia's bundled OpenBLAS, single-threaded. Other external engines (MUMPS, Eigen, faer, SMF) were not recorded on this machine."
+notes = "Sparse suite: single thread (pinned to one CPU), Float64, Fedora Linux; Jabr and SuiteSparse timings recorded in the same run on the same case list; SuiteSparse used Julia's bundled OpenBLAS, single-threaded. Other external engines (MUMPS, Eigen, faer, SMF) were not recorded on this machine."

@@ -110,7 +110,7 @@ export JABR_ZIG=/path/to/zig-0.17
 cd native && $JABR_ZIG build lib -Doptimize=ReleaseFast -Dtypes=f32,f64,c32,c64 && cd ..
 julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --startup-file=no --project=benchmark/compare -e 'using Pkg; Pkg.instantiate()'
-julia --startup-file=no benchmark/compare/record.jl --label="<CPU> (<desktop/laptop/server>)"
+julia --startup-file=no benchmark/compare/record.jl --label="<CPU>"
 ```
 
 Then open a pull request with the new `benchmark/compare/results/<machine>/`

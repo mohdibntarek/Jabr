@@ -1,4 +1,4 @@
-# Benchmark run: Intel Core i5-1135G7 (laptop), 2026-12-31, commit 83c17bb50a
+# Benchmark run: Intel Core i5-1135G7, 2026-12-31, commit 83c17bb50a
 
 ## BLAS-3 (GFLOP/s, higher is better; reference OpenBLAS)
 
