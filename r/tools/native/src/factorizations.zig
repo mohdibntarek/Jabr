@@ -662,16 +662,7 @@ pub fn choleskyFactor(
     try checkColMajorSquare(T, l_out, n);
     const ld = l_out.ld;
     const lp = l_out.ptr;
-    if (n > 0) {
-        const acol = a.layout == .col_major;
-        const contiguous = (upper and !acol) or ((!upper) and acol);
-        const conj_off = upper and herm;
-        if (contiguous) {
-            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
-        } else {
-            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
-        }
-    }
+    try readSymInput(T, a, lp, ld, n, upper, herm, true);
     if (n == 0) return;
     try cholRec(T, ws, lp, ld, 0, n, herm, check, info, threads);
     // An infinite diagonal entry passes the `d > 0` pivot test and would give
@@ -2378,16 +2369,7 @@ fn ldltUnpivoted(
     const dp = Dout.ptr;
     const ldD = Dout.ld;
     @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
-    if (n > 0) {
-        const acol = a.layout == .col_major;
-        const contiguous = (upper and !acol) or ((!upper) and acol);
-        const conj_off = upper and herm;
-        if (contiguous) {
-            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
-        } else {
-            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
-        }
-    }
+    try readSymInput(T, a, lp, ld, n, upper, herm, true);
     if (n == 0) return;
     try ldltUnpivRec(T, ws, lp, ld, dp, ldD, 0, n, herm, check, info, threads);
     // L has an implicit unit diagonal (the input copy already zeroed its
@@ -2609,6 +2591,60 @@ inline fn panelWUpdate(
         if (!ops.isZero(coeff)) {
             factAxpy(T, wdst, asrc0 + j * ld, ops.neg(coeff), len);
         }
+    }
+}
+
+/// Reads the Hermitian/symmetric input `a` (triangle `upper`) into the
+/// column-major lower triangle of `lp` (ld `ldL`). When `a` is `lp` itself
+/// (same column-major storage, as LU/QR accept), the stored triangle is
+/// mirrored in place instead of copied. Any other `a` starting at `lp`
+/// (row-major, or another ld) overlaps it and is rejected.
+fn readSymInput(
+    comptime T: type,
+    a: jabr.Blas3(T).MatRef,
+    lp: [*]T,
+    ldL: usize,
+    n: usize,
+    upper: bool,
+    herm: bool,
+    comptime zero_upper: bool,
+) jabr.Error!void {
+    if (n == 0) return;
+    const conj_off = upper and herm;
+    if (@intFromPtr(a.ptr) == @intFromPtr(lp)) {
+        if (a.layout != .col_major or a.ld != ldL) return error.InvalidArgument;
+        symInPlace(T, lp, ldL, n, upper, herm, zero_upper);
+        return;
+    }
+    const acol = a.layout == .col_major;
+    const contiguous = (upper and !acol) or ((!upper) and acol);
+    if (contiguous) {
+        copySymContig(T, a.ptr, a.ld, lp, ldL, n, herm, conj_off, zero_upper);
+    } else {
+        copySymStrided(T, a.ptr, a.ld, lp, ldL, n, herm, conj_off, zero_upper);
+    }
+}
+
+/// In-place `readSymInput`: mirrors the stored upper triangle into the
+/// lower one (conjugated when `herm`), takes the real part of a Hermitian
+/// diagonal and optionally zeroes the strict upper triangle.
+fn symInPlace(comptime T: type, p: [*]T, ld: usize, n: usize, upper: bool, herm: bool, comptime zero_upper: bool) void {
+    const ops = FactorOps(T);
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        const col = p + j * ld;
+        if (upper) {
+            var i: usize = j + 1;
+            while (i < n) : (i += 1) {
+                const v = p[j + i * ld];
+                col[i] = if (herm) ops.conj(v) else v;
+            }
+        }
+        if (herm) col[j] = ops.realScalar(col[j]);
+    }
+    if (zero_upper) {
+        j = 1;
+        while (j < n) : (j += 1) @memset(p[j * ld .. j * ld + j], ops.zero());
     }
 }
 
@@ -3050,16 +3086,7 @@ fn ldltPivotedBlockedCore(
         @memset(ddiag[0..n], ops.zero());
         @memset(dsub[0..n], ops.zero());
     }
-    {
-        const acol = a.layout == .col_major;
-        const contiguous = (upper and !acol) or ((!upper) and acol);
-        const conj_off = upper and herm;
-        if (contiguous) {
-            copySymContig(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off, false);
-        } else {
-            copySymStrided(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off, false);
-        }
-    }
+    try readSymInput(T, a, Lp, ldL, n, upper, herm, false);
     if (n == 0) return;
 
     const allocator = ws.allocator;
@@ -3365,14 +3392,19 @@ fn ldltPivotedImpl(
     const Dp: [*]T = if (compact) undefined else Dout.?.ptr;
     const ddiag: [*]T = if (compact) ddiag_in.? else undefined;
     const dsub: [*]T = if (compact) dsub_in.? else undefined;
-    @memset(Lout.ptr[0..colMajorSpan(n, n, Lout.ld)], ops.zero());
     if (!compact) @memset(Dp[0..colMajorSpan(n, n, ldD)], ops.zero());
     @memset(block2[0..n], 0);
-    var j0: usize = 0;
-    while (j0 < n) : (j0 += 1) {
-        var ir0: usize = j0;
-        while (ir0 < n) : (ir0 += 1) {
-            Lp[ir0 + j0 * ldL] = symRead(T, a, ir0, j0, upper, herm);
+    if (@intFromPtr(a.ptr) == @intFromPtr(Lp)) {
+        // L is the input (see `readSymInput`).
+        try readSymInput(T, a, Lp, ldL, n, upper, herm, true);
+    } else {
+        @memset(Lout.ptr[0..colMajorSpan(n, n, Lout.ld)], ops.zero());
+        var j0: usize = 0;
+        while (j0 < n) : (j0 += 1) {
+            var ir0: usize = j0;
+            while (ir0 < n) : (ir0 += 1) {
+                Lp[ir0 + j0 * ldL] = symRead(T, a, ir0, j0, upper, herm);
+            }
         }
     }
     const allocator = ws.allocator;
@@ -4396,6 +4428,103 @@ test "dense factorization: pivoted qr with column norms near floatMax" {
             const d = FactorOps(T).absVal(out[k + k * m]);
             try testing.expect(std.math.isFinite(d) and d > 0);
             if (k > 0) try testing.expect(d <= FactorOps(T).absVal(out[(k - 1) + (k - 1) * m]) * (1 + 16 * std.math.floatEps(R)));
+        }
+    }
+}
+
+// Cholesky and LDLT accept the output as the input (same column-major
+// storage, as LU/QR do): the aliased call reads the stored triangle in place
+// and matches the copying call bitwise, for either triangle and a padded ld.
+// Overlapping input with another layout or ld is rejected.
+test "dense factorization: cholesky and ldlt with the output as input" {
+    // Instantiating Blas3 for five types in one comptime loop runs the cache
+    // table lookup once per type.
+    @setEvalBranchQuota(100_000);
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64, Quad }) |T| {
+        const Bl = jabr.Blas3(T);
+        const cplx = comptime @typeInfo(T) != .float and T != Quad;
+        var ws = try Bl.Workspace.init(testing.allocator, testing.io, 2);
+        defer ws.deinit();
+        for ([_]usize{ 1, 9, 70 }) |n| {
+            const ld = n + 3;
+            const len = ld * n;
+            const A = try testing.allocator.alloc(T, len);
+            defer testing.allocator.free(A);
+            // Hermitian, diagonally dominant; indefinite diagonal signs for
+            // LDLT come from the pivoted cases below reusing it.
+            for (0..n) |j| for (0..ld) |i| {
+                const v: f64 = if (i >= n) 7 else if (i == j) @as(f64, @floatFromInt(2 * n + j)) else @as(f64, @floatFromInt((3 * i + 5 * j) % 11)) / 11.0 - 0.5;
+                const im: f64 = if (i >= n or i == j) 0 else if (i > j) 0.25 else -0.25;
+                A[i + j * ld] = compactTestScalar(T, v, if (i >= n) 0 else im);
+            };
+            // Make it Hermitian by value: the upper triangle mirrors the lower.
+            for (0..n) |j| for (0..j) |i| {
+                const low = A[j + i * ld];
+                A[i + j * ld] = if (cplx) .{ .re = low.re, .im = -low.im } else low;
+            };
+            const aref = Bl.MatRef{ .ptr = A.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+            const ref = try testing.allocator.alloc(T, len);
+            defer testing.allocator.free(ref);
+            const got = try testing.allocator.alloc(T, len);
+            defer testing.allocator.free(got);
+            const D1 = try testing.allocator.alloc(T, n * n);
+            defer testing.allocator.free(D1);
+            const D2 = try testing.allocator.alloc(T, n * n);
+            defer testing.allocator.free(D2);
+            var perm1: [70]usize = undefined;
+            var perm2: [70]usize = undefined;
+            var blk1: [70]u8 = undefined;
+            var blk2: [70]u8 = undefined;
+            for ([_]bool{ false, true }) |upper| {
+                const rmut = Bl.MatMut{ .ptr = ref.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+                const gmut = Bl.MatMut{ .ptr = got.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+                const gref = Bl.MatRef{ .ptr = got.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+                var inf1: usize = 0;
+                var inf2: usize = 0;
+                // Cholesky.
+                @memset(ref, compactTestScalar(T, 3, 0));
+                try choleskyFactor(T, &ws, aref, rmut, upper, true, true, 2, &inf1);
+                @memcpy(got, A);
+                try choleskyFactor(T, &ws, gref, gmut, upper, true, true, 2, &inf2);
+                try testing.expectEqual(inf1, inf2);
+                for (0..n) |j| for (0..n) |i| try expectScalarEq(T, ref[i + j * ld], got[i + j * ld]);
+                // LDLT: unpivoted and pivoted, dense D.
+                for ([_]bool{ false, true }) |pivot| {
+                    const d1 = Bl.MatMut{ .ptr = D1.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+                    const d2 = Bl.MatMut{ .ptr = D2.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+                    try ldltFactor(T, .zero, &ws, aref, rmut, d1, perm1[0..n], blk1[0..n], upper, true, pivot, true, 2, &inf1);
+                    @memcpy(got, A);
+                    try ldltFactor(T, .zero, &ws, gref, gmut, d2, perm2[0..n], blk2[0..n], upper, true, pivot, true, 2, &inf2);
+                    try testing.expectEqual(inf1, inf2);
+                    try testing.expectEqualSlices(usize, perm1[0..n], perm2[0..n]);
+                    for (0..n) |j| for (j..n) |i| try expectScalarEq(T, ref[i + j * ld], got[i + j * ld]);
+                    for (D1, D2) |x, y| try expectScalarEq(T, x, y);
+                }
+                // LDLT with compact D.
+                var dd1: [70]T = undefined;
+                var ds1: [70]T = undefined;
+                var dd2: [70]T = undefined;
+                var ds2: [70]T = undefined;
+                try ldltFactorCompact(T, .zero, &ws, aref, rmut, dd1[0..n], ds1[0..n], perm1[0..n], blk1[0..n], upper, true, true, 2, &inf1);
+                @memcpy(got, A);
+                try ldltFactorCompact(T, .zero, &ws, gref, gmut, dd2[0..n], ds2[0..n], perm2[0..n], blk2[0..n], upper, true, true, 2, &inf2);
+                try testing.expectEqual(inf1, inf2);
+                try testing.expectEqualSlices(usize, perm1[0..n], perm2[0..n]);
+                for (0..n) |j| for (j..n) |i| try expectScalarEq(T, ref[i + j * ld], got[i + j * ld]);
+                for (dd1[0..n], dd2[0..n]) |x, y| try expectScalarEq(T, x, y);
+                for (ds1[0..n], ds2[0..n]) |x, y| try expectScalarEq(T, x, y);
+            }
+            // Same start, different ld or layout: overlapping, rejected.
+            if (n > 1) {
+                var info: usize = 0;
+                const gmut = Bl.MatMut{ .ptr = got.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+                const bad_ld = Bl.MatRef{ .ptr = got.ptr, .rows = n, .cols = n, .ld = ld + 1, .layout = .col_major };
+                const bad_layout = Bl.MatRef{ .ptr = got.ptr, .rows = n, .cols = n, .ld = ld, .layout = .row_major };
+                try testing.expectError(error.InvalidArgument, choleskyFactor(T, &ws, bad_ld, gmut, false, true, true, 1, &info));
+                try testing.expectError(error.InvalidArgument, choleskyFactor(T, &ws, bad_layout, gmut, false, true, true, 1, &info));
+                const d2 = Bl.MatMut{ .ptr = D2.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+                try testing.expectError(error.InvalidArgument, ldltFactor(T, .zero, &ws, bad_ld, gmut, d2, perm2[0..n], blk2[0..n], false, true, true, true, 1, &info));
+            }
         }
     }
 }

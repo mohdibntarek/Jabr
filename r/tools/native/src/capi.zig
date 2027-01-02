@@ -79,8 +79,15 @@ fn code(e: jabr.Error) c_int {
 const ok: c_int = @backingInt(Status.ok);
 const bad: c_int = @backingInt(Status.invalid_argument);
 
-// `smp_allocator` does not support wasm; wasm builds use the wasm allocator.
-const allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
+// WebAssembly builds use the wasm allocator (no libc). `smp_allocator`
+// requires a multi-threaded build, so single-threaded native builds use libc's
+// allocator.
+const allocator = if (builtin.cpu.arch.isWasm())
+    std.heap.wasm_allocator
+else if (builtin.single_threaded)
+    std.heap.c_allocator
+else
+    std.heap.smp_allocator;
 
 // The worker pool only needs thread-safe mutex/condition operations, which
 // the statically initialized instance provides without installing signal
@@ -572,9 +579,10 @@ fn Api(comptime T: type) type {
             qr = 3,
         };
 
-        // The native fastsparse backend needs a threaded host allocator; WASM
+        // The fastsparse backend is native and multi-threaded (it spawns
+        // threads and uses the SMP allocator); WebAssembly and single-threaded
         // builds use the generic sparse factorization path instead.
-        const use_fast = T == f64 and !builtin.cpu.arch.isWasm();
+        const use_fast = T == f64 and !builtin.cpu.arch.isWasm() and !builtin.single_threaded;
         const SparseHandle = if (use_fast)
             union(SparseKind) {
                 cholesky: fastapi.CholeskyHandle,
@@ -590,7 +598,9 @@ fn Api(comptime T: type) type {
                 qr: sparse_mod.QrFactor(T, .zero),
             };
 
-        const fast_allocator = if (builtin.cpu.arch.isWasm()) allocator else std.heap.c_allocator;
+        // Only referenced when `use_fast` (multi-threaded native builds, which
+        // link libc).
+        const fast_allocator = std.heap.c_allocator;
 
         fn fastView(v: sparse_mod.SparseMatrixView(T)) fastapi.View {
             return .{

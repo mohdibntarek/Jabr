@@ -6406,8 +6406,11 @@ pub fn Blas3(comptime Real: type) type {
                 while (c0 + cb <= nrhs) : (c0 += cb) {
                     trsmLeftDiagRealChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, 8);
                 }
-                // Narrower 16- and 8-column strips, when whole vectors fit.
-                inline for (.{ 16, 8 }) |w| {
+                // Narrower strips, as wide as whole vectors allow: each row's
+                // solve is a dependent FMA chain per vector, so a single-vector
+                // strip (e.g. 16 f32 columns on AVX-512) is latency bound.
+                // Every column's arithmetic is the same for any strip width.
+                inline for (.{ 64, 32, 16, 8 }) |w| {
                     if (comptime w >= vw and w < cb) {
                         while (c0 + w <= nrhs) : (c0 += w) {
                             trsmLeftDiagRealChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, w / vw);
