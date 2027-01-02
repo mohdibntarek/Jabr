@@ -18,6 +18,13 @@
 # after a thermal cooldown (--cool=auto|off|<°C>, default auto; see
 # cooldown.jl).
 #
+# Timing: one warm-up call, then the fastest of `--reps` calls. GC is disabled
+# only inside each timed call; between repetitions the result is dropped and
+# a full (untimed) GC.gc() frees it, so every Julia-hosted candidate (Jabr
+# Julia, Jabr Zig, LAPACK, MKL, RecursiveFactorization) reuses warm output
+# memory the way faer does through Rust's drop and malloc reuse, instead of
+# paying first-touch page faults on fresh output arrays every repetition.
+#
 # Usage:
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --candidates=julia,zig,lapack,mkl,recfact,faer --out=fact.tsv
@@ -190,15 +197,22 @@ function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
                 for (opname, f) in ops
                     f() # warm up / compile
                     GC.gc()
-                    GC.enable(false)
                     best = Inf
-                    try
-                        for _ in 1:reps
-                            t = @elapsed f()
-                            best = min(best, t)
+                    for _ in 1:reps
+                        # GC is off only inside the timed call. The previous
+                        # repetition's result is dropped and collected before
+                        # the next one (untimed), so its freed output memory
+                        # is reused warm, as Rust's drop + malloc reuse gives
+                        # faer; otherwise every repetition would pay
+                        # first-touch page faults on fresh output pages.
+                        GC.enable(false)
+                        t = try
+                            @elapsed f()
+                        finally
+                            GC.enable(true)
                         end
-                    finally
-                        GC.enable(true)
+                        best = min(best, t)
+                        GC.gc()
                     end
                     @printf("ROW\t%d\t%s\t%s\t%d\t%.6f\n", th, tname, opname, n, 1e3 * best)
                     flush(stdout)

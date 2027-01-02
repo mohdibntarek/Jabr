@@ -684,14 +684,33 @@ pub fn Blas3(comptime Real: type) type {
                     const dst = c + i * ldc;
                     inline for (0..NQ) |q| {
                         const qb = q * vw;
-                        inline for (0..vw) |j| {
-                            const jj = qb + j;
-                            const keep = switch (mode) {
-                                .full => true,
-                                .lower => g >= gj0 + jj,
-                                .upper => g <= gj0 + jj,
-                            };
-                            if (jj < nr_eff and keep) dst[jj] += acc[i][q][j];
+                        // Whole vectors inside (outside) the stored part
+                        // take one vector update (none); only vectors the
+                        // triangle boundary or the column edge cuts go
+                        // element by element.
+                        const in_cols = qb + vw <= nr_eff;
+                        const all_keep = in_cols and switch (mode) {
+                            .full => true,
+                            .lower => gj0 + qb + vw - 1 <= g,
+                            .upper => gj0 + qb >= g,
+                        };
+                        const none = qb >= nr_eff or switch (mode) {
+                            .full => false,
+                            .lower => gj0 + qb > g,
+                            .upper => gj0 + qb + vw - 1 < g,
+                        };
+                        if (all_keep) {
+                            vstore(dst + qb, vload(dst + qb) + acc[i][q]);
+                        } else if (!none) {
+                            inline for (0..vw) |j| {
+                                const jj = qb + j;
+                                const keep = switch (mode) {
+                                    .full => true,
+                                    .lower => g >= gj0 + jj,
+                                    .upper => g <= gj0 + jj,
+                                };
+                                if (jj < nr_eff and keep) dst[jj] += acc[i][q][j];
+                            }
                         }
                     }
                 }
@@ -709,12 +728,33 @@ pub fn Blas3(comptime Real: type) type {
                 gi0: usize,
                 gj0: usize,
             ) void {
-                if (nr_eff <= vw) {
-                    kernelPartialN(1, kc, ap, bp, c, ldc, mr_eff, nr_eff, mode, gi0, gj0);
-                } else if (nrv > 2 and nr_eff <= 2 * vw) {
-                    kernelPartialN(2, kc, ap, bp, c, ldc, mr_eff, nr_eff, mode, gi0, gj0);
+                // Triangular stores: skip the B vectors whose columns lie
+                // wholly outside the stored triangle for every row of the
+                // tile (the packed B panel keeps stride `nr`, so a column
+                // offset is a pointer offset).
+                var bpv = bp;
+                var cv = c;
+                var gj = gj0;
+                var nre = nr_eff;
+                switch (mode) {
+                    .full => {},
+                    .lower => nre = @min(nre, gi0 + mr_eff - gj0),
+                    .upper => if (gi0 > gj0) {
+                        const skip = @min(((gi0 - gj0) / vw) * vw, ((nre - 1) / vw) * vw);
+                        bpv += skip;
+                        cv += skip;
+                        gj += skip;
+                        nre -= skip;
+                    },
+                }
+                if (nre <= vw) {
+                    kernelPartialN(1, kc, ap, bpv, cv, ldc, mr_eff, nre, mode, gi0, gj);
+                } else if (nrv > 2 and nre <= 2 * vw) {
+                    kernelPartialN(2, kc, ap, bpv, cv, ldc, mr_eff, nre, mode, gi0, gj);
+                } else if (nrv > 3 and nre <= 3 * vw) {
+                    kernelPartialN(3, kc, ap, bpv, cv, ldc, mr_eff, nre, mode, gi0, gj);
                 } else {
-                    kernelPartialN(nrv, kc, ap, bp, c, ldc, mr_eff, nr_eff, mode, gi0, gj0);
+                    kernelPartialN(nrv, kc, ap, bpv, cv, ldc, mr_eff, nre, mode, gi0, gj);
                 }
             }
         } else struct {};
@@ -1417,13 +1457,16 @@ pub fn Blas3(comptime Real: type) type {
                 const work = mulCap(mulCap(m, n, sat), k, sat);
                 if (work > work_limit) return false;
                 if (btr and k > btr_len) return false;
-                std.debug.assert(ws.b.len >= btr_len);
-                // A transposed B is staged in column blocks that fit
-                // `btr_len`; every column's arithmetic is independent of the
-                // block and strip it lands in.
+                // A transposed B is staged in column blocks that fit `cap`:
+                // `btr_len` in a full workspace, possibly less in a
+                // `Workspace.slotView` (whose `slotFits` check covers k
+                // columns). Every column's arithmetic is independent of the
+                // block and strip it lands in, so the result is the same.
+                const cap = @min(btr_len, ws.b.len);
+                std.debug.assert(!btr or cap >= k);
                 var bw: usize = n;
-                if (btr and mulCap(n, k, sat) > btr_len) {
-                    bw = btr_len / k;
+                if (btr and mulCap(n, k, sat) > cap) {
+                    bw = cap / k;
                     if (bw >= 2 * vw) bw -= bw % (2 * vw);
                 }
                 var j0: usize = 0;
@@ -1472,7 +1515,7 @@ pub fn Blas3(comptime Real: type) type {
                     if (btr and nw > 1 and !row_split) nw = @max(@as(usize, 1), ws.ensureWorkers(nw));
                 }
                 // Disjoint per-worker regions: `n*k <= btr_len` in total.
-                std.debug.assert(!btr or n * k <= btr_len);
+                std.debug.assert(!btr or n * k <= @min(btr_len, ws.b.len));
                 const mode = alphaMode(alpha);
                 if (nw <= 1) {
                     inline for (.{ AlphaMode.one, AlphaMode.neg, AlphaMode.general }) |mode_v| {
@@ -2160,6 +2203,37 @@ pub fn Blas3(comptime Real: type) type {
             /// OS refuses to create threads; kernels then run on fewer workers.
             pub fn ensureWorkers(self: *Workspace, want: usize) usize {
                 return self.pool.ensure(@min(want, self.max_threads));
+            }
+
+            /// Whether `nslots` concurrent `slotView`s can run serial kernel
+            /// calls whose operands are at most `width` columns wide (in the
+            /// row-major core's orientation: the packed-B side).
+            pub fn slotFits(self: *const Workspace, nslots: usize, width: usize) bool {
+                if (nslots == 0 or nslots > self.max_threads) return false;
+                if ((self.a.len / nslots) / 64 * 64 < MC * KCP) return false;
+                const kdeep = @max(KCP, if (use_simd) KCB else KCP);
+                return (self.b.len / nslots) / 64 * 64 >= kdeep * alignUp(@max(width, 1), NR);
+            }
+
+            /// Serial view of worker slot `slot` of `nslots`: the same pool
+            /// and allocator over a disjoint share of the packing buffers,
+            /// so several serial kernel calls (threads = 1) run concurrently,
+            /// one per slot, e.g. the tile tasks of a task-parallel
+            /// factorization. Callers check `slotFits` for the operand
+            /// widths first. The view must not be deinitialized or used with
+            /// more than one thread.
+            pub fn slotView(self: *Workspace, slot: usize, nslots: usize) Workspace {
+                std.debug.assert(slot < nslots and nslots <= self.max_threads);
+                // Slot starts stay cache-line aligned.
+                const alen = (self.a.len / nslots) / 64 * 64;
+                const blen = (self.b.len / nslots) / 64 * 64;
+                return .{
+                    .allocator = self.allocator,
+                    .a = self.a[slot * alen ..][0..alen],
+                    .b = self.b[slot * blen ..][0..blen],
+                    .max_threads = 1,
+                    .pool = self.pool,
+                };
             }
 
             // ----------------------------------------------------------
@@ -3354,12 +3428,31 @@ pub fn Blas3(comptime Real: type) type {
                 col_base: usize,
                 mode: StoreMode,
             ) void {
-                if (cols <= vw) {
-                    kernelPartialN(1, apr, bpr, c, ldc, kcp, rows, cols, row_base, col_base, mode);
-                } else if (cols <= 2 * vw) {
-                    kernelPartialN(2, apr, bpr, c, ldc, kcp, rows, cols, row_base, col_base, mode);
+                // Skip B vectors wholly outside the stored triangle (as the
+                // real `kernelPartial`; both packed planes keep stride `cnr`).
+                var bp = bpr;
+                var cp = c;
+                var cb = col_base;
+                var ncols = cols;
+                switch (mode) {
+                    .full => {},
+                    .lower => ncols = @min(ncols, row_base + rows - col_base),
+                    .upper => if (row_base > col_base) {
+                        const skip = @min(((row_base - col_base) / vw) * vw, ((ncols - 1) / vw) * vw);
+                        bp += skip;
+                        cp += skip;
+                        cb += skip;
+                        ncols -= skip;
+                    },
+                }
+                if (ncols <= vw) {
+                    kernelPartialN(1, apr, bp, cp, ldc, kcp, rows, ncols, row_base, cb, mode);
+                } else if (ncols <= 2 * vw) {
+                    kernelPartialN(2, apr, bp, cp, ldc, kcp, rows, ncols, row_base, cb, mode);
+                } else if (cnrv > 3 and ncols <= 3 * vw) {
+                    kernelPartialN(3, apr, bp, cp, ldc, kcp, rows, ncols, row_base, cb, mode);
                 } else {
-                    kernelPartialN(cnrv, apr, bpr, c, ldc, kcp, rows, cols, row_base, col_base, mode);
+                    kernelPartialN(cnrv, apr, bp, cp, ldc, kcp, rows, ncols, row_base, cb, mode);
                 }
             }
 
@@ -4627,8 +4720,8 @@ pub fn Blas3(comptime Real: type) type {
         ) Error!void {
             if (comptime use_simd) {
                 if (req == 1 and m <= 64 and n <= 64 and k <= 64) {
-                    // Same scratch guarantee `Direct.run` asserts.
-                    std.debug.assert(!bo.isTrans() or ws.b.len >= Direct.btr_len);
+                    // Transposed-B staging scratch, as in `Direct.run`.
+                    std.debug.assert(!bo.isTrans() or ws.b.len >= n * k);
                     if (ao.isTrans()) {
                         if (alpha == 1) {
                             Direct.runSerial(true, true, c, ldc, a, lda, b, ldb, bo.isTrans(), ws.b.ptr, m, n, k, alpha, beta);
@@ -4755,7 +4848,7 @@ pub fn Blas3(comptime Real: type) type {
                 }
                 if (threads == 1 and ws.max_threads >= 1 and m > 0 and n > 0 and k > 0 and
                     m <= 64 and n <= 64 and k <= 64 and ldc >= n and lda >= k and ldb >= k and
-                    !ops.isZero(alpha) and ws.b.len >= Direct.btr_len)
+                    !ops.isZero(alpha) and ws.b.len >= n * k)
                 {
                     if (alpha == 1) {
                         Direct.runSerial(false, true, c, ldc, a, lda, b, ldb, true, ws.b.ptr, m, n, k, alpha, beta);

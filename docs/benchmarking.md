@@ -234,8 +234,11 @@ threads. Each candidate runs in its own worker process: the Julia worker uses
 `th`, and the LAPACK worker uses `LinearAlgebra.BLAS.set_num_threads(th)`.
 Candidates run in alternating order over paired rounds (`--rounds=N`, default
 2) so transient host load affects each candidate comparably. Each row warms
-up once, disables GC during the timed repetitions and reports the minimum
-time across repetitions and rounds. Pass `--threads=1,4,8`, `--sizes=...`,
+up once and reports the minimum time across repetitions and rounds. GC is
+disabled only inside each timed call; between repetitions the previous result
+is dropped and collected (untimed), so every Julia-hosted candidate reuses
+warm output memory, as faer does through Rust's drop and malloc reuse, rather
+than paying first-touch page faults on a fresh output array each repetition. Pass `--threads=1,4,8`, `--sizes=...`,
 `--types=...`, `--reps=N`, `--rounds=N` or `--full` as needed.
 
 Recorded snapshot (Linux, Intel Core i5-1135G7, Julia 1.12.6, Zig 0.17.0;

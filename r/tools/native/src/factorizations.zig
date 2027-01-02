@@ -598,6 +598,162 @@ fn cholLeaf(
     }
 }
 
+/// Largest diagonal block `cholLeafSimd` factors.
+const chol_simd_leaf_max: usize = 64;
+
+/// Register-blocked left-looking (Crout) Cholesky of a small diagonal block
+/// (w <= 64), on a packed copy: column j is formed as
+/// A(j:w, j) - L(j:w, 0:j) L(j, 0:j)^H with the column segment held in SIMD
+/// accumulators over the whole k loop (one load and one FMA per term), then
+/// scaled by 1/L(j,j). Complex blocks are packed as split real/imaginary
+/// planes so the complex products need no shuffles. Same scheme as faer's
+/// `simd_cholesky` base case (faer-rs, MIT licence,
+/// src/linalg/cholesky/ldlt/factor.rs).
+fn cholLeafSimd(
+    comptime T: type,
+    p: [*]T,
+    ld: usize,
+    w: usize,
+    check: bool,
+    info: *usize,
+    offset: usize,
+) jabr.Error!void {
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    const cplx = comptime R != T;
+    const VL: usize = comptime factVW(R);
+    const V = @Vector(VL, R);
+    const CH: usize = 4; // accumulator vectors per row chunk
+    std.debug.assert(w <= chol_simd_leaf_max);
+    const maxld = comptime ((chol_simd_leaf_max + VL - 1) / VL) * VL;
+    var rebuf: [maxld * chol_simd_leaf_max]R align(64) = undefined;
+    var imbuf: [if (cplx) maxld * chol_simd_leaf_max else 0]R align(64) = undefined;
+    const ldb = ((w + VL - 1) / VL) * VL;
+    const nvec = ldb / VL;
+    // Pack the lower triangle (row tails padded with zeros).
+    var j: usize = 0;
+    while (j < w) : (j += 1) {
+        const src = p + j * ld;
+        const vs = (j / VL) * VL;
+        var i = vs;
+        while (i < j) : (i += 1) {
+            rebuf[i + j * ldb] = 0;
+            if (cplx) imbuf[i + j * ldb] = 0;
+        }
+        while (i < w) : (i += 1) {
+            if (cplx) {
+                rebuf[i + j * ldb] = src[i].re;
+                imbuf[i + j * ldb] = src[i].im;
+            } else rebuf[i + j * ldb] = src[i];
+        }
+        while (i < ldb) : (i += 1) {
+            rebuf[i + j * ldb] = 0;
+            if (cplx) imbuf[i + j * ldb] = 0;
+        }
+    }
+    const Rops = FactorOps(R);
+    var failed = false;
+    j = 0;
+    while (j < w) : (j += 1) {
+        const v0 = j / VL;
+        var c0 = v0;
+        while (c0 < nvec) : (c0 += CH) {
+            const nc = @min(CH, nvec - c0);
+            var accr: [CH]V = undefined;
+            var acci: [CH]V = undefined;
+            inline for (0..CH) |q| {
+                if (q < nc) {
+                    accr[q] = rebuf[(c0 + q) * VL + j * ldb ..][0..VL].*;
+                    if (cplx) acci[q] = imbuf[(c0 + q) * VL + j * ldb ..][0..VL].*;
+                }
+            }
+            var k: usize = 0;
+            if (nc == CH) {
+                while (k < j) : (k += 1) {
+                    const cr: V = @splat(-rebuf[j + k * ldb]);
+                    if (cplx) {
+                        // acc -= a * conj(c): re -= ar*cr + ai*ci, im -= ai*cr - ar*ci
+                        const ci: V = @splat(imbuf[j + k * ldb]);
+                        const nci = -ci;
+                        inline for (0..CH) |q| {
+                            const ar: V = rebuf[(c0 + q) * VL + k * ldb ..][0..VL].*;
+                            const ai: V = imbuf[(c0 + q) * VL + k * ldb ..][0..VL].*;
+                            accr[q] = @mulAdd(V, ar, cr, accr[q]);
+                            accr[q] = @mulAdd(V, ai, nci, accr[q]);
+                            acci[q] = @mulAdd(V, ai, cr, acci[q]);
+                            acci[q] = @mulAdd(V, ar, ci, acci[q]);
+                        }
+                    } else {
+                        inline for (0..CH) |q| {
+                            const ar: V = rebuf[(c0 + q) * VL + k * ldb ..][0..VL].*;
+                            accr[q] = @mulAdd(V, ar, cr, accr[q]);
+                        }
+                    }
+                }
+            } else {
+                while (k < j) : (k += 1) {
+                    const cr: V = @splat(-rebuf[j + k * ldb]);
+                    const ci: V = if (cplx) @splat(imbuf[j + k * ldb]) else undefined;
+                    inline for (0..CH) |q| {
+                        if (q < nc) {
+                            const ar: V = rebuf[(c0 + q) * VL + k * ldb ..][0..VL].*;
+                            accr[q] = @mulAdd(V, ar, cr, accr[q]);
+                            if (cplx) {
+                                const ai: V = imbuf[(c0 + q) * VL + k * ldb ..][0..VL].*;
+                                accr[q] = @mulAdd(V, ai, -ci, accr[q]);
+                                acci[q] = @mulAdd(V, ai, cr, acci[q]);
+                                acci[q] = @mulAdd(V, ar, ci, acci[q]);
+                            }
+                        }
+                    }
+                }
+            }
+            inline for (0..CH) |q| {
+                if (q < nc) {
+                    rebuf[(c0 + q) * VL + j * ldb ..][0..VL].* = accr[q];
+                    if (cplx) imbuf[(c0 + q) * VL + j * ldb ..][0..VL].* = acci[q];
+                }
+            }
+        }
+        // Pivot (as cholLeaf).
+        var d = rebuf[j + j * ldb];
+        if (Rops.leReal(d, Rops.zero())) {
+            if (info.* == 0) info.* = offset + j + 1;
+            if (check) {
+                failed = true;
+                break;
+            }
+            d = Rops.neg(d);
+        }
+        const ljj = Rops.sqrtVal(d);
+        const inv: V = @splat(Rops.div(Rops.one(), ljj));
+        var c = v0;
+        while (c < nvec) : (c += 1) {
+            const pr = rebuf[c * VL + j * ldb ..][0..VL];
+            pr.* = pr.* * inv;
+            if (cplx) {
+                const pi = imbuf[c * VL + j * ldb ..][0..VL];
+                pi.* = pi.* * inv;
+            }
+        }
+        rebuf[j + j * ldb] = ljj;
+        if (cplx) imbuf[j + j * ldb] = 0;
+    }
+    // Unpack the lower triangle (also after a failed pivot, so the block
+    // holds the partial factor like the scalar leaf leaves it).
+    j = 0;
+    while (j < w) : (j += 1) {
+        const dst = p + j * ld;
+        var i = j;
+        while (i < w) : (i += 1) {
+            if (cplx) {
+                dst[i] = .{ .re = rebuf[i + j * ldb], .im = imbuf[i + j * ldb] };
+            } else dst[i] = rebuf[i + j * ldb];
+        }
+    }
+    if (failed) return error.NotPositiveDefinite;
+}
+
 /// Below this many multiply-adds, recursive Cholesky TRSM/SYRK updates run
 /// serially.
 const chol_serial_work: usize = 1 << 19;
@@ -617,8 +773,13 @@ fn cholRec(
     const B = jabr.Blas3(T);
     const ops = FactorOps(T);
     const len = hi - lo;
-    const leaf: usize = 32;
-    if (len <= leaf) {
+    // f32/f64/complex blocks of up to 64 take the register-blocked SIMD
+    // leaf; other scalar types the scalar right-looking one.
+    const simd_leaf = comptime (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64);
+    if (simd_leaf and len <= chol_simd_leaf_max) {
+        return cholLeafSimd(T, a + lo + lo * ld, ld, len, check, info, lo);
+    }
+    if (!simd_leaf and len <= 32) {
         return cholLeaf(T, a + lo + lo * ld, ld, len, herm, check, info, lo);
     }
     const mid = lo + len / 2;
@@ -636,6 +797,229 @@ fn cholRec(
         try B.rankkStrided(ws, a22, false, herm, a21.asRef(), false, false, null, false, false, ops.neg(ops.one()), ops.one(), upd_threads);
         try cholRec(T, ws, a, ld, mid, hi, herm, check, info, threads);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Tiled task-parallel Cholesky (lower, column-major)
+// ---------------------------------------------------------------------------
+//
+// The matrix is split into nb x nb tiles and factored as a task graph of
+// serial tile kernels (POTRF of a diagonal tile, TRSM of a tile below it,
+// SYRK/HERK and GEMM updates of the trailing tiles), following
+//
+//   A. Buttari, J. Langou, J. Kurzak, J. Dongarra, "A class of parallel tiled
+//   linear algebra algorithms for multicore architectures", Parallel
+//   Computing 35(1), 2009 (the tile algorithm of PLASMA, BSD licence), and
+//   J. Kurzak, J. Dongarra, "Implementing linear algebra routines on
+//   multi-core processors with pipelining and a look ahead", PARA 2006,
+//   LNCS 4699 (static schedule with a look ahead),
+//
+// with the task list of the Julia backend's `_f_cholesky_tiled!`. Tasks
+// are listed in a topological order that puts the factorization of the next
+// block column (its POTRF and TRSMs) right after the updates it depends on,
+// ahead of the rest of the current trailing update (look ahead of depth
+// one). The list doubles as a priority order: workers claim the first ready
+// task near the head of the list (see `TcholJob.runFn`), so a worker never
+// idles behind a blocked task while later work is ready, and the schedule
+// cannot deadlock whichever workers (or just the caller) run the pool's
+// shares. Every tile receives its updates in step
+// order, each from one serial kernel, so the factor does not depend on which
+// worker ran a task. Each share runs its kernels on its own slot of the
+// workspace's packing buffers (`Workspace.slotView`).
+//
+// Tile state `st[i * nt + j]` (i >= j) counts the step-k updates applied to
+// tile (i, j) (k = 0 .. j-1); it becomes j + 1 once the tile is final (POTRF
+// for i == j, TRSM below the diagonal).
+
+const TcholKind = enum(u2) { potrf, trsm, syrk, gemm };
+
+const TcholTask = packed struct(u64) {
+    kind: TcholKind,
+    i: u20,
+    j: u21,
+    k: u21,
+};
+
+/// Tile size of the tiled path for an n x n factorization on `threads`
+/// threads, or 0 to run the recursive algorithm instead. The serial
+/// POTRF -> TRSM -> SYRK chain of consecutive block columns bounds the
+/// schedule, so smaller matrices take smaller tiles (more steps in flight);
+/// larger tiles run the tile kernels closer to the GEMM rate. Below the
+/// ranges the recursive algorithm's few threaded updates win; from n = 1536
+/// its top-level TRSM/SYRK already run near the threaded GEMM rate. Tuned on
+/// 4 threads (AVX-512 laptop, f32/f64/c32/c64); complex tiles do four times
+/// the work per entry, so they switch earlier. The choice depends on
+/// `threads` only through `threads >= 2`, so every threaded call returns the
+/// same bits whatever the thread count.
+fn tcholNb(comptime T: type, n: usize, threads: usize) usize {
+    if (comptime !(T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64)) return 0;
+    if (threads < 2 or n >= 1536) return 0;
+    const cplx = comptime FactorOps(T).RealScalar != T;
+    if (cplx) return if (n < 160) 0 else if (n < 256) 32 else if (n < 448) 64 else 96;
+    return if (n < 192) 0 else if (n < 288) 32 else if (n < 896) 64 else 128;
+}
+
+fn TcholJob(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        const B = jabr.Blas3(T);
+        ws: *B.Workspace,
+        nslots: usize,
+        a: [*]T,
+        ld: usize,
+        n: usize,
+        nb: usize,
+        nt: usize,
+        herm: bool,
+        check: bool,
+        info: *usize,
+        tasks: []const TcholTask,
+        claimed: []std.atomic.Value(u8),
+        st: []std.atomic.Value(u32),
+        /// No task before `lo` is unclaimed.
+        lo: std.atomic.Value(usize) = .init(0),
+        abort: std.atomic.Value(bool) = .init(false),
+        failed: std.atomic.Value(bool) = .init(false),
+
+        /// Tasks past the first unclaimed one a worker looks at for a ready
+        /// task (the list is in priority order).
+        const window: usize = 64;
+
+        fn at(self: *const Self, i: usize, j: usize, v: usize) bool {
+            return self.st[i * self.nt + j].load(.acquire) == v;
+        }
+
+        fn ready(self: *const Self, t: TcholTask) bool {
+            const i: usize = t.i;
+            const j: usize = t.j;
+            const k: usize = t.k;
+            return switch (t.kind) {
+                .potrf => self.at(k, k, k),
+                .trsm => self.at(i, k, k) and self.at(k, k, k + 1),
+                .syrk => self.at(j, j, k) and self.at(j, k, k + 1),
+                .gemm => self.at(i, j, k) and self.at(i, k, k + 1) and self.at(j, k, k + 1),
+            };
+        }
+
+        fn tile(self: *const Self, i: usize, j: usize) B.MatMut {
+            const r0 = i * self.nb;
+            const c0 = j * self.nb;
+            return .{ .ptr = self.a + r0 + c0 * self.ld, .rows = @min(self.nb, self.n - r0), .cols = @min(self.nb, self.n - c0), .ld = self.ld, .layout = .col_major };
+        }
+
+        /// Runs one ready task.
+        fn runTask(self: *Self, ws: *B.Workspace, t: TcholTask) jabr.Error!void {
+            const ops = FactorOps(T);
+            const i: usize = t.i;
+            const j: usize = t.j;
+            const k: usize = t.k;
+            switch (t.kind) {
+                .potrf => {
+                    const lo = k * self.nb;
+                    try cholRec(T, ws, self.a, self.ld, lo, @min(self.n, lo + self.nb), self.herm, self.check, self.info, 1);
+                },
+                .trsm => try B.triStrided(ws, self.tile(k, k).asRef(), false, true, self.herm, false, self.tile(i, k), ops.one(), false, false, 1),
+                .syrk => try B.rankkStrided(ws, self.tile(j, j), false, self.herm, self.tile(j, k).asRef(), false, false, null, false, false, ops.neg(ops.one()), ops.one(), 1),
+                .gemm => try B.gemmStrided(ws, self.tile(i, j), self.tile(i, k).asRef(), false, false, self.tile(j, k).asRef(), true, self.herm, ops.neg(ops.one()), ops.one(), 1),
+            }
+            self.st[i * self.nt + j].store(@intCast(k + 1), .release);
+        }
+
+        /// Each share repeatedly claims the first ready unclaimed task within
+        /// `window` of the first unclaimed one and runs it, until every task
+        /// is claimed. It only ever spins while no task in the window is
+        /// ready, i.e. on tasks already claimed (hence running) elsewhere, so
+        /// the schedule cannot deadlock however many shares run
+        /// concurrently.
+        fn runFn(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *Self = @ptrCast(@alignCast(@constCast(ctx)));
+            var view = self.ws.slotView(worker, self.nslots);
+            const len = self.tasks.len;
+            while (!self.abort.load(.acquire)) {
+                var q = self.lo.load(.monotonic);
+                while (q < len and self.claimed[q].load(.monotonic) != 0) q += 1;
+                if (q >= len) return;
+                _ = self.lo.fetchMax(q, .monotonic);
+                const end = @min(len, q + window);
+                var x = q;
+                const got: ?usize = while (x < end) : (x += 1) {
+                    if (self.claimed[x].load(.monotonic) != 0 or !self.ready(self.tasks[x])) continue;
+                    if (self.claimed[x].cmpxchgStrong(0, 1, .acquire, .monotonic) == null) break x;
+                } else null;
+                if (got) |g| {
+                    self.runTask(&view, self.tasks[g]) catch {
+                        self.failed.store(true, .release);
+                        self.abort.store(true, .release);
+                        return;
+                    };
+                } else std.atomic.spinLoopHint();
+            }
+        }
+    };
+}
+
+/// Tiled Cholesky (tile size `nb`) of the n x n lower triangle at `a` on
+/// `threads` workers; false when the workspace cannot host the tile slots (the caller then runs
+/// the recursive algorithm).
+fn cholTiled(comptime T: type, ws: *jabr.Blas3(T).Workspace, a: [*]T, ld: usize, n: usize, nb: usize, herm: bool, check: bool, info: *usize, threads: usize) jabr.Error!bool {
+    const nt = (n + nb - 1) / nb;
+    const nslots = ws.ensureWorkers(threads);
+    if (nslots < 2 or !ws.slotFits(nslots, nb)) return false;
+    const al = ws.allocator;
+    const ntasks = nt * (nt + 1) * (nt + 2) / 6 + nt * (nt - 1) / 2 + nt;
+    const tasks = try al.alloc(TcholTask, ntasks);
+    defer al.free(tasks);
+    var len: usize = 0;
+    const Emit = struct {
+        fn col(buf: []TcholTask, l: *usize, kk: usize, ntt: usize) void {
+            buf[l.*] = .{ .kind = .potrf, .i = @intCast(kk), .j = @intCast(kk), .k = @intCast(kk) };
+            l.* += 1;
+            for (kk + 1..ntt) |ii| {
+                buf[l.*] = .{ .kind = .trsm, .i = @intCast(ii), .j = @intCast(kk), .k = @intCast(kk) };
+                l.* += 1;
+            }
+        }
+        fn upd(buf: []TcholTask, l: *usize, kk: usize, jj: usize, ntt: usize) void {
+            buf[l.*] = .{ .kind = .syrk, .i = @intCast(jj), .j = @intCast(jj), .k = @intCast(kk) };
+            l.* += 1;
+            for (jj + 1..ntt) |ii| {
+                buf[l.*] = .{ .kind = .gemm, .i = @intCast(ii), .j = @intCast(jj), .k = @intCast(kk) };
+                l.* += 1;
+            }
+        }
+    };
+    Emit.col(tasks, &len, 0, nt);
+    for (0..nt -| 1) |k| {
+        Emit.upd(tasks, &len, k, k + 1, nt);
+        Emit.col(tasks, &len, k + 1, nt);
+        for (k + 2..nt) |j| Emit.upd(tasks, &len, k, j, nt);
+    }
+    std.debug.assert(len <= ntasks);
+    const st = try al.alloc(std.atomic.Value(u32), nt * nt);
+    defer al.free(st);
+    for (st) |*v| v.* = .init(0);
+    const claimed = try al.alloc(std.atomic.Value(u8), len);
+    defer al.free(claimed);
+    for (claimed) |*v| v.* = .init(0);
+    var job = TcholJob(T){
+        .ws = ws,
+        .nslots = nslots,
+        .a = a,
+        .ld = ld,
+        .n = n,
+        .nb = nb,
+        .nt = nt,
+        .herm = herm,
+        .check = check,
+        .info = info,
+        .tasks = tasks[0..len],
+        .claimed = claimed,
+        .st = st,
+    };
+    ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = TcholJob(T).runFn }, nslots);
+    if (job.failed.load(.acquire)) return error.NotPositiveDefinite;
+    return true;
 }
 
 pub fn choleskyFactor(
@@ -662,9 +1046,11 @@ pub fn choleskyFactor(
     try checkColMajorSquare(T, l_out, n);
     const ld = l_out.ld;
     const lp = l_out.ptr;
-    try readSymInput(T, a, lp, ld, n, upper, herm, true);
+    try readSymInput(T, ws, threads, a, lp, ld, n, upper, herm, true);
     if (n == 0) return;
-    try cholRec(T, ws, lp, ld, 0, n, herm, check, info, threads);
+    const nb = tcholNb(T, n, threads);
+    const tiled = nb > 0 and try cholTiled(T, ws, lp, ld, n, nb, herm, check, info, threads);
+    if (!tiled) try cholRec(T, ws, lp, ld, 0, n, herm, check, info, threads);
     // An infinite diagonal entry passes the `d > 0` pivot test and would give
     // a "successful" factor with an infinite L[k,k] and zero multipliers
     // below it: report the first one as a failed pivot (as the Julia family).
@@ -2369,7 +2755,7 @@ fn ldltUnpivoted(
     const dp = Dout.ptr;
     const ldD = Dout.ld;
     @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
-    try readSymInput(T, a, lp, ld, n, upper, herm, true);
+    try readSymInput(T, ws, threads, a, lp, ld, n, upper, herm, true);
     if (n == 0) return;
     try ldltUnpivRec(T, ws, lp, ld, dp, ldD, 0, n, herm, check, info, threads);
     // L has an implicit unit diagonal (the input copy already zeroed its
@@ -2565,6 +2951,66 @@ inline fn factAxpy4Src(
     }
 }
 
+/// `panelWUpdate` on `nv <= 4` consecutive vectors `V` of rows (real types).
+inline fn panelWUpdateRows(
+    comptime T: type,
+    comptime V: type,
+    nv: usize,
+    wdst: [*]T,
+    asrc0: [*]const T,
+    ld: usize,
+    w: [*]const T,
+    wrow: usize,
+    ldw: usize,
+    ncols: usize,
+) void {
+    const vw = @typeInfo(V).vector.len;
+    std.debug.assert(nv <= 4);
+    var acc: [4]V = undefined;
+    inline for (0..4) |q| {
+        if (q < nv) acc[q] = @as(*align(1) const V, @ptrCast(wdst + q * vw)).*;
+    }
+    var j: usize = 0;
+    while (j + 4 <= ncols) : (j += 4) {
+        const c0 = -w[wrow + j * ldw];
+        const c1 = -w[wrow + (j + 1) * ldw];
+        const c2 = -w[wrow + (j + 2) * ldw];
+        const c3 = -w[wrow + (j + 3) * ldw];
+        if (c0 == 0 and c1 == 0 and c2 == 0 and c3 == 0) continue;
+        const v0: V = @splat(c0);
+        const v1: V = @splat(c1);
+        const v2: V = @splat(c2);
+        const v3: V = @splat(c3);
+        const x0 = asrc0 + j * ld;
+        const x1 = asrc0 + (j + 1) * ld;
+        const x2 = asrc0 + (j + 2) * ld;
+        const x3 = asrc0 + (j + 3) * ld;
+        inline for (0..4) |q| {
+            if (q < nv) {
+                const o = q * vw;
+                var a = acc[q];
+                a = @mulAdd(V, v3, @as(*align(1) const V, @ptrCast(x3 + o)).*, a);
+                a = @mulAdd(V, v2, @as(*align(1) const V, @ptrCast(x2 + o)).*, a);
+                a = @mulAdd(V, v1, @as(*align(1) const V, @ptrCast(x1 + o)).*, a);
+                a = @mulAdd(V, v0, @as(*align(1) const V, @ptrCast(x0 + o)).*, a);
+                acc[q] = a;
+            }
+        }
+    }
+    while (j < ncols) : (j += 1) {
+        const coeff = w[wrow + j * ldw];
+        if (coeff == 0) continue;
+        const cv: V = @splat(-coeff);
+        const x = asrc0 + j * ld;
+        inline for (0..4) |q| {
+            if (q < nv) acc[q] = @mulAdd(V, cv, @as(*align(1) const V, @ptrCast(x + q * vw)).*, acc[q]);
+        }
+    }
+    inline for (0..4) |q| {
+        if (q < nv) @as(*align(1) V, @ptrCast(wdst + q * vw)).* = acc[q];
+    }
+}
+
 inline fn panelWUpdate(
     comptime T: type,
     wdst: [*]T,
@@ -2577,6 +3023,21 @@ inline fn panelWUpdate(
     len: usize,
 ) void {
     const ops = FactorOps(T);
+    if (T == f32 or T == f64) {
+        // Register-resident form of the loops below (same per-element FMA
+        // order, so the same result): each row chunk of the W column stays
+        // in SIMD accumulators across all `ncols` panel columns and is stored
+        // once, instead of one load/store of W per group of four columns
+        // (the left-looking row-batch scheme of faer's Cholesky base case,
+        // faer-rs, MIT licence).
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        var i: usize = 0;
+        while (i + 4 * vw <= len) : (i += 4 * vw) panelWUpdateRows(T, V, 4, wdst + i, asrc0 + i, ld, w, wrow, ldw, ncols);
+        while (i + vw <= len) : (i += vw) panelWUpdateRows(T, V, 1, wdst + i, asrc0 + i, ld, w, wrow, ldw, ncols);
+        while (i < len) : (i += @min(4, len - i)) panelWUpdateRows(T, @Vector(1, T), @min(4, len - i), wdst + i, asrc0 + i, ld, w, wrow, ldw, ncols);
+        return;
+    }
     var j: usize = 0;
     while (j + 4 <= ncols) : (j += 4) {
         const c0 = ops.neg(w[wrow + j * ldw]);
@@ -2601,6 +3062,8 @@ inline fn panelWUpdate(
 /// (row-major, or another ld) overlaps it and is rejected.
 fn readSymInput(
     comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    threads: usize,
     a: jabr.Blas3(T).MatRef,
     lp: [*]T,
     ldL: usize,
@@ -2613,7 +3076,7 @@ fn readSymInput(
     const conj_off = upper and herm;
     if (@intFromPtr(a.ptr) == @intFromPtr(lp)) {
         if (a.layout != .col_major or a.ld != ldL) return error.InvalidArgument;
-        symInPlace(T, lp, ldL, n, upper, herm, zero_upper);
+        symInPlaceThreaded(T, ws, threads, lp, ldL, n, upper, herm, zero_upper);
         return;
     }
     const acol = a.layout == .col_major;
@@ -2628,6 +3091,80 @@ fn readSymInput(
 /// In-place `readSymInput`: mirrors the stored upper triangle into the
 /// lower one (conjugated when `herm`), takes the real part of a Hermitian
 /// diagonal and optionally zeroes the strict upper triangle.
+/// Below this many strict-triangle entries `symInPlaceThreaded` runs
+/// serially (a worker wake-up costs more than the copy).
+const sym_inplace_serial: usize = 1 << 14;
+
+fn SymInPlaceJob(comptime T: type) type {
+    return struct {
+        p: [*]T,
+        ld: usize,
+        n: usize,
+        upper: bool,
+        herm: bool,
+        /// Phase 0 mirrors the stored upper triangle into the lower one and
+        /// takes the real part of a Hermitian diagonal; phase 1 zeroes the
+        /// strict upper triangle.
+        phase: u1,
+
+        /// Column boundary `k` of `nw` for per-column work growing (`grow`)
+        /// or shrinking linearly with the column index: equal triangle areas.
+        fn bound(n: usize, k: usize, nw: usize, grow: bool) usize {
+            if (k == 0) return 0;
+            if (k >= nw) return n;
+            const r = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(nw));
+            const f = if (grow) @sqrt(r) else 1 - @sqrt(1 - r);
+            const c: usize = @intFromFloat(@as(f64, @floatFromInt(n)) * f);
+            return @min(n, c);
+        }
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *const @This() = @ptrCast(@alignCast(ctx));
+            const ops = FactorOps(T);
+            const grow = self.phase == 1;
+            const j0 = bound(self.n, worker, nworkers, grow);
+            const j1 = bound(self.n, worker + 1, nworkers, grow);
+            var j = j0;
+            while (j < j1) : (j += 1) {
+                const col = self.p + j * self.ld;
+                if (self.phase == 0) {
+                    if (self.upper) {
+                        var i: usize = j + 1;
+                        while (i < self.n) : (i += 1) {
+                            const v = self.p[j + i * self.ld];
+                            col[i] = if (self.herm) ops.conj(v) else v;
+                        }
+                    }
+                    if (self.herm) col[j] = ops.realScalar(col[j]);
+                } else {
+                    @memset(col[0..j], ops.zero());
+                }
+            }
+        }
+    };
+}
+
+/// `symInPlace` on up to `threads` workers for large matrices (each phase
+/// splits columns into equal-area ranges); the result is the same.
+fn symInPlaceThreaded(comptime T: type, ws: *jabr.Blas3(T).Workspace, threads: usize, p: [*]T, ld: usize, n: usize, upper: bool, herm: bool, comptime zero_upper: bool) void {
+    const nw = @min(threads, ws.max_threads);
+    if (nw < 2 or n * (n - 1) / 2 < sym_inplace_serial) return symInPlace(T, p, ld, n, upper, herm, zero_upper);
+    const J = SymInPlaceJob(T);
+    if (upper) {
+        const job = J{ .p = p, .ld = ld, .n = n, .upper = upper, .herm = herm, .phase = 0 };
+        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+    } else if (herm) {
+        // Only the diagonal changes: n strided writes, not worth a wake-up.
+        const ops = FactorOps(T);
+        var j: usize = 0;
+        while (j < n) : (j += 1) p[j + j * ld] = ops.realScalar(p[j + j * ld]);
+    }
+    if (zero_upper) {
+        const job = J{ .p = p, .ld = ld, .n = n, .upper = upper, .herm = herm, .phase = 1 };
+        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+    }
+}
+
 fn symInPlace(comptime T: type, p: [*]T, ld: usize, n: usize, upper: bool, herm: bool, comptime zero_upper: bool) void {
     const ops = FactorOps(T);
     var j: usize = 0;
@@ -3086,7 +3623,7 @@ fn ldltPivotedBlockedCore(
         @memset(ddiag[0..n], ops.zero());
         @memset(dsub[0..n], ops.zero());
     }
-    try readSymInput(T, a, Lp, ldL, n, upper, herm, false);
+    try readSymInput(T, ws, threads, a, Lp, ldL, n, upper, herm, false);
     if (n == 0) return;
 
     const allocator = ws.allocator;
@@ -3379,7 +3916,6 @@ fn ldltPivotedImpl(
     threads: usize,
     info: *usize,
 ) jabr.Error!void {
-    _ = threads;
     const ops = FactorOps(T);
     const Rops = FactorOps(ops.RealScalar);
     const n = a.rows;
@@ -3396,7 +3932,7 @@ fn ldltPivotedImpl(
     @memset(block2[0..n], 0);
     if (@intFromPtr(a.ptr) == @intFromPtr(Lp)) {
         // L is the input (see `readSymInput`).
-        try readSymInput(T, a, Lp, ldL, n, upper, herm, true);
+        try readSymInput(T, ws, threads, a, Lp, ldL, n, upper, herm, true);
     } else {
         @memset(Lout.ptr[0..colMajorSpan(n, n, Lout.ld)], ops.zero());
         var j0: usize = 0;
@@ -4339,6 +4875,206 @@ test "dense factorization: complex lu pivots by |re| + |im|" {
 // An infinite diagonal entry passes the `d > 0` pivot test; it is reported
 // as a failed pivot (info = its 1-based index) rather than a "successful"
 // factor with an infinite L[k,k]. A NaN diagonal already fails.
+fn checkCholeskyLeafSizes(comptime T: type) !void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    const allocator = testing.allocator;
+    var ws1 = try B.Workspace.init(allocator, testing.io, 1);
+    defer ws1.deinit();
+    var ws3 = try B.Workspace.init(allocator, testing.io, 3);
+    defer ws3.deinit();
+    const cplx = comptime R != T;
+    // Sizes around the SIMD vector widths, the 64-wide leaf and the first
+    // recursion levels above it.
+    for ([_]usize{ 1, 3, 8, 15, 16, 17, 31, 33, 47, 63, 64, 65, 97, 130 }) |n| {
+        const ld = n + 3;
+        const A = try allocator.alloc(T, ld * n);
+        defer allocator.free(A);
+        const L1 = try allocator.alloc(T, ld * n);
+        defer allocator.free(L1);
+        const L3 = try allocator.alloc(T, ld * n);
+        defer allocator.free(L3);
+        var s: u64 = 0x2545f4914f6cdd1d +% @as(u64, n);
+        for (0..n) |j| for (j..n) |i| {
+            s = s *% 6364136223846793005 +% 1442695040888963407;
+            const u = @as(f64, @floatFromInt((s >> 33) & 0xffff)) / 65536.0 - 0.5;
+            const im: f64 = if (cplx and i != j) 0.5 - u else 0;
+            const re: f64 = if (i == j) @as(f64, @floatFromInt(n)) + 1 + u else u;
+            A[i + j * ld] = compactTestScalar(T, re, im);
+            A[j + i * ld] = compactTestScalar(T, re, -im);
+        };
+        const aref = B.MatRef{ .ptr = A.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+        const l1 = B.MatMut{ .ptr = L1.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+        const l3 = B.MatMut{ .ptr = L3.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+        var info: usize = 99;
+        try choleskyFactor(T, &ws1, aref, l1, false, true, true, 1, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        try choleskyFactor(T, &ws3, aref, l3, false, true, true, 3, &info);
+        for (0..n) |j| for (j..n) |i| try expectScalarEq(T, L1[i + j * ld], L3[i + j * ld]);
+        // Residual of L L^H against the lower triangle of A.
+        const tol: f64 = 64 * @as(f64, @floatFromInt(n + 1)) * @as(f64, @floatCast(std.math.floatEps(R))) * @as(f64, @floatFromInt(n + 1));
+        for (0..n) |j| for (j..n) |i| {
+            var acc = ops.zero();
+            for (0..j + 1) |k| acc = ops.add(acc, ops.mul(L1[i + k * ld], ops.conj(L1[j + k * ld])));
+            const err: f64 = @floatCast(factAbs1(T, ops.sub(acc, A[i + j * ld])));
+            try testing.expect(err <= tol);
+        };
+        // A negative diagonal entry fails at its own column, inside a leaf
+        // or after a recursion split; without `check` the factorization runs
+        // on and reports the same pivot.
+        if (n >= 2) {
+            const p = n / 2;
+            const saved = A[p + p * ld];
+            A[p + p * ld] = compactTestScalar(T, -1, 0);
+            info = 0;
+            try testing.expectError(error.NotPositiveDefinite, choleskyFactor(T, &ws1, aref, l1, false, true, true, 1, &info));
+            try testing.expectEqual(p + 1, info);
+            info = 0;
+            try choleskyFactor(T, &ws1, aref, l1, false, true, false, 1, &info);
+            try testing.expectEqual(p + 1, info);
+            A[p + p * ld] = saved;
+        }
+    }
+}
+
+fn checkCholeskyTiled(comptime T: type, n: usize) !void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    const allocator = testing.allocator;
+    var ws = try B.Workspace.init(allocator, testing.io, 4);
+    defer ws.deinit();
+    const cplx = comptime R != T;
+    const ld = n + 5;
+    const A = try allocator.alloc(T, ld * n);
+    defer allocator.free(A);
+    const L2 = try allocator.alloc(T, ld * n);
+    defer allocator.free(L2);
+    const L4 = try allocator.alloc(T, ld * n);
+    defer allocator.free(L4);
+    var s: u64 = 0x853c49e6748fea9b +% @as(u64, n);
+    for (0..n) |j| for (j..n) |i| {
+        s = s *% 6364136223846793005 +% 1442695040888963407;
+        const u = @as(f64, @floatFromInt((s >> 33) & 0xffff)) / 65536.0 - 0.5;
+        const im: f64 = if (cplx and i != j) 0.25 - 0.5 * u else 0;
+        const re: f64 = if (i == j) @as(f64, @floatFromInt(n)) + 1 + u else u;
+        A[i + j * ld] = compactTestScalar(T, re, im);
+        A[j + i * ld] = compactTestScalar(T, re, -im);
+    };
+    const aref = B.MatRef{ .ptr = A.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+    const l2 = B.MatMut{ .ptr = L2.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+    const l4 = B.MatMut{ .ptr = L4.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+    var info: usize = 99;
+    try choleskyFactor(T, &ws, aref, l2, false, true, true, 2, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try choleskyFactor(T, &ws, aref, l4, false, true, true, 4, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    // The tiled schedule's result does not depend on the thread count.
+    for (0..n) |j| for (j..n) |i| try expectScalarEq(T, L2[i + j * ld], L4[i + j * ld]);
+    const tol: f64 = 64 * @as(f64, @floatFromInt(n + 1)) * @as(f64, @floatCast(std.math.floatEps(R))) * @as(f64, @floatFromInt(n + 1));
+    var j: usize = 0;
+    while (j < n) : (j += 7) {
+        for (j..n) |i| {
+            var acc = ops.zero();
+            for (0..j + 1) |k| acc = ops.add(acc, ops.mul(L4[i + k * ld], ops.conj(L4[j + k * ld])));
+            const err: f64 = @floatCast(factAbs1(T, ops.sub(acc, A[i + j * ld])));
+            try testing.expect(err <= tol);
+        }
+    }
+    // Aliased input (factor in place, threaded mirror/zero pass): lower and
+    // upper storage with junk in the other triangle and, for complex, in the
+    // diagonal's imaginary part, must give L4 with a zeroed upper triangle.
+    for ([_]bool{ false, true }) |up| {
+        for (0..n) |jj| for (0..n) |ii| {
+            const keep = if (up) ii <= jj else ii >= jj;
+            L2[ii + jj * ld] = if (keep) A[ii + jj * ld] else compactTestScalar(T, 7, 3);
+            if (comptime cplx) {
+                if (ii == jj) L2[ii + jj * ld].im = 0.5;
+            }
+        };
+        const a2 = B.MatRef{ .ptr = L2.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+        try choleskyFactor(T, &ws, a2, l2, up, true, true, 4, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        for (0..n) |jj| for (0..n) |ii| {
+            if (ii < jj) try expectScalarEq(T, ops.zero(), L2[ii + jj * ld]) else try expectScalarEq(T, L4[ii + jj * ld], L2[ii + jj * ld]);
+        };
+    }
+    // Failed pivots in a late tile: `check` aborts the task graph, no check
+    // runs on; both report the failing column.
+    const p = n - n / 3;
+    A[p + p * ld] = compactTestScalar(T, -1, 0);
+    info = 0;
+    try testing.expectError(error.NotPositiveDefinite, choleskyFactor(T, &ws, aref, l4, false, true, true, 4, &info));
+    try testing.expectEqual(p + 1, info);
+    info = 0;
+    try choleskyFactor(T, &ws, aref, l4, false, true, false, 4, &info);
+    try testing.expectEqual(p + 1, info);
+}
+
+test "dense factorization: tiled threaded cholesky" {
+    try checkCholeskyTiled(f64, 300);
+    try checkCholeskyTiled(f32, 530);
+    try checkCholeskyTiled(jabr.ComplexF64, 261);
+    try checkCholeskyTiled(jabr.ComplexF32, 900);
+}
+
+test "dense factorization: cholesky across leaf and vector-width sizes" {
+    try checkCholeskyLeafSizes(f32);
+    try checkCholeskyLeafSizes(f64);
+    try checkCholeskyLeafSizes(jabr.ComplexF32);
+    try checkCholeskyLeafSizes(jabr.ComplexF64);
+}
+
+fn checkBunchKaufmanPanelSizes(comptime T: type) !void {
+    const B = jabr.Blas3(T);
+    const allocator = testing.allocator;
+    var ws = try B.Workspace.init(allocator, testing.io, 1);
+    defer ws.deinit();
+    // Sizes past one 32-column panel, with row counts that leave every
+    // vector/scalar tail of the panel update.
+    for ([_]usize{ 37, 70, 133 }) |n| {
+        const A = try allocator.alloc(T, n * n);
+        defer allocator.free(A);
+        const L = try allocator.alloc(T, n * n);
+        defer allocator.free(L);
+        const D = try allocator.alloc(T, n * n);
+        defer allocator.free(D);
+        const perm = try allocator.alloc(usize, n);
+        defer allocator.free(perm);
+        const blk = try allocator.alloc(u8, n);
+        defer allocator.free(blk);
+        var s: u64 = 0x9e3779b97f4a7c15 +% @as(u64, n);
+        for (0..n) |j| for (j..n) |i| {
+            s = s *% 6364136223846793005 +% 1442695040888963407;
+            const u: T = @floatCast(@as(f64, @floatFromInt((s >> 33) & 0xffff)) / 65536.0 - 0.5);
+            A[i + j * n] = u;
+            A[j + i * n] = u;
+        };
+        var info: usize = 0;
+        try ldltFactor(T, .zero, &ws, .{ .ptr = A.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = L.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = D.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major }, perm, blk, false, false, true, true, 1, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        // A[perm, perm] = L D L^T (D block diagonal, at most 2x2 blocks).
+        const tol: f64 = 1000 * @as(f64, @floatFromInt(n)) * @as(f64, @floatCast(std.math.floatEps(T)));
+        for (0..n) |j| for (j..n) |i| {
+            var acc: f64 = 0;
+            for (0..n) |k| {
+                const k0 = if (k > 0) k - 1 else 0;
+                for (k0..@min(n, k + 2)) |q| {
+                    acc += @as(f64, L[i + k * n]) * @as(f64, D[k + q * n]) * @as(f64, L[j + q * n]);
+                }
+            }
+            const want: f64 = A[perm[i] + perm[j] * n];
+            try testing.expect(@abs(acc - want) <= tol);
+        };
+    }
+}
+
+test "dense factorization: bunch-kaufman across panel and vector-tail sizes" {
+    try checkBunchKaufmanPanelSizes(f32);
+    try checkBunchKaufmanPanelSizes(f64);
+}
+
 test "dense factorization: cholesky fails an infinite diagonal pivot" {
     inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64 }) |T| {
         const Bl = jabr.Blas3(T);
