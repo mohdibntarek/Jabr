@@ -295,7 +295,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Python · Appendix B</div>
 <div class="markdown"><h1 id="repository-architecture">Repository architecture</h1>
-<p>Jabr is a self-contained matrix algebra library with <strong>independent native implementations</strong> of BLAS levels 1, 2 and 3 in Julia and Zig. The two implementations share conventions &#40;row-major flat buffers at the bottom, a strided flag-level layer above them, and <code>threads</code>/workspace semantics&#41;, and both are reachable from Julia. Layout matrices of the <code>Jabr.Julia</code> family call the Julia kernels, and the <code>Jabr.Zig</code> family calls the Zig library through its C ABI. Both families share one storage representation.</p>
+<p>Jabr is a self-contained linear algebra library with <strong>independent native implementations</strong> of BLAS levels 1, 2 and 3 in Julia and Zig. The two implementations share conventions &#40;row-major flat buffers at the bottom, a strided flag-level layer above them, and <code>threads</code>/workspace semantics&#41;, and both are reachable from Julia. Layout matrices of the <code>Jabr.Julia</code> family call the Julia kernels, and the <code>Jabr.Zig</code> family calls the Zig library through its C ABI. Both families share one storage representation.</p>
 <h2 id="high-level-component-map">High-level component map</h2>
 <pre><code class="language-text">                      ┌──────────────────────────────────────────┐
                       │                 Jabr repo                 │
