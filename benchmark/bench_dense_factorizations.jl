@@ -313,8 +313,7 @@ end
 
 # Keep freed large blocks in the malloc heap (see the header): the largest
 # mmap threshold glibc accepts on 64-bit targets, and no trimming.
-const MALLOC_TUNABLES =
-    "glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=4294967296"
+const MALLOC_TUNABLES = "glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=4294967296"
 
 function run_worker(candidate, threads_list, types, sizes, reps)
     args = `--threads=$(join(threads_list, ",")) --types=$(join(string.(types), ",")) --sizes=$(join(sizes, ",")) --reps=$reps`

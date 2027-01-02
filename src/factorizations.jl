@@ -2385,7 +2385,9 @@ end
 
 # `_tight_factor` for Zig factor storage: libjabr moves the columns on its
 # own pool, so the Zig family does not depend on Julia threads.
-function _zig_tight_factor(F::Zig.ColMajorMatrix{T}, w::Zig.Workspace{T}, threads::Integer) where {T}
+function _zig_tight_factor(
+    F::Zig.ColMajorMatrix{T}, w::Zig.Workspace{T}, threads::Integer
+) where {T}
     m, n, ld = F.rows, F.cols, F.ld
     ld == m && return F
     JuliaBlas3._pool_park!()
@@ -2393,7 +2395,9 @@ function _zig_tight_factor(F::Zig.ColMajorMatrix{T}, w::Zig.Workspace{T}, thread
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_compact_columns"))
     st = GC.@preserve w F begin
         da = Ref(_zig_desc(F))
-        @ccall gc_safe = true $fp(w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, Csize_t(threads)::Csize_t)::Cint
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, Csize_t(threads)::Csize_t
+        )::Cint
     end
     _factor_status!(st, "compact_columns")
     return Zig.LayoutMatrix{T,ColMajor}(F.mem, F.offset, m, n, m)
@@ -2978,7 +2982,9 @@ function qr(
         info = _zig_qr_factor!(
             Fz, _zig_factor_source!(Fz, A, threads), tau, p, pivoted, w, threads
         )
-        return QRFactor(_zig_tight_factor(Fz, w, threads), tau, p, m, n, full, pivoted, info)
+        return QRFactor(
+            _zig_tight_factor(Fz, w, threads), tau, p, m, n, full, pivoted, info
+        )
     else
         _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
