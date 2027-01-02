@@ -6079,7 +6079,13 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int, allow_bpack::Bool=true) w
     end
     nw = _choose_workers(nt, n, _thread_wake_work(T), work, min(max(1, cld(n, _nr(T))), nt))
     # Tall-skinny: too few column strips for `nt` workers, so split rows.
-    if cld(n, _nr(T)) < nt && _gemm_row_split!(ctx, nt)
+    # Complex kernels have the narrowest NR (4 for ComplexF64), so e.g. the
+    # block-reflector products W = V'C of blocked QR/LQ (16-32 rows of W)
+    # give only 4-8 strips; splitting them by column makes every worker
+    # stream the whole packed A, so complex products split rows while there
+    # are fewer than three strips per worker.
+    rs_strips = _is_complex_fast(T) ? 3 * nt : nt
+    if cld(n, _nr(T)) < rs_strips && _gemm_row_split!(ctx, nt)
         return nothing
     end
     if nw <= 1
@@ -6087,7 +6093,10 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int, allow_bpack::Bool=true) w
     else
         mround = _align_up(ctx.m, _mr(T))
         if (_use_simd(T) || _is_complex_fast(T)) && ctx.m > 0 && mround <= nt * _mc(T)
-            if work >= 5.0e7 || ctx.mode != 0
+            # Complex A panels are expensive to pack relative to the flops a
+            # small product does with them, so complex products always pack
+            # A cooperatively (measured faster at every benchmarked shape).
+            if work >= 5.0e7 || ctx.mode != 0 || _is_complex_fast(T)
                 _gemm_packed_core_coop!(ctx, nw)
             else
                 _gemm_packed_core_serpack!(ctx, nw)
@@ -9827,6 +9836,242 @@ end
     return nothing
 end
 
+# ---------------------------------------------------------------------------
+# Full-width (AVX-512) left diagonal-block TRSM kernels
+# ---------------------------------------------------------------------------
+# On AVX-512 hosts the left diagonal-block solve runs on full 512-bit vectors
+# (8 Float64 / 16 Float32 lanes), like Zig's `trsmLeftDiagRealChunk` /
+# `trsmLeftDiagCplxChunk` with the native vector width; the 256-bit kernels
+# above stay for AVX2 hosts and for the narrow tails. Every column's
+# arithmetic (the FMA chain over the block rows, the division or complex
+# reciprocal multiply by the diagonal) matches the narrower kernels, so
+# results do not depend on which kernel solved a column.
+
+for (R, W, llty) in ((Float64, 8, "double"), (Float32, 16, "float"))
+    vty = "<$W x $llty>"
+    aty = "[$W x $llty]"
+    for (name, op) in ((:_wv_sub, "fsub"), (:_wv_vdiv, "fdiv"))
+        @eval @inline function $name(a::NTuple{$W,$R}, b::NTuple{$W,$R})
+            return Base.llvmcall(
+                ($"""
+         define $aty @entry($aty %a, $aty %b) alwaysinline {
+         top:
+             %at = alloca $aty, align 64
+             store $aty %a, ptr %at, align 64
+             %av = load $vty, ptr %at, align 64
+             %bt = alloca $aty, align 64
+             store $aty %b, ptr %bt, align 64
+             %bv = load $vty, ptr %bt, align 64
+             %r = $op $vty %av, %bv
+             store $vty %r, ptr %at, align 64
+             %out = load $aty, ptr %at, align 64
+             ret $aty %out
+         }
+         """, "entry"),
+                NTuple{$W,$R},
+                Tuple{NTuple{$W,$R},NTuple{$W,$R}},
+                a,
+                b,
+            )
+        end
+    end
+end
+
+@inline _wv_width(::Type{Float64}) = 8
+@inline _wv_width(::Type{Float32}) = 16
+@inline _wv_load(p::Ptr{Float64}) = _v8f64load(p)
+@inline _wv_load(p::Ptr{Float32}) = _v16f32load(p)
+@inline _wv_store!(p::Ptr{Float64}, v::NTuple{8,Float64}) = _v8f64store!(p, v)
+@inline _wv_store!(p::Ptr{Float32}, v::NTuple{16,Float32}) = _v16f32store!(p, v)
+@inline _wv_splat(x::Float64) = _v8f64splat(x)
+@inline _wv_splat(x::Float32) = _v16f32splat(x)
+@inline _wv_fmadd(a::NTuple{8,Float64}, b::NTuple{8,Float64}, c::NTuple{8,Float64}) =
+    _v8f64fmadd(a, b, c)
+@inline _wv_fmadd(a::NTuple{16,Float32}, b::NTuple{16,Float32}, c::NTuple{16,Float32}) =
+    _v16f32fmadd(a, b, c)
+@inline _wv_mul(a::NTuple{8,Float64}, b::NTuple{8,Float64}) = _v8f64mul(a, b)
+@inline _wv_mul(a::NTuple{16,Float32}, b::NTuple{16,Float32}) = _v16f32mul(a, b)
+@inline _wv_add(a::NTuple{8,Float64}, b::NTuple{8,Float64}) = _v8f64add(a, b)
+@inline _wv_add(a::NTuple{16,Float32}, b::NTuple{16,Float32}) = _v16f32add(a, b)
+
+# Tuples of `NV` full vectors. These take the accumulators as arguments, so
+# the `ntuple` closures never capture a reassigned local (which would box it).
+@inline _wv_loadn(p::Ptr{R}, ::Val{NV}) where {R,NV} =
+    ntuple(v -> _wv_load(_padd(p, (v - 1) * _wv_width(R))), Val(NV))
+@inline function _wv_storen!(p::Ptr{R}, acc::NTuple{NV}) where {R,NV}
+    ntuple(v -> (_wv_store!(_padd(p, (v - 1) * _wv_width(R)), acc[v]); nothing), Val(NV))
+    return nothing
+end
+@inline _wv_fman(cv, p::Ptr{R}, acc::NTuple{NV}) where {R,NV} =
+    ntuple(v -> _wv_fmadd(cv, _wv_load(_padd(p, (v - 1) * _wv_width(R))), acc[v]), Val(NV))
+@inline _wv_divn(acc::NTuple{NV}, dv) where {NV} =
+    ntuple(v -> _wv_vdiv(acc[v], dv), Val(NV))
+# ar - cr*xr + ci*xi and ai - cr*xi - ci*xr, in the narrow kernels' order.
+@inline function _wv_cfman(
+    ncrv, civ, nciv, xr::NTuple{NV}, xi::NTuple{NV}, ar, ai
+) where {NV}
+    nar = ntuple(v -> _wv_fmadd(civ, xi[v], _wv_fmadd(ncrv, xr[v], ar[v])), Val(NV))
+    nai = ntuple(v -> _wv_fmadd(nciv, xr[v], _wv_fmadd(ncrv, xi[v], ai[v])), Val(NV))
+    return nar, nai
+end
+@inline function _wv_cscalen(prv, piv, ar::NTuple{NV}, ai::NTuple{NV}) where {NV}
+    nre = ntuple(v -> _wv_add(_wv_mul(prv, ar[v]), _wv_mul(piv, ai[v])), Val(NV))
+    nim = ntuple(v -> _wv_sub(_wv_mul(prv, ai[v]), _wv_mul(piv, ar[v])), Val(NV))
+    return nre, nim
+end
+
+# One block row of the real kernel: row `r` (solved) minus the rows `j` in
+# `ja:jz` already solved, then the division by the diagonal.
+@inline function _trsm_left_wide_row!(
+    ::Type{R}, ::Val{NV}, A, lda, B, ldb, r0, i, ja, jz, c0, tr, cj, unit
+) where {R,NV}
+    r = r0 + i
+    brow = _padd(B, r * ldb + c0)
+    acc = _wv_loadn(brow, Val(NV))
+    # Off-diagonal coefficients op(A)[r, r0 + j] step by `cs` along j.
+    cp = tr ? _padd(A, r0 * lda + r) : _padd(A, r * lda + r0)
+    cs = tr ? lda : 1
+    j = ja
+    while j <= jz
+        cv = _wv_splat(-unsafe_load(cp, j * cs + 1))
+        acc = _wv_fman(cv, _padd(B, (r0 + j) * ldb + c0), acc)
+        j += 1
+    end
+    if !unit
+        acc = _wv_divn(acc, _wv_splat(_tri_elem_ptr(R, A, lda, r, r, tr, cj, false)))
+    end
+    _wv_storen!(brow, acc)
+    return nothing
+end
+
+# `NV` full vectors (NV * 8 Float64 or NV * 16 Float32 columns from `c0`).
+@inline function _trsm_left_diag_wide_real!(
+    ::Type{R},
+    ::Val{NV},
+    A::Ptr{R},
+    lda::Int,
+    B::Ptr{R},
+    ldb::Int,
+    r0::Int,
+    jb::Int,
+    c0::Int,
+    tr::Bool,
+    cj::Bool,
+    unit::Bool,
+    upper::Bool,
+) where {R,NV}
+    if !upper
+        for i in 0:(jb - 1)
+            _trsm_left_wide_row!(
+                R, Val(NV), A, lda, B, ldb, r0, i, 0, i - 1, c0, tr, cj, unit
+            )
+        end
+    else
+        for i in (jb - 1):-1:0
+            _trsm_left_wide_row!(
+                R, Val(NV), A, lda, B, ldb, r0, i, i + 1, jb - 1, c0, tr, cj, unit
+            )
+        end
+    end
+    return nothing
+end
+
+# One block row of the complex kernel on split real/imaginary scratch rows.
+@inline function _trsm_left_wide_crow!(
+    ::Type{T}, ::Val{NV}, A, lda, srp, sip, CB, r0, i, tr, cj, unit, ja, jz
+) where {T,NV}
+    r = r0 + i
+    ar = _wv_loadn(_padd(srp, i * CB), Val(NV))
+    ai = _wv_loadn(_padd(sip, i * CB), Val(NV))
+    cp = tr ? _padd(A, r0 * lda + r) : _padd(A, r * lda + r0)
+    cs = tr ? lda : 1
+    j = ja
+    while j <= jz
+        cv = unsafe_load(cp, j * cs + 1)
+        coeff = cj ? conj(cv) : cv
+        xr = _wv_loadn(_padd(srp, j * CB), Val(NV))
+        xi = _wv_loadn(_padd(sip, j * CB), Val(NV))
+        ar, ai = _wv_cfman(
+            _wv_splat(-real(coeff)),
+            _wv_splat(imag(coeff)),
+            _wv_splat(-imag(coeff)),
+            xr,
+            xi,
+            ar,
+            ai,
+        )
+        j += 1
+    end
+    if !unit
+        d = _tri_elem_ptr(T, A, lda, r, r, tr, cj, false)
+        pr, pi = _crecip_parts(real(d), imag(d))
+        ar, ai = _wv_cscalen(_wv_splat(pr), _wv_splat(pi), ar, ai)
+    end
+    _wv_storen!(_padd(srp, i * CB), ar)
+    _wv_storen!(_padd(sip, i * CB), ai)
+    return nothing
+end
+
+# `NV` full real vectors of complex columns (NV * 8 ComplexF64 or NV * 16
+# ComplexF32 columns from `c0`), solved on split copies in `scratch`.
+@inline function _trsm_left_diag_wide_cplx!(
+    ::Type{T},
+    ::Val{NV},
+    A::Ptr{T},
+    lda::Int,
+    B::Ptr{T},
+    ldb::Int,
+    r0::Int,
+    jb::Int,
+    c0::Int,
+    tr::Bool,
+    cj::Bool,
+    unit::Bool,
+    upper::Bool,
+    scratch::Ptr{T},
+) where {T,NV}
+    R = _real_type(T)
+    SW = T === ComplexF64 ? 4 : 8  # complex values per `_split_cplx!`
+    CB = NV * _wv_width(R)
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    @inbounds for i in 0:(jb - 1)
+        src = _padd(B, (r0 + i) * ldb + c0)
+        for u in 0:(CB ÷ SW - 1)
+            _split_cplx!(
+                T,
+                _padd(srp, i * CB + u * SW),
+                _padd(sip, i * CB + u * SW),
+                _padd(src, u * SW),
+            )
+        end
+    end
+    if !upper
+        for i in 0:(jb - 1)
+            _trsm_left_wide_crow!(
+                T, Val(NV), A, lda, srp, sip, CB, r0, i, tr, cj, unit, 0, i - 1
+            )
+        end
+    else
+        for i in (jb - 1):-1:0
+            _trsm_left_wide_crow!(
+                T, Val(NV), A, lda, srp, sip, CB, r0, i, tr, cj, unit, i + 1, jb - 1
+            )
+        end
+    end
+    @inbounds for i in 0:(jb - 1)
+        dst = _padd(B, (r0 + i) * ldb + c0)
+        for l in 0:(CB - 1)
+            unsafe_store!(
+                dst,
+                T(unsafe_load(srp, i * CB + l + 1), unsafe_load(sip, i * CB + l + 1)),
+                l + 1,
+            )
+        end
+    end
+    return nothing
+end
+
 function _trsm_left_diag_block!(
     ::Type{T},
     A::Ptr{T},
@@ -9842,7 +10087,75 @@ function _trsm_left_diag_block!(
     upper::Bool,
     scratch::Ptr{T},
 ) where {T}
-    if T === Float64
+    if (T === Float64 || T === Float32) && _HAS_AVX512[]
+        W = _wv_width(T)
+        c0 = 0
+        while c0 + 8W <= nrhs
+            _trsm_left_diag_wide_real!(
+                T, Val(8), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper
+            )
+            c0 += 8W
+        end
+        if c0 + 4W <= nrhs
+            _trsm_left_diag_wide_real!(
+                T, Val(4), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper
+            )
+            c0 += 4W
+        end
+        if c0 + 2W <= nrhs
+            _trsm_left_diag_wide_real!(
+                T, Val(2), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper
+            )
+            c0 += 2W
+        end
+        if c0 + W <= nrhs
+            _trsm_left_diag_wide_real!(
+                T, Val(1), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper
+            )
+            c0 += W
+        end
+        if T === Float32 && c0 + 8 <= nrhs
+            _trsm_left_diag_f32_small!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 8
+        end
+        if c0 < nrhs
+            _trsm_left_diag_scalar!(
+                T, A, lda, _padd(X, c0), ldx, r0, jb, nrhs - c0, tr, cj, unit, upper
+            )
+        end
+    elseif (T === ComplexF64 || T === ComplexF32) && _HAS_AVX512[]
+        W = _wv_width(_real_type(T))
+        c0 = 0
+        while c0 + 4W <= nrhs
+            _trsm_left_diag_wide_cplx!(
+                T, Val(4), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper, scratch
+            )
+            c0 += 4W
+        end
+        if c0 + 2W <= nrhs
+            _trsm_left_diag_wide_cplx!(
+                T, Val(2), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper, scratch
+            )
+            c0 += 2W
+        end
+        if c0 + W <= nrhs
+            _trsm_left_diag_wide_cplx!(
+                T, Val(1), A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper, scratch
+            )
+            c0 += W
+        end
+        if T === ComplexF32 && c0 + 8 <= nrhs
+            _trsm_left_diag_cplx_f32_small!(
+                T, A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper, scratch
+            )
+            c0 += 8
+        end
+        if c0 < nrhs
+            _trsm_left_diag_scalar!(
+                T, A, lda, _padd(X, c0), ldx, r0, jb, nrhs - c0, tr, cj, unit, upper
+            )
+        end
+    elseif T === Float64
         c0 = 0
         while c0 + 32 <= nrhs
             _trsm_left_diag_f64_chunk!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)

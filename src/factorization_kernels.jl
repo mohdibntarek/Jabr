@@ -2506,6 +2506,312 @@ function _f_chol_leaf!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) wher
 end
 
 # ---------------------------------------------------------------------------
+# Tiled multithreaded Cholesky (lower, column-major)
+# ---------------------------------------------------------------------------
+# The matrix is split into nb x nb tiles and factored as a task graph of
+# tile kernels (POTRF on a diagonal tile, TRSM of a tile below it, SYRK/HERK
+# and GEMM updates of the trailing tiles), following
+#
+#   A. Buttari, J. Langou, J. Kurzak, J. Dongarra, "A class of parallel tiled
+#   linear algebra algorithms for multicore architectures", Parallel
+#   Computing 35(1), 2009 (the tile algorithm of PLASMA, BSD licence), and
+#   J. Kurzak, J. Dongarra, "Implementing linear algebra routines on
+#   multi-core processors with pipelining and a look ahead", PARA 2006,
+#   LNCS 4699 (static schedule with a look ahead).
+#
+# Tasks are listed in a topological order that puts the factorization of the
+# next block column (its POTRF and TRSMs) right after the updates it depends
+# on, ahead of the rest of the current trailing update (look ahead of depth
+# one). Workers claim tasks in list order from a shared counter and spin
+# until the task's inputs are ready, so the earliest unfinished task can
+# always run and the schedule cannot deadlock, whichever workers (or just
+# the caller) run. Every tile receives its updates in step order, each from
+# one serial kernel, so the factor does not depend on the thread count or on
+# which worker ran a task.
+#
+# Tile state `st[i, j]` (0-based tiles, i >= j) counts the step-k updates
+# applied to tile (i, j) (k = 0 .. j-1); it becomes j + 1 once the tile is
+# final (POTRF for i == j, TRSM below the diagonal).
+
+const _F_TCHOL_POTRF = 0
+const _F_TCHOL_TRSM = 1
+const _F_TCHOL_SYRK = 2
+const _F_TCHOL_GEMM = 3
+
+@inline _f_tchol_task(kind::Int, i::Int, j::Int, k::Int) =
+    kind | (i << 2) | (j << 22) | (k << 42)
+
+function _f_tchol_tasks(p::Int)
+    tasks = Int[]
+    upd_col!(k, j) = begin
+        push!(tasks, _f_tchol_task(_F_TCHOL_SYRK, j, j, k))
+        for i in (j + 1):(p - 1)
+            push!(tasks, _f_tchol_task(_F_TCHOL_GEMM, i, j, k))
+        end
+    end
+    fact_col!(k) = begin
+        push!(tasks, _f_tchol_task(_F_TCHOL_POTRF, k, k, k))
+        for i in (k + 1):(p - 1)
+            push!(tasks, _f_tchol_task(_F_TCHOL_TRSM, i, k, k))
+        end
+    end
+    fact_col!(0)
+    for k in 0:(p - 2)
+        upd_col!(k, k + 1)
+        fact_col!(k + 1)
+        for j in (k + 2):(p - 1)
+            upd_col!(k, j)
+        end
+    end
+    return tasks
+end
+
+@inline _f_atomic_load(p::Ptr{Int}) = Core.Intrinsics.atomic_pointerref(p, :acquire)
+@inline _f_atomic_store!(p::Ptr{Int}, v::Int) =
+    (Core.Intrinsics.atomic_pointerset(p, v, :release); nothing)
+@inline _f_atomic_fetch_add!(p::Ptr{Int}, v::Int) =
+    Core.Intrinsics.atomic_pointermodify(p, +, v, :sequentially_consistent)[1]
+
+# Serial tile kernels on a column-major buffer, through the pointer-level
+# BLAS-3 cores with explicit packing buffers (`ap`, `bp` holding `bcols`
+# packed columns), so several run concurrently on disjoint buffers. The
+# operand flags are those the layout wrappers (`_lgemm!`, `_lrankk!`,
+# `_ltri!`) derive for column-major operands: the row-major cores see the
+# transposed matrices.
+
+# C (m x w) -= A (m x k) * B (w x k)^H.
+@inline function _f_tile_gemm!(
+    ::Type{T}, c::Ptr{T}, a::Ptr{T}, b::Ptr{T}, ld::Int, m, w, k, ap, bp, bcols
+) where {T}
+    JuliaBlas3._gemm_update!(
+        T,
+        c,
+        ld,
+        b,
+        ld,
+        true,
+        T <: Complex,
+        a,
+        ld,
+        false,
+        false,
+        w,
+        m,
+        k,
+        -one(T),
+        ap,
+        bp,
+        1,
+        bcols,
+    )
+    return nothing
+end
+
+# Lower triangle of C (w x w) -= A (w x k) * A^H (HERK for complex).
+@inline function _f_tile_syrk!(
+    ::Type{T}, c::Ptr{T}, a::Ptr{T}, ld::Int, w, k, ap, bp
+) where {T}
+    herm = T <: Complex
+    ctx = JuliaBlas3._GemmCtx{T}(
+        c,
+        ld,
+        a,
+        ld,
+        true,
+        herm,
+        false,
+        false,
+        a,
+        ld,
+        false,
+        false,
+        false,
+        false,
+        w,
+        w,
+        k,
+        -one(T),
+        2,
+        true,
+        ap,
+        bp,
+    )
+    JuliaBlas3._gemm_packed_core!(ctx, 1)
+    herm && JuliaBlas3._project_hermitian_diag!(T, c, ld, w)
+    return nothing
+end
+
+# X (m x w) := X * L^{-H} with L (w x w) lower.
+@inline function _f_tile_trsm!(
+    ::Type{T}, l::Ptr{T}, x::Ptr{T}, ld::Int, m, w, ap, bp, bcols
+) where {T}
+    JuliaBlas3._trsm_left_rec!(
+        T, l, ld, x, ld, w, m, true, T <: Complex, false, false, ap, bp, bcols, 1
+    )
+    return nothing
+end
+
+# Cholesky of a diagonal tile (recursive, as `_jl_chol_rec!`); returns the
+# first failed pivot (tile-local, 1-based) or 0. Failed pivots continue with
+# |d| like the leaf kernel.
+function _f_tile_potrf!(::Type{T}, p::Ptr{T}, ld::Int, n::Int, ap, bp, bcols) where {T}
+    herm = T <: Complex
+    if n <= _f_chol_leaf_fast(T)
+        return _f_chol_leaf!(p, ld, n, false, herm)
+    end
+    h = n >> 1
+    info = _f_tile_potrf!(T, p, ld, h, ap, bp, bcols)
+    a21 = _fpadd(p, h)
+    _f_tile_trsm!(T, p, a21, ld, n - h, h, ap, bp, bcols)
+    a22 = _fpadd(p, h + h * ld)
+    _f_tile_syrk!(T, a22, a21, ld, n - h, h, ap, bp)
+    i2 = _f_tile_potrf!(T, a22, ld, n - h, ap, bp, bcols)
+    return info != 0 ? info : (i2 != 0 ? h + i2 : 0)
+end
+
+# Spins until `st[idx] >= want` (or an abort), with GC safepoints and
+# occasional yields (a spawned fallback share may share a thread).
+@inline function _f_tchol_wait(stp::Ptr{Int}, idx::Int, want::Int, abortp::Ptr{Int})
+    spins = 0
+    while _f_atomic_load(_fpadd(stp, idx)) < want
+        _f_atomic_load(abortp) != 0 && return false
+        ccall(:jl_cpu_pause, Cvoid, ())
+        spins += 1
+        if spins & 255 == 0
+            GC.safepoint()
+            spins & 65535 == 0 && yield()
+        end
+    end
+    return true
+end
+
+function _f_tchol_worker!(
+    ::Type{T},
+    t::Int,
+    base::Ptr{T},
+    ld::Int,
+    n::Int,
+    nb::Int,
+    p::Int,
+    tasks::Vector{Int},
+    state::Vector{Int},
+    ws,
+    bcols::Int,
+) where {T}
+    ap = _fpadd(pointer(ws.a), t * ws.a_per_thread)
+    bp = _fpadd(pointer(ws.b), t * JuliaBlas3._kcp(T) * bcols)
+    # state layout: [next task, abort flag, first failed pivot (or typemax), st...]
+    sp = pointer(state)
+    nextp = sp
+    abortp = _fpadd(sp, 1)
+    infop = _fpadd(sp, 2)
+    stp = _fpadd(sp, 3)
+    ntask = length(tasks)
+    tile(i, j) = _fpadd(base, i * nb + j * nb * ld)
+    tw(i) = min(nb, n - i * nb)
+    try
+        while true
+            q = _f_atomic_fetch_add!(nextp, 1)
+            q >= ntask && break
+            code = @inbounds tasks[q + 1]
+            kind = code & 3
+            i = (code >> 2) & 0xfffff
+            j = (code >> 22) & 0xfffff
+            k = code >> 42
+            sij = i + j * p
+            if kind == _F_TCHOL_GEMM
+                (
+                    _f_tchol_wait(stp, sij, k, abortp) &&
+                    _f_tchol_wait(stp, i + k * p, k + 1, abortp) &&
+                    _f_tchol_wait(stp, j + k * p, k + 1, abortp)
+                ) || break
+                _f_tile_gemm!(
+                    T,
+                    tile(i, j),
+                    tile(i, k),
+                    tile(j, k),
+                    ld,
+                    tw(i),
+                    tw(j),
+                    nb,
+                    ap,
+                    bp,
+                    bcols,
+                )
+            elseif kind == _F_TCHOL_SYRK
+                (
+                    _f_tchol_wait(stp, sij, k, abortp) &&
+                    _f_tchol_wait(stp, j + k * p, k + 1, abortp)
+                ) || break
+                _f_tile_syrk!(T, tile(j, j), tile(j, k), ld, tw(j), nb, ap, bp)
+            elseif kind == _F_TCHOL_POTRF
+                _f_tchol_wait(stp, sij, k, abortp) || break
+                info = _f_tile_potrf!(T, tile(k, k), ld, tw(k), ap, bp, bcols)
+                if info != 0
+                    g = k * nb + info
+                    while true
+                        cur = _f_atomic_load(infop)
+                        g >= cur && break
+                        Core.Intrinsics.atomic_pointerreplace(
+                            infop,
+                            cur,
+                            g,
+                            :sequentially_consistent,
+                            :sequentially_consistent,
+                        )[2] && break
+                    end
+                end
+            else # TRSM
+                (
+                    _f_tchol_wait(stp, sij, k, abortp) &&
+                    _f_tchol_wait(stp, k + k * p, k + 1, abortp)
+                ) || break
+                _f_tile_trsm!(T, tile(k, k), tile(i, k), ld, tw(i), nb, ap, bp, bcols)
+            end
+            _f_atomic_store!(_fpadd(stp, sij), k + 1)
+        end
+    catch
+        _f_atomic_store!(abortp, 1)
+        rethrow()
+    end
+    return nothing
+end
+
+# Tile size of the tiled Cholesky. The serial chain POTRF -> TRSM -> SYRK
+# of consecutive block columns bounds the schedule, so smaller matrices
+# take smaller tiles (more steps in flight); larger tiles run the tile
+# kernels closer to the GEMM rate. Measured on 4 threads (AVX-512 laptop).
+@inline _f_tchol_nb(::Type{T}, n::Int, nw::Int) where {T} = n < 768 ? 64 : 128
+
+# Whether the tiled path runs for an n x n factorization on `nt` threads.
+# From n = 1536 the top-level TRSM/SYRK of the recursive algorithm already
+# run at nearly the threaded GEMM rate, and the tiled schedule gave no gain.
+@inline _f_tchol_use(::Type{T}, n::Int, nt::Int) where {T} = nt > 1 && 512 <= n < 1536
+
+# Lower Cholesky of the n x n column-major buffer at `base` (leading dimension
+# ld) with `nw` workers; returns the first failed pivot (1-based) or 0.
+function _f_cholesky_tiled!(::Type{T}, base::Ptr{T}, ld::Int, n::Int, nw::Int, ws) where {T}
+    nb = _f_tchol_nb(T, n, nw)
+    p = cld(n, nb)
+    tasks = _f_tchol_tasks(p)
+    state = zeros(Int, 3 + p * p)
+    state[3] = typemax(Int)
+    # Per-worker packed-B slots of the shared B buffer (multiples of the
+    # update panel width, as `_tri_threaded!`).
+    KCPT = JuliaBlas3._kcp(T)
+    NRv = JuliaBlas3._upd_nr(T)
+    bcols = ((length(ws.b) ÷ nw) ÷ KCPT ÷ NRv) * NRv
+    bcols >= JuliaBlas3._align_up(nb, NRv) ||
+        throw(ArgumentError("workspace too small for the tiled Cholesky"))
+    GC.@preserve ws tasks state begin
+        JuliaBlas3._run_parallel_workers(
+            nw, t -> _f_tchol_worker!(T, t, base, ld, n, nb, p, tasks, state, ws, bcols)
+        )
+    end
+    return state[3] == typemax(Int) ? 0 : state[3]
+end
+
+# ---------------------------------------------------------------------------
 # LU recursive panel and row interchanges
 # ---------------------------------------------------------------------------
 
@@ -4586,6 +4892,141 @@ function _f_sym_copy_col_lower!(
     return nothing
 end
 
+# ---------------------------------------------------------------------------
+# Fused symmetry check and lower-triangle copy of a plain square matrix
+# ---------------------------------------------------------------------------
+# `cholesky`/`ldlt` of a plain matrix verify that it is Hermitian (or complex
+# symmetric) by value and then copy one triangle into the factor storage;
+# one pass does both, so A is read once. The pass runs over strips of
+# `_F_SYMCC_R` factor rows I. A strip compares A[I, j] with A[j, I] in
+# blocks of `_F_SYMCC_JB` columns, gathering A[j, I] from eight columns at a
+# time, so only eight lines of the strided operand are live at once (with a
+# power-of-two leading dimension every column of A maps to the same L1 set,
+# and wider tiles thrash). Workers claim strips dynamically, so the fresh
+# factor storage also takes its first-touch page faults on several threads.
+
+const _F_SYMCC_R = 64
+const _F_SYMCC_JB = 64
+
+# Whether `A` takes the fused path: a plain column-major BLAS-float matrix.
+@inline function _f_symcc_ok(A::AbstractMatrix{T}) where {T}
+    (T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32) || return false
+    return A isa Matrix{T} || A isa AbstractLayoutMatrix{T,ColMajor}
+end
+
+# Factor rows [i0, i1) (0-based): returns whether A[i, j] == conj(A[j, i])
+# (`herm`, with a real diagonal) or A[i, j] == A[j, i] (two NaNs count as
+# equal, as `_sym_eq`) for j <= i in those rows, and (when `pF` is not null)
+# stores the lower triangle read from the upper (`upper`) or lower triangle
+# with Hermitian conventions (conjugated transpose, real diagonal), zeroing
+# the strict upper part when `zu`. Stops early once the check fails.
+function _f_symcc_strip!(
+    pF::Ptr{T},
+    ldF::Int,
+    pA::Ptr{T},
+    ldA::Int,
+    n::Int,
+    i0::Int,
+    i1::Int,
+    upper::Bool,
+    herm::Bool,
+    zu::Bool,
+) where {T}
+    ok = true
+    cplx = T <: Complex
+    cp = pF != C_NULL
+    @inbounds for jb in 0:_F_SYMCC_JB:(i1 - 1)
+        ok || break
+        je = min(jb + _F_SYMCC_JB, i1)
+        ic = i0
+        while ic < i1
+            ie = min(ic + 8, i1)
+            for j in jb:(je - 1)
+                is = max(ic, j)
+                is < ie || continue
+                lcol = _fpadd(pA, j * ldA)
+                fcol = _fpadd(pF, j * ldF)
+                i = is
+                if i == j
+                    d = _fg(lcol, i)
+                    cplx && herm && (ok &= isreal(d) | isnan(d))
+                    cp && _fs!(fcol, i, cplx ? _proj_real(d) : d)
+                    i += 1
+                end
+                while i < ie
+                    l = _fg(lcol, i)
+                    u = _fg(pA, j + i * ldA)
+                    uc = conj(u)
+                    r = herm ? uc : u
+                    ok &= (l == r) | (isnan(l) & isnan(r))
+                    cp && _fs!(fcol, i, upper ? uc : l)
+                    i += 1
+                end
+            end
+            ic = ie
+        end
+    end
+    if cp && zu
+        @inbounds for j in (i0 + 1):(n - 1)
+            fcol = _fpadd(pF, j * ldF)
+            for i in i0:(min(i1, j) - 1)
+                _fs!(fcol, i, zero(T))
+            end
+        end
+    end
+    return ok
+end
+
+# Checks whether the n x n matrix A (`_f_symcc_ok`) is Hermitian (`herm`) or
+# symmetric by value (as `_dense_is_herm`/`_dense_is_sym`) and, when F is
+# given, copies its lower triangle as `_copy_lower_sym!(F, A, upper, true)`
+# in the same pass (zeroing F's strict upper part when `zu`). Uses up to
+# `threads` workers. On a failed check F is left partially written.
+function _f_sym_check_copy!(
+    F, A::AbstractMatrix{T}, upper::Bool, herm::Bool, threads::Integer, zu::Bool
+) where {T}
+    n = size(A, 1)
+    n == 0 && return true
+    ldA = A isa AbstractLayoutMatrix ? A.ld : stride(A, 2)
+    ldF = F === nothing ? 0 : (F isa AbstractLayoutMatrix ? F.ld : stride(F, 2))
+    nstrips = cld(n, _F_SYMCC_R)
+    nw = n >= 256 ? clamp(min(Int(threads), Threads.nthreads()), 1, nstrips) : 1
+    # A serial check without a copy is faster with the square-tile sweep.
+    F === nothing && nw == 1 && return _dense_sym_check(A, herm)
+    flags = ones(Int, nw)
+    next = Threads.Atomic{Int}(0)
+    GC.@preserve A F begin
+        pA = pointer(A)
+        pF = F === nothing ? Ptr{T}(C_NULL) : pointer(F)
+        JuliaBlas3._run_parallel_workers(
+            nw,
+            t -> begin
+                ok = true
+                while true
+                    q = Threads.atomic_add!(next, 1)
+                    q >= nstrips && break
+                    # Bottom strips first: they hold the most lower-triangle work.
+                    i0 = (nstrips - 1 - q) * _F_SYMCC_R
+                    ok &= _f_symcc_strip!(
+                        pF,
+                        ldF,
+                        pA,
+                        ldA,
+                        n,
+                        i0,
+                        min(n, i0 + _F_SYMCC_R),
+                        upper,
+                        herm,
+                        zu,
+                    )
+                end
+                @inbounds flags[t + 1] = ok
+            end,
+        )
+    end
+    return all(!=(0), flags)
+end
+
 function _f_copy_sym_lower!(
     F::AbstractMatrix{T}, P::AbstractMatrix{T}, upper::Bool, herm::Bool
 ) where {T}
@@ -4649,7 +5090,8 @@ function _f_ldlt_bk_blocked_compact!(
     info = 0
     p = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    _f_copy_sym_lower!(F, P, upper, herm, Val(false))
+    # `ldlt` may already have copied the lower triangle into F (P === F).
+    P === F || _f_copy_sym_lower!(F, P, upper, herm, Val(false))
     fill!(block2, false)
     ipiv = zeros(Int, n)
     nb = min(n, 32)
