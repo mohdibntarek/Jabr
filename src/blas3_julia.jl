@@ -5929,9 +5929,11 @@ function _bpack_worker!(
     # skipped. The diagonal band is evaluated into a small tile with the same
     # kernel and added with a triangular mask, preserving the k-order.
     lower = ctx.mode == 1
-    diag = Vector{T}(undef, NRv * NRv)
-    GC.@preserve ctx diag begin
-        dp = pointer(diag)
+    # The diagonal tile lives in this worker's packed-A slot (one
+    # `_mc * _kcp` block per thread, as in `_gemm_strip_worker!`), which the
+    # direct-A kernels never use: no per-call heap allocation.
+    dp = _padd(ctx.ap, worker * _mc(T) * _kcp(T))
+    begin
         jr = 0
         pidx = 0
         while jr < c1 - c0
