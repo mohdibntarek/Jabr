@@ -197,7 +197,9 @@ def main():
             lines.append("|---|---:|---:|")
             for name, ratios in zig_ratios.items():
                 wins = sum(r <= 1.0 for r in ratios)
-                lines.append(f"| {name} | {wins}/{len(ratios)} | {median(ratios):.3f}x |")
+                lines.append(
+                    f"| {name} | {wins}/{len(ratios)} | {median(ratios):.3f}x |"
+                )
         lines.append("")
 
     # Symmetric SMF suite (includes dense indefinite and small grids).

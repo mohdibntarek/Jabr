@@ -49,8 +49,7 @@ function parse_threads(s::String)
         p = strip(part)
         isempty(p) && error("empty thread count in --threads=$s")
         th = tryparse(Int, p)
-        (th === nothing || th < 1) &&
-            error("invalid thread count '$p' in --threads=$s")
+        (th === nothing || th < 1) && error("invalid thread count '$p' in --threads=$s")
         th in vals || push!(vals, th)
     end
     isempty(vals) && error("--threads must list at least one thread count")
