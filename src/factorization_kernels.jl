@@ -2355,7 +2355,9 @@ end
     return k <= 768 ? 16 : 24
 end
 
-@inline _f_chol_leaf_fast(::Type{T}) where {T} = 32
+# Cholesky base-case width: the row-batch leaf (`_f_chol_leaf!`) keeps a
+# 64x64 block cache resident (faer uses the same recursion threshold).
+@inline _f_chol_leaf_fast(::Type{T}) where {T} = 64
 # Leaf block width for the recursive LU: small matrices pay more for extra
 # recursion levels than a wider unblocked leaf, while larger matrices favour
 # the cache-resident 8-column leaf.
@@ -2474,7 +2476,251 @@ end
 # Cholesky recursive panel / leaf (lower, Hermitian or symmetric)
 # ---------------------------------------------------------------------------
 
+# Cholesky base case: left-looking "row batch" kernel after faer's
+# `simd_cholesky` (faer-rs, MIT licence, `linalg/cholesky/ldlt/factor.rs`).
+# The rows are processed in batches of four SIMD vectors. For each batch and
+# every column j left of (and inside) its diagonal block, the batch segment
+# of column j is loaded once into registers, receives all of its updates
+# `-= L[batch, k] * L[j, k]'` (k < j) there, is scaled by `1/L[j, j]` and
+# stored. Compared with right-looking column axpys this reads each updated
+# element once per batch instead of once per k, and it keeps the
+# off-diagonal (TRSM) part of the small block in the same loop. Every entry
+# gets its updates in ascending k with fused multiply-adds, then one scale by
+# the pivot's reciprocal (for real types the same per-element arithmetic as
+# the axpy leaf `_f_chol_leaf_axpy!`).
+# Returns the first failed pivot (1-based) or 0.
 function _f_chol_leaf!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) where {T}
+    if T === Float64 || T === ComplexF64
+        return if _f_wide()
+            _f_chol_rb!(Val(8), p, ld, w, check, herm)
+        else
+            _f_chol_rb!(Val(4), p, ld, w, check, herm)
+        end
+    elseif T === Float32 || T === ComplexF32
+        return if _f_wide()
+            _f_chol_rb!(Val(16), p, ld, w, check, herm)
+        else
+            _f_chol_rb!(Val(8), p, ld, w, check, herm)
+        end
+    end
+    return _f_chol_leaf_axpy!(p, ld, w, check, herm)
+end
+
+# `W` real lanes per vector; complex entries are interleaved (re, im) pairs,
+# so a vector holds W/2 of them. A batch is four vectors.
+function _f_chol_rb!(
+    ::Val{W}, p::Ptr{T}, ld::Int, n::Int, check::Bool, herm::Bool
+) where {W,T}
+    c = T <: Complex ? 2 : 1
+    br = (4 * W) ÷ c
+    info = 0
+    s = 0
+    while s < n
+        len = min(br, n - s)
+        nv = (c * len) ÷ W
+        part = (c * len) % W != 0
+        r = if nv == 4
+            _f_chol_rb_batch!(Val(W), Val(4), Val(false), p, ld, n, s, len, check, herm)
+        elseif nv == 3
+            if part
+                _f_chol_rb_batch!(Val(W), Val(3), Val(true), p, ld, n, s, len, check, herm)
+            else
+                _f_chol_rb_batch!(Val(W), Val(3), Val(false), p, ld, n, s, len, check, herm)
+            end
+        elseif nv == 2
+            if part
+                _f_chol_rb_batch!(Val(W), Val(2), Val(true), p, ld, n, s, len, check, herm)
+            else
+                _f_chol_rb_batch!(Val(W), Val(2), Val(false), p, ld, n, s, len, check, herm)
+            end
+        elseif nv == 1
+            if part
+                _f_chol_rb_batch!(Val(W), Val(1), Val(true), p, ld, n, s, len, check, herm)
+            else
+                _f_chol_rb_batch!(Val(W), Val(1), Val(false), p, ld, n, s, len, check, herm)
+            end
+        else
+            _f_chol_rb_batch!(Val(W), Val(0), Val(true), p, ld, n, s, len, check, herm)
+        end
+        if r != 0
+            info == 0 && (info = r)
+            check && return info
+        end
+        s += len
+    end
+    return info
+end
+
+# Partial vectors: lanes `lo+1:hi` of `q` (1-based), by the LLVM masked
+# load/store intrinsics, so nothing outside those lanes is read or written
+# (the last column of the matrix may end inside the vector, and the upper
+# triangle must stay untouched). Masked-off lanes load as zero.
+for (R, lt) in ((Float64, "double"), (Float32, "float")), W in (4, 8, 16)
+    vt = "<$W x $lt>"
+    at = "[$W x $lt]"
+    it = "<$W x i64>"
+    lanes = "<" * join(("i64 $l" for l in 0:(W - 1)), ", ") * ">"
+    sfx = "v$(W)" * (R === Float64 ? "f64" : "f32")
+    mask = """
+        %lo0 = insertelement $it poison, i64 %lo, i32 0
+        %los = shufflevector $it %lo0, $it poison, <$W x i32> zeroinitializer
+        %hi0 = insertelement $it poison, i64 %hi, i32 0
+        %his = shufflevector $it %hi0, $it poison, <$W x i32> zeroinitializer
+        %m1 = icmp sge $it $lanes, %los
+        %m2 = icmp slt $it $lanes, %his
+        %m = and <$W x i1> %m1, %m2
+    """
+    ld = """
+    declare $vt @llvm.masked.load.$sfx.p0(ptr, i32, <$W x i1>, $vt)
+    define $at @entry(ptr %p, i64 %lo, i64 %hi) alwaysinline {
+    top:
+    $mask
+        %v = call $vt @llvm.masked.load.$sfx.p0(ptr %p, i32 1, <$W x i1> %m, $vt zeroinitializer)
+        %a = alloca $at, align 64
+        store $vt %v, ptr %a, align 64
+        %out = load $at, ptr %a, align 64
+        ret $at %out
+    }
+    """
+    st = """
+    declare void @llvm.masked.store.$sfx.p0($vt, ptr, i32, <$W x i1>)
+    define void @entry(ptr %p, $at %x, i64 %lo, i64 %hi) alwaysinline {
+    top:
+    $mask
+        %a = alloca $at, align 64
+        store $at %x, ptr %a, align 64
+        %v = load $vt, ptr %a, align 64
+        call void @llvm.masked.store.$sfx.p0($vt %v, ptr %p, i32 1, <$W x i1> %m)
+        ret void
+    }
+    """
+    @eval @inline _f_rb_mload(::Val{$W}, q::Ptr{$R}, cnt::Int) =
+        Base.llvmcall(($ld, "entry"), NTuple{$W,$R}, Tuple{Ptr{$R},Int,Int}, q, 0, cnt)
+    @eval @inline _f_rb_mstore!(q::Ptr{$R}, v::NTuple{$W,$R}, lo::Int, hi::Int) =
+        Base.llvmcall(
+            ($st, "entry"), Cvoid, Tuple{Ptr{$R},NTuple{$W,$R},Int,Int}, q, v, lo, hi
+        )
+end
+
+# acc[v] += a1 * x[v] (real) / a1 * x[v] + a2 * swap(x[v]) (interleaved
+# complex) for the NV full vectors x at `q`.
+@inline _f_rb_rupd(::Val{W}, acc::NTuple{NV,Any}, a1, q::Ptr) where {W,NV} = ntuple(
+    v -> _f_vfmadd(Val(W), a1, _f_vload(Val(W), _fpadd(q, (v - 1) * W)), acc[v]),
+    Val(NV),
+)
+@inline function _f_rb_cupd(::Val{W}, acc::NTuple{NV,Any}, a1, a2, q::Ptr) where {W,NV}
+    return ntuple(Val(NV)) do v
+        x = _f_vload(Val(W), _fpadd(q, (v - 1) * W))
+        _f_vfmadd(Val(W), a2, _f_vswap(Val(W), x), _f_vfmadd(Val(W), a1, x, acc[v]))
+    end
+end
+@inline _f_rb_load(::Val{W}, ::Val{NV}, q::Ptr) where {W,NV} =
+    ntuple(v -> _f_vload(Val(W), _fpadd(q, (v - 1) * W)), Val(NV))
+
+# One batch of rows `s:s+len-1` (0-based): NV full vectors plus, with PART, a
+# partial one. Columns j < s are off-diagonal (TRSM) columns of the batch;
+# s <= j < s + len are in its diagonal block, where only rows > j are stored
+# (the upper triangle of the block is never written).
+@inline function _f_chol_rb_batch!(
+    ::Val{W},
+    ::Val{NV},
+    ::Val{PART},
+    p::Ptr{T},
+    ld::Int,
+    n::Int,
+    s::Int,
+    len::Int,
+    check::Bool,
+    herm::Bool,
+) where {W,NV,PART,T}
+    R = _real_type(T)
+    c = T <: Complex ? 2 : 1
+    pr = Ptr{R}(p)
+    rem = c * len - NV * W
+    info = 0
+    sgn = _f_vsign(Val(W), R)
+    @inbounds for j in 0:(s + len - 1)
+        colj = _fpadd(pr, c * (j * ld + s))
+        acc = _f_rb_load(Val(W), Val(NV), colj)
+        accp = if PART
+            _f_rb_mload(Val(W), _fpadd(colj, NV * W), rem)
+        else
+            _f_vsplat(Val(W), zero(R))
+        end
+        for k in 0:(j - 1)
+            colk = _fpadd(pr, c * (k * ld + s))
+            ljk = _fg(p, j + k * ld)
+            if T <: Complex
+                # acc -= b * x with b = L[j,k]' (Hermitian) or L[j,k]:
+                # b*x = re(b)*x + im(b)*(-x_im, x_re).
+                bre = real(ljk)
+                bim = herm ? -imag(ljk) : imag(ljk)
+                a1 = _f_vsplat(Val(W), -bre)
+                a2 = _f_vmul(Val(W), _f_vsplat(Val(W), bim), sgn)
+                acc = _f_rb_cupd(Val(W), acc, a1, a2, colk)
+                if PART
+                    x = _f_rb_mload(Val(W), _fpadd(colk, NV * W), rem)
+                    accp = _f_vfmadd(
+                        Val(W), a2, _f_vswap(Val(W), x), _f_vfmadd(Val(W), a1, x, accp)
+                    )
+                end
+            else
+                a1 = _f_vsplat(Val(W), -ljk)
+                acc = _f_rb_rupd(Val(W), acc, a1, colk)
+                if PART
+                    accp = _f_vfmadd(
+                        Val(W), a1, _f_rb_mload(Val(W), _fpadd(colk, NV * W), rem), accp
+                    )
+                end
+            end
+        end
+        if j < s
+            invd = inv(real(_fg(p, j + j * ld)))
+            iv = _f_vsplat(Val(W), invd)
+            for v in 1:NV
+                _f_vstore!(Val(W), _fpadd(colj, (v - 1) * W), _f_vmul(Val(W), acc[v], iv))
+            end
+            PART && _f_rb_mstore!(_fpadd(colj, NV * W), _f_vmul(Val(W), accp, iv), 0, rem)
+        else
+            dj = j - s
+            q = c * dj  # real lane of the diagonal entry
+            vq = q ÷ W
+            d = vq < NV ? acc[vq + 1][q % W + 1] : accp[q % W + 1]
+            if !(d > zero(R))  # also flags NaN, like the Zig family
+                info == 0 && (info = j + 1)
+                check && return info
+                d = abs(d)
+            end
+            ljj = sqrt(d)
+            iv = _f_vsplat(Val(W), inv(ljj))
+            # Lanes of rows > j: from real lane q + c on.
+            lo = q + c
+            for v in 1:NV
+                v0 = (v - 1) * W
+                v0 + W <= lo && continue
+                sv = _f_vmul(Val(W), acc[v], iv)
+                if v0 >= lo
+                    _f_vstore!(Val(W), _fpadd(colj, v0), sv)
+                else
+                    _f_rb_mstore!(_fpadd(colj, v0), sv, lo - v0, W)
+                end
+            end
+            if PART
+                v0 = NV * W
+                if v0 + rem > lo
+                    _f_rb_mstore!(
+                        _fpadd(colj, v0), _f_vmul(Val(W), accp, iv), max(0, lo - v0), rem
+                    )
+                end
+            end
+            _fs!(p, j + j * ld, _f_to_T(T, ljj))
+        end
+    end
+    return info
+end
+
+# Right-looking column-axpy leaf for other element types.
+function _f_chol_leaf_axpy!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) where {T}
     info = 0
     R = _real_type(T)
     @inbounds for j in 0:(w - 1)
@@ -4920,6 +5166,10 @@ end
 # stores the lower triangle read from the upper (`upper`) or lower triangle
 # with Hermitian conventions (conjugated transpose, real diagonal), zeroing
 # the strict upper part when `zu`. Stops early once the check fails.
+#
+# Whole 8x8 tiles strictly below the diagonal, with a copy, take a vector
+# path (`_f_symcc_tile!`): the mirrored upper tile is transposed straight
+# into F's lower tile, then compared column by column with A's lower tile.
 function _f_symcc_strip!(
     pF::Ptr{T},
     ldF::Int,
@@ -4935,13 +5185,24 @@ function _f_symcc_strip!(
     ok = true
     cplx = T <: Complex
     cp = pF != C_NULL
+    tiles = cp && (T === Float64 || T === Float32 || T === ComplexF32)
     @inbounds for jb in 0:_F_SYMCC_JB:(i1 - 1)
         ok || break
         je = min(jb + _F_SYMCC_JB, i1)
         ic = i0
         while ic < i1
             ie = min(ic + 8, i1)
-            for j in jb:(je - 1)
+            if tiles && ie - ic == 8
+                # Full 8x8 tiles (ic, jt) with jt + 8 <= ic, then the rest.
+                jt = jb
+                while jt + 8 <= min(je, ic)
+                    ok &= _f_symcc_tile!(pF, ldF, pA, ldA, ic, jt, upper, herm)
+                    jt += 8
+                end
+            else
+                jt = jb
+            end
+            for j in jt:(je - 1)
                 is = max(ic, j)
                 is < ie || continue
                 lcol = _fpadd(pA, j * ldA)
@@ -4969,13 +5230,65 @@ function _f_symcc_strip!(
     if cp && zu
         @inbounds for j in (i0 + 1):(n - 1)
             fcol = _fpadd(pF, j * ldF)
-            for i in i0:(min(i1, j) - 1)
-                _fs!(fcol, i, zero(T))
+            cnt = min(i1, j) - i0
+            if isbitstype(T)
+                # All-zero bits are +0 for the BLAS floats (the only fused types).
+                ccall(
+                    :memset,
+                    Ptr{Cvoid},
+                    (Ptr{T}, Cint, Csize_t),
+                    _fpadd(fcol, i0),
+                    0,
+                    cnt * sizeof(T),
+                )
+            else
+                for i in i0:(i0 + cnt - 1)
+                    _fs!(fcol, i, zero(T))
+                end
             end
         end
     end
     return ok
 end
+
+# 8x8 tile at rows i:i+7, columns j:j+7 (0-based, j + 8 <= i): transposes
+# A[j:j+7, i:i+7] into F's tile, then compares it with A's lower tile (as
+# `_f_symcc_strip!`: l == conj(u) for `herm`, else l == u, two NaNs equal)
+# and stores conj(u) (`upper`) or l. ComplexF32 entries move as 8-byte units.
+@inline function _f_symcc_tile!(
+    pF::Ptr{T}, ldF::Int, pA::Ptr{T}, ldA::Int, i::Int, j::Int, upper::Bool, herm::Bool
+) where {T}
+    R = _real_type(T)
+    c = T <: Complex ? 2 : 1
+    N = 8 * c
+    ftile = _fpadd(pF, i + j * ldF)
+    utile = _fpadd(pA, j + i * ldA)
+    if T === Float32
+        JuliaBlas3._transpose8x8_f32!(utile, ldA * 4, ftile, ldF * 4)
+    else
+        JuliaBlas3._transpose8x8_f64!(
+            Ptr{Float64}(utile), ldA * sizeof(T), Ptr{Float64}(ftile), ldF * sizeof(T)
+        )
+    end
+    ok = true
+    for r in 0:7
+        fp = Ptr{R}(_fpadd(ftile, r * ldF))
+        lp = Ptr{R}(_fpadd(pA, i + (j + r) * ldA))
+        u = JuliaBlas3._vload(Val(N), fp)
+        l = JuliaBlas3._vload(Val(N), lp)
+        uc = c == 2 ? ntuple(q -> iseven(q) ? -u[q] : u[q], Val(N)) : u
+        rr = herm ? uc : u
+        ok &= _f_symcc_alleq(l, rr)
+        if upper
+            c == 2 && JuliaBlas3._vstore!(Val(N), fp, uc)
+        else
+            JuliaBlas3._vstore!(Val(N), fp, l)
+        end
+    end
+    return ok
+end
+@inline _f_symcc_alleq(a::NTuple{N,Any}, b::NTuple{N,Any}) where {N} =
+    reduce(&, ntuple(q -> (a[q] == b[q]) | (isnan(a[q]) & isnan(b[q])), Val(N)))
 
 # Checks whether the n x n matrix A (`_f_symcc_ok`) is Hermitian (`herm`) or
 # symmetric by value (as `_dense_is_herm`/`_dense_is_sym`) and, when F is

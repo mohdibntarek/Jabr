@@ -462,6 +462,38 @@ end
     end
 end
 
+@testset "GEMMT with a transposed A takes the direct-A path bitwise" begin
+    # Column-major GEMMT/SYRK (LDLT and Cholesky trailing updates) reads its
+    # first operand transposed; the packed-B/direct-A kernels read it as ATR.
+    # Results must not depend on the thread count.
+    nts = Threads.nthreads() < 2 ? (1,) : (1, 2, 3, 4)
+    for T in (Float64, Float32), (m, k) in ((300, 32), (257, 70)), uplo in (:L, :U)
+        A = reshape(rand_vec(T, m * k, 290), m, k)
+        W = reshape(rand_vec(T, m * k, 291), m, k)
+        C0 = reshape(rand_vec(T, m * m, 292), m, m)
+        Cs = map(nts) do nt
+            C = Jabr.Julia.ColMajorMatrix(copy(C0))
+            Jabr.gemmt!(
+                C,
+                Jabr.Julia.ColMajorMatrix(A),
+                transpose(Jabr.Julia.ColMajorMatrix(W)),
+                -one(T),
+                one(T);
+                uplo=uplo,
+                threads=nt,
+                ws=JB.Workspace(T, nt),
+            )
+            Matrix(C)
+        end
+        @test all(==(Cs[1]), Cs)
+        R = Float64.(C0) .- Float64.(A) * transpose(Float64.(W))
+        tri =
+            uplo === :L ? [i >= j for i in 1:m, j in 1:m] : [i <= j for i in 1:m, j in 1:m]
+        @test isapprox(Float64.(Cs[1])[tri], R[tri]; rtol=sqrt(eps(T)))
+        @test Cs[1][.!tri] == C0[.!tri]
+    end
+end
+
 @testset "Packed-B direct-A worker grid" begin
     # Grids for every worker count and block width the path can see: column
     # groups x row groups never exceed the workers, per-worker B slots fit
