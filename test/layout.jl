@@ -308,6 +308,21 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
         @test _nalloc(Jabr.BLAS.gemv!, 'N', one(T), A, x, zero(T), y) == 0
         @test _nalloc(Jabr.BLAS.axpy!, one(T), x, y) == 0
     end
+    # Without AVX-512 the packed-B/direct-A panels are narrower, so n = 48
+    # takes the triangular direct-A path (as on aarch64); it must not
+    # allocate either. Forcing the flag off exercises it on any x86 host.
+    JB = Jabr.JuliaBlas3
+    old = JB._HAS_AVX512[]
+    try
+        JB._HAS_AVX512[] = false
+        for T in (Float32, Float64), mk in (Julia.ColMajorMatrix, Julia.RowMajorMatrix)
+            A = mk(rand(T, 48, 48))
+            C = Julia.ColMajorMatrix(zeros(T, 48, 48))
+            @test _nalloc(syrk!, C, A) == 0
+        end
+    finally
+        JB._HAS_AVX512[] = old
+    end
 end
 
 @testset "layout matrices take the packed SIMD path" begin

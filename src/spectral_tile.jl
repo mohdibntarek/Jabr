@@ -78,36 +78,68 @@ function _t8_rows2!(
     return nothing
 end
 
+# Contiguous N-lane load of D[p:p+N-1] (caller preserves D).  The column
+# kernels below read each row's 2-3 adjacent entries through one such load:
+# a loop body holding vector-typed values is never re-vectorized across the
+# stride-8 row walk, which LLVM otherwise turns into AVX-512 gathers and
+# scatters several times slower than the scalar walk (the native kernels'
+# plain loops stay scalar).  The arithmetic is unchanged, element by element.
+@inline _t8_vload(::Val{N}, D::Vector{R}, p::Int) where {N,R} =
+    unsafe_load(Ptr{NTuple{N,VecElement{R}}}(pointer(D, p)))
+
 # columns c0,c0+1,(c0+2) across rows rs:re-1
 function _t8_cols3!(
     D::Vector{R}, nt::Int, c0::Int, v2::R, v3::R, t1::R, t2::R, t3::R, rs::Int, re::Int
 ) where {R<:Real}
     rs >= re && return nothing
-    if (c0 & 7) <= 5
+    co = c0 & 7
+    GC.@preserve D if co <= 5
         tc = c0 >> 3
-        co = c0 & 7
+        # A 4-lane window inside the tile row: lanes sh..sh+2 hold c0..c0+2.
+        sh = co <= 4 ? 0 : 1
         @inbounds for bi in (rs >> 3):((re - 1) >> 3)
             rr0 = max(rs, bi << 3)
             rr1 = min(re, (bi + 1) << 3)
             len = rr1 - rr0
             p0 = ((bi * nt + tc) << 6) + ((rr0 & 7) << 3) + co + 1
-            @simd for q in 0:(len - 1)
+            for q in 0:(len - 1)
                 p = p0 + q * 8
-                s = D[p] + v2 * D[p + 1] + v3 * D[p + 2]
-                D[p] -= s * t1
-                D[p + 1] -= s * t2
-                D[p + 2] -= s * t3
+                w = _t8_vload(Val(4), D, p - sh)
+                x0 = w[sh + 1].value
+                x1 = w[sh + 2].value
+                x2 = w[sh + 3].value
+                s = x0 + v2 * x1 + v3 * x2
+                D[p] = x0 - s * t1
+                D[p + 1] = x1 - s * t2
+                D[p + 2] = x2 - s * t3
             end
+        end
+    elseif co == 6
+        # c0, c0+1 end this tile row; c0+2 starts the next tile's row.
+        @inbounds for r in rs:(re - 1)
+            p0 = _t8_idx(nt, r, c0)
+            p2 = _t8_idx(nt, r, c0 + 2)
+            w = _t8_vload(Val(2), D, p0)
+            x0 = w[1].value
+            x1 = w[2].value
+            x2 = D[p2]
+            s = x0 + v2 * x1 + v3 * x2
+            D[p0] = x0 - s * t1
+            D[p0 + 1] = x1 - s * t2
+            D[p2] = x2 - s * t3
         end
     else
         @inbounds for r in rs:(re - 1)
             p0 = _t8_idx(nt, r, c0)
             p1 = _t8_idx(nt, r, c0 + 1)
-            p2 = _t8_idx(nt, r, c0 + 2)
-            s = D[p0] + v2 * D[p1] + v3 * D[p2]
-            D[p0] -= s * t1
-            D[p1] -= s * t2
-            D[p2] -= s * t3
+            w = _t8_vload(Val(2), D, p1)
+            x0 = D[p0]
+            x1 = w[1].value
+            x2 = w[2].value
+            s = x0 + v2 * x1 + v3 * x2
+            D[p0] = x0 - s * t1
+            D[p1] = x1 - s * t2
+            D[p1 + 1] = x2 - s * t3
         end
     end
     return nothing
@@ -117,7 +149,7 @@ function _t8_cols2!(
     D::Vector{R}, nt::Int, c0::Int, v2::R, t1::R, t2::R, rs::Int, re::Int
 ) where {R<:Real}
     rs >= re && return nothing
-    if (c0 & 7) <= 6
+    GC.@preserve D if (c0 & 7) <= 6
         tc = c0 >> 3
         co = c0 & 7
         @inbounds for bi in (rs >> 3):((re - 1) >> 3)
@@ -125,20 +157,25 @@ function _t8_cols2!(
             rr1 = min(re, (bi + 1) << 3)
             len = rr1 - rr0
             p0 = ((bi * nt + tc) << 6) + ((rr0 & 7) << 3) + co + 1
-            @simd for q in 0:(len - 1)
+            for q in 0:(len - 1)
                 p = p0 + q * 8
-                s = D[p] + v2 * D[p + 1]
-                D[p] -= s * t1
-                D[p + 1] -= s * t2
+                w = _t8_vload(Val(2), D, p)
+                x0 = w[1].value
+                x1 = w[2].value
+                s = x0 + v2 * x1
+                D[p] = x0 - s * t1
+                D[p + 1] = x1 - s * t2
             end
         end
     else
         @inbounds for r in rs:(re - 1)
             p0 = _t8_idx(nt, r, c0)
             p1 = _t8_idx(nt, r, c0 + 1)
-            s = D[p0] + v2 * D[p1]
-            D[p0] -= s * t1
-            D[p1] -= s * t2
+            x0 = D[p0]
+            x1 = D[p1]
+            s = x0 + v2 * x1
+            D[p0] = x0 - s * t1
+            D[p1] = x1 - s * t2
         end
     end
     return nothing
@@ -171,7 +208,7 @@ function _t8_pair_cols!(
     D::Vector{R}, nt::Int, c0::Int, rs::Int, re::Int, c::R, s::R
 ) where {R<:Real}
     rs >= re && return nothing
-    if (c0 & 7) <= 6
+    GC.@preserve D if (c0 & 7) <= 6
         tc = c0 >> 3
         co = c0 & 7
         @inbounds for bi in (rs >> 3):((re - 1) >> 3)
@@ -179,10 +216,11 @@ function _t8_pair_cols!(
             rr1 = min(re, (bi + 1) << 3)
             len = rr1 - rr0
             p0 = ((bi * nt + tc) << 6) + ((rr0 & 7) << 3) + co + 1
-            @simd for q in 0:(len - 1)
+            for q in 0:(len - 1)
                 p = p0 + q * 8
-                a = D[p]
-                b = D[p + 1]
+                w = _t8_vload(Val(2), D, p)
+                a = w[1].value
+                b = w[2].value
                 D[p] = c * a + s * b
                 D[p + 1] = c * b - s * a
             end
@@ -245,6 +283,17 @@ end
 end
 
 function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:Real}
+    ftz = _s_ftz_enter(H, 1)
+    try
+        return _s_real_schur_qr_tiled_sweep!(H, Z)
+    finally
+        _s_ftz_leave(ftz)
+    end
+end
+
+function _s_real_schur_qr_tiled_sweep!(
+    H::Matrix{R}, Z::Union{Nothing,Matrix{R}}
+) where {R<:Real}
     n = size(H, 1)
     want_z = Z !== nothing
     if want_z
@@ -323,11 +372,13 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
                 _t8_set!(D, nt, i - 1, i, b)
                 _t8_set!(D, nt, i, i - 1, cc)
                 _t8_set!(D, nt, i, i, d)
-                if i + 2 <= n
-                    _t8_pair_rows!(D, nt, i - 1, i + 1, n, cs, sn)
-                end
-                if i > 1
-                    _t8_pair_cols!(D, nt, i - 1, 0, i - 1, cs, sn)
+                if want_z
+                    if i + 2 <= n
+                        _t8_pair_rows!(D, nt, i - 1, i + 1, n, cs, sn)
+                    end
+                    if i > 1
+                        _t8_pair_cols!(D, nt, i - 1, 0, i - 1, cs, sn)
+                    end
                 end
                 if want_z
                     _s_real_rot_right!(Z, 1, n, i, i + 1, cs, sn)
@@ -385,6 +436,12 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
                 end
             end
         end
+        # Without Z only the eigenvalues are wanted: as LAPACK dlahqr with
+        # wantt = false, the sweep touches only the active window
+        # [istart, istop).  Entries coupling it to the rest of H never affect
+        # the eigenvalues of the block-triangular matrix.
+        row_end = want_z ? n : istop
+        col_start = want_z ? 0 : istart
         i = istart2
         while i <= istop - 2
             nr = min(3, istop - i)
@@ -412,11 +469,11 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
             v3 = nr == 3 ? v[3] : zero(R)
             t3 = t1 * v3
             if nr == 3
-                _t8_rows3!(D, nt, i, v2, v3, t1, t2, t3, i, n)
-                _t8_cols3!(D, nt, i, v2, v3, t1, t2, t3, 0, min(i + 4, istop))
+                _t8_rows3!(D, nt, i, v2, v3, t1, t2, t3, i, row_end)
+                _t8_cols3!(D, nt, i, v2, v3, t1, t2, t3, col_start, min(i + 4, istop))
             else
-                _t8_rows2!(D, nt, i, v2, t1, t2, i, n)
-                _t8_cols2!(D, nt, i, v2, t1, t2, 0, min(i + 3, istop))
+                _t8_rows2!(D, nt, i, v2, t1, t2, i, row_end)
+                _t8_cols2!(D, nt, i, v2, t1, t2, col_start, min(i + 3, istop))
             end
             if want_z
                 if nr == 3

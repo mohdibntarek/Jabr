@@ -192,6 +192,15 @@ end
 end
 
 function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:Real}
+    ftz = _s_ftz_enter(H, 1)
+    try
+        return _s_real_schur_qr_sweep!(H, Z)
+    finally
+        _s_ftz_leave(ftz)
+    end
+end
+
+function _s_real_schur_qr_sweep!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:Real}
     n = size(H, 1)
     want_z = Z !== nothing
     if want_z
@@ -271,13 +280,13 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
                     H[i + 1, i] = c
                     H[i + 1, i + 1] = d
                 end
-                if i + 2 <= n
-                    _s_real_rows_pair!(H, i, i + 1, i + 2, n, cs, sn)
-                end
-                if i > 1
-                    _s_real_rot_right!(H, 1, i - 1, i, i + 1, cs, sn)
-                end
                 if want_z
+                    if i + 2 <= n
+                        _s_real_rows_pair!(H, i, i + 1, i + 2, n, cs, sn)
+                    end
+                    if i > 1
+                        _s_real_rot_right!(H, 1, i - 1, i, i + 1, cs, sn)
+                    end
                     _s_real_rot_right!(Z, 1, n, i, i + 1, cs, sn)
                 end
                 k_defl = 0
@@ -327,6 +336,10 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
                 end
             end
         end
+        # Eigenvalues only (no Z): as dlahqr with wantt = false, keep the
+        # sweep inside the active window [istart, istop).
+        row_end = want_z ? n : istop
+        col_start = want_z ? 1 : istart + 1
         i = istart2
         while i <= istop - 2
             @inbounds nr = min(3, istop - i)
@@ -355,14 +368,14 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
                 if nr == 3
                     v3 = v[3]
                     t3 = t1 * v3
-                    for j in (i + 1):n
+                    for j in (i + 1):row_end
                         sum = H[i + 1, j] + v2 * H[i + 2, j] + v3 * H[i + 3, j]
                         H[i + 1, j] -= sum * t1
                         H[i + 2, j] -= sum * t2
                         H[i + 3, j] -= sum * t3
                     end
                     jend = min(i + 4, istop)
-                    @simd for j in 1:jend
+                    @simd for j in col_start:jend
                         sum = H[j, i + 1] + v2 * H[j, i + 2] + v3 * H[j, i + 3]
                         H[j, i + 1] -= sum * t1
                         H[j, i + 2] -= sum * t2
@@ -377,13 +390,13 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
                         end
                     end
                 else
-                    for j in (i + 1):n
+                    for j in (i + 1):row_end
                         sum = H[i + 1, j] + v2 * H[i + 2, j]
                         H[i + 1, j] -= sum * t1
                         H[i + 2, j] -= sum * t2
                     end
                     jend = min(i + 3, istop)
-                    @simd for j in 1:jend
+                    @simd for j in col_start:jend
                         sum = H[j, i + 1] + v2 * H[j, i + 2]
                         H[j, i + 1] -= sum * t1
                         H[j, i + 2] -= sum * t2
@@ -518,7 +531,18 @@ end
 # Eigenvectors of an upper triangular complex Schur factor (normalized columns).
 # As in LAPACK ztrevc, small diagonal shifts are floored at smin and columns
 # are rescaled if a near-defective block would overflow the substitution.
+# Back-substitution components decay geometrically; against unit-norm
+# columns their subnormal parts are irrelevant but slow (see `_s_ftz_enter`).
 function _s_schur_eigenvectors(T::Matrix{C}) where {C<:Complex}
+    ftz = _s_ftz_enter(T, 0)
+    try
+        return _s_schur_eigenvectors_kernel(T)
+    finally
+        _s_ftz_leave(ftz)
+    end
+end
+
+function _s_schur_eigenvectors_kernel(T::Matrix{C}) where {C<:Complex}
     R = real(C)
     n = size(T, 1)
     Y = zeros(C, n, n)
