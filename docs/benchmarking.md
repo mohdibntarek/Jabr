@@ -238,7 +238,9 @@ up once and reports the minimum time across repetitions and rounds. GC is
 disabled only inside each timed call; between repetitions the previous result
 is dropped and collected (untimed), so every Julia-hosted candidate reuses
 warm output memory, as faer does through Rust's drop and malloc reuse, rather
-than paying first-touch page faults on a fresh output array each repetition. Pass `--threads=1,4,8`, `--sizes=...`,
+than paying first-touch page faults on a fresh output array each repetition.
+Each timed call directly follows an untimed call, so caches and thread pools
+are warm after the collection. Pass `--threads=1,4,8`, `--sizes=...`,
 `--types=...`, `--reps=N`, `--rounds=N` or `--full` as needed.
 
 Recorded snapshot (Linux, Intel Core i5-1135G7, Julia 1.12.6, Zig 0.17.0;
