@@ -2456,7 +2456,49 @@ pub fn Blas3(comptime Real: type) type {
             mode: StoreMode,
             ap_base: [*]Real,
             bp_base: [*]Real,
+            /// Real triangular stores only: scale each C tile's triangle by
+            /// `beta` just before its first k-block update (`scaleTile`)
+            /// instead of a separate `scaleTri` pass over all of C.
+            fuse_beta: bool = false,
+            beta: Real = undefined,
         };
+
+        /// The part of the rows x cols C tile at (gi, gj) inside the stored
+        /// triangle of a `.lower`/`.upper` store, times `g.beta` (zero
+        /// without reading C when beta is 0): per element exactly what
+        /// `scaleTri` computes, done while the tile is about to be updated.
+        fn scaleTile(g: *const GemmCtx, cptr: [*]Real, gi: usize, gj: usize, rows: usize, cols: usize) void {
+            const beta = g.beta;
+            const is_zero = ops.isZero(beta);
+            var r: usize = 0;
+            while (r < rows) : (r += 1) {
+                const i = gi + r;
+                const row = cptr + r * g.ldc;
+                const lo: usize = if (g.mode == .upper) @max(gj, i) - gj else 0;
+                const hi: usize = if (g.mode == .lower) @min(gj + cols, i + 1) -| gj else cols;
+                if (lo >= hi) continue;
+                if (comptime use_simd) {
+                    if (is_zero) {
+                        @memset(row[lo..hi], 0);
+                    } else {
+                        const bv: V = @splat(beta);
+                        var j = lo;
+                        while (j + vw <= hi) : (j += vw) {
+                            Simd.vstore(row + j, Simd.vload(row + j) * bv);
+                        }
+                        while (j < hi) : (j += 1) row[j] *= beta;
+                    }
+                } else {
+                    var j = lo;
+                    if (is_zero) {
+                        const z = ops.zero();
+                        while (j < hi) : (j += 1) row[j] = z;
+                    } else {
+                        while (j < hi) : (j += 1) row[j] = ops.mul(beta, row[j]);
+                    }
+                }
+            }
+        }
 
         const CplxImpl = if (is_cplx) struct {
             const R = BaseReal;
@@ -3801,6 +3843,7 @@ pub fn Blas3(comptime Real: type) type {
                                 const cptr = g.c + gi * g.ldc + gj;
                                 if (g.mode == .lower) {
                                     if (gi + rows > gj) {
+                                        if (g.fuse_beta and pc == 0) scaleTile(g, cptr, gi, gj, rows, cols);
                                         const full = gi >= gj + cols - 1;
                                         if (full) {
                                             if (comptime use_simd) {
@@ -3822,6 +3865,7 @@ pub fn Blas3(comptime Real: type) type {
                                     }
                                 } else {
                                     if (gi < gj + cols) {
+                                        if (g.fuse_beta and pc == 0) scaleTile(g, cptr, gi, gj, rows, cols);
                                         const full = gi + rows - 1 <= gj;
                                         if (full) {
                                             if (comptime use_simd) {
@@ -3928,6 +3972,7 @@ pub fn Blas3(comptime Real: type) type {
                             }
                         } else if (g.mode == .lower) {
                             if (gi + rows > gj) {
+                                if (g.fuse_beta and pc == 0) scaleTile(g, cptr, gi, gj, rows, cols);
                                 const full = gi >= gj + cols - 1;
                                 if (comptime use_simd) {
                                     if (full and rows == MR and cols == NR) {
@@ -3943,6 +3988,7 @@ pub fn Blas3(comptime Real: type) type {
                             }
                         } else {
                             if (gi < gj + cols) {
+                                if (g.fuse_beta and pc == 0) scaleTile(g, cptr, gi, gj, rows, cols);
                                 const full = gi + rows - 1 <= gj;
                                 if (comptime use_simd) {
                                     if (full and rows == MR and cols == NR) {
@@ -13552,8 +13598,12 @@ pub fn Blas3(comptime Real: type) type {
             t2: ?RankTerm,
         ) void {
             if (n == 0) return;
-            scaleTri(c, ldc, n, beta, upper);
-            if (!(k == 0 or ops.isZero(t1.alpha))) {
+            const update = !(k == 0 or ops.isZero(t1.alpha));
+            // Real kernels scale C's triangle tile by tile with the first
+            // term's first k-block (the same products, C read once).
+            const fuse = comptime !is_cplx;
+            if (!(fuse and update)) scaleTri(c, ldc, n, beta, upper);
+            if (update) {
                 const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
                 inline for (0..2) |i| {
                     const t: ?RankTerm = if (i == 0) t1 else t2;
@@ -13578,6 +13628,8 @@ pub fn Blas3(comptime Real: type) type {
                             .mode = if (upper) .upper else .lower,
                             .ap_base = ws.a.ptr,
                             .bp_base = ws.b.ptr,
+                            .fuse_beta = fuse and i == 0 and !ops.isOne(beta),
+                            .beta = beta,
                         };
                         launchGemm(ws, req, work, n, &ctx);
                     }

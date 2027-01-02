@@ -240,7 +240,11 @@ is dropped and collected (untimed), so every Julia-hosted candidate reuses
 warm output memory, as faer does through Rust's drop and malloc reuse, rather
 than paying first-touch page faults on a fresh output array each repetition.
 Each timed call directly follows an untimed call, so caches and thread pools
-are warm after the collection. Pass `--threads=1,4,8`, `--sizes=...`,
+are warm after the collection. Every worker, faer included, runs with
+`GLIBC_TUNABLES` raising glibc's mmap threshold to 32 MiB and disabling heap
+trimming; with the defaults glibc returns freed large blocks to the kernel and
+every repetition's output page-faults in again (1.5 ms or more for a Float64
+n = 1024 factor), whatever the collection does. Pass `--threads=1,4,8`, `--sizes=...`,
 `--types=...`, `--reps=N`, `--rounds=N` or `--full` as needed.
 
 Recorded snapshot (Linux, Intel Core i5-1135G7, Julia 1.12.6, Zig 0.17.0;
