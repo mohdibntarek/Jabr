@@ -1,32 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="251" viewBox="0 0 880 251" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" role="img" aria-labelledby="t d">
 <title id="t">Jabr Float64 dense Cholesky benchmark summary: speed relative to LAPACK</title>
-<desc id="d">Float64 dense Cholesky speed relative to LAPACK (geometric mean over sizes) (1× = same speed as the reference, right = faster), all panels on one log scale. commit 5aa0650 of 2027-01-02, run 2027-01-02 commit f646abc of 2027-01-01, run 2027-01-01</desc>
+<desc id="d">Float64 dense Cholesky speed relative to LAPACK (geometric mean over sizes) (1× = same speed as the reference, right = faster), all panels on one log scale. commit eccf1a3 of 2027-01-02, run 2027-01-02 commit 5aa0650 of 2027-01-02, run 2027-01-02</desc>
 <rect width="880" height="251" rx="8" fill="#ffffff"/>
 <text x="24" y="30" font-size="17" font-weight="600" fill="#191919">Float64 dense Cholesky speed relative to LAPACK (geometric mean over sizes)</text>
 <text x="24" y="50" font-size="12" fill="#666666">Dense Cholesky, Float64, 4 threads, latest run per machine. Right of 1× = faster.</text>
-<text x="24" y="80" font-size="13" font-weight="600" fill="#191919">Intel Core i5-1135G7</text>
-<text x="24" y="95" font-size="11" fill="#666666">commit 5aa0650 of 2027-01-02, run 2027-01-02</text>
-<line x1="177.29108099048918" y1="107" x2="177.29108099048918" y2="187" stroke="#e7e7e7" stroke-width="1"/>
-<text x="177.29108099048918" y="201" font-size="10" text-anchor="middle" fill="#666666">0.71×</text>
-<line x1="239.8367563271799" y1="107" x2="239.8367563271799" y2="187" stroke="#c2c2c2" stroke-width="1"/>
-<text x="239.8367563271799" y="201" font-size="10" text-anchor="middle" fill="#666666">1.00×</text>
-<line x1="302.38243166387065" y1="107" x2="302.38243166387065" y2="187" stroke="#e7e7e7" stroke-width="1"/>
-<text x="302.38243166387065" y="201" font-size="10" text-anchor="middle" fill="#666666">1.41×</text>
-<g><title>MKL: 1.67× LAPACK speed over 5 Cholesky cases</title><text x="166" y="121" font-size="12" text-anchor="end" font-weight="400" fill="#191919">MKL</text><rect x="239.8367563271799" y="111" width="92.87175690418542" height="12" rx="3" fill="#0071c5"/><text x="428" y="121" font-size="11" text-anchor="end" fill="#666666">1.67× · 5</text></g>
-<g><title>faer: 1.10× LAPACK speed over 5 Cholesky cases</title><text x="166" y="141" font-size="12" text-anchor="end" font-weight="400" fill="#191919">faer</text><rect x="239.8367563271799" y="131" width="17.42500206756472" height="12" rx="3" fill="#17becf"/><text x="428" y="141" font-size="11" text-anchor="end" fill="#666666">1.10× · 5</text></g>
-<g><title>Jabr (Zig): 0.89× LAPACK speed over 5 Cholesky cases</title><text x="166" y="161" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Zig)</text><rect x="218.08107629726908" y="151" width="21.75568002991082" height="12" rx="3" fill="#F7A41D"/><text x="428" y="161" font-size="11" text-anchor="end" fill="#666666">0.89× · 5</text></g>
-<g><title>Jabr (Julia): 0.76× LAPACK speed over 5 Cholesky cases</title><text x="166" y="181" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Julia)</text><rect x="191.03225806451613" y="171" width="48.80449826266377" height="12" rx="3" fill="#9558B2"/><text x="428" y="181" font-size="11" text-anchor="end" fill="#666666">0.76× · 5</text></g>
-<text x="452" y="80" font-size="13" font-weight="600" fill="#191919">12th Gen Intel(R) Core(TM) i9-12900K</text>
-<text x="452" y="95" font-size="11" fill="#666666">commit f646abc of 2027-01-01, run 2027-01-01</text>
-<line x1="605.2910809904891" y1="107" x2="605.2910809904891" y2="187" stroke="#e7e7e7" stroke-width="1"/>
-<text x="605.2910809904891" y="201" font-size="10" text-anchor="middle" fill="#666666">0.71×</text>
-<line x1="667.83675632718" y1="107" x2="667.83675632718" y2="187" stroke="#c2c2c2" stroke-width="1"/>
-<text x="667.83675632718" y="201" font-size="10" text-anchor="middle" fill="#666666">1.00×</text>
-<line x1="730.3824316638706" y1="107" x2="730.3824316638706" y2="187" stroke="#e7e7e7" stroke-width="1"/>
-<text x="730.3824316638706" y="201" font-size="10" text-anchor="middle" fill="#666666">1.41×</text>
-<g><title>MKL: 1.68× LAPACK speed over 5 Cholesky cases</title><text x="594" y="121" font-size="12" text-anchor="end" font-weight="400" fill="#191919">MKL</text><rect x="667.83675632718" y="111" width="93.13098560830394" height="12" rx="3" fill="#0071c5"/><text x="856" y="121" font-size="11" text-anchor="end" fill="#666666">1.68× · 5</text></g>
-<g><title>Jabr (Julia): 1.64× LAPACK speed over 5 Cholesky cases</title><text x="594" y="141" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Julia)</text><rect x="667.83675632718" y="131" width="89.40023454004825" height="12" rx="3" fill="#9558B2"/><text x="856" y="141" font-size="11" text-anchor="end" fill="#666666">1.64× · 5</text></g>
-<g><title>Jabr (Zig): 1.41× LAPACK speed over 5 Cholesky cases</title><text x="594" y="161" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Zig)</text><rect x="667.83675632718" y="151" width="61.66024192174427" height="12" rx="3" fill="#F7A41D"/><text x="856" y="161" font-size="11" text-anchor="end" fill="#666666">1.41× · 5</text></g>
-<g><title>faer: 0.88× LAPACK speed over 5 Cholesky cases</title><text x="594" y="181" font-size="12" text-anchor="end" font-weight="400" fill="#191919">faer</text><rect x="645.6807504246631" y="171" width="22.15600590251688" height="12" rx="3" fill="#17becf"/><text x="856" y="181" font-size="11" text-anchor="end" fill="#666666">0.88× · 5</text></g>
+<text x="24" y="80" font-size="13" font-weight="600" fill="#191919">12th Gen Intel(R) Core(TM) i9-12900K</text>
+<text x="24" y="95" font-size="11" fill="#666666">commit eccf1a3 of 2027-01-02, run 2027-01-02</text>
+<line x1="177.26593840380963" y1="107" x2="177.26593840380963" y2="187" stroke="#e7e7e7" stroke-width="1"/>
+<text x="177.26593840380963" y="201" font-size="10" text-anchor="middle" fill="#666666">0.71×</text>
+<line x1="239.92605517845803" y1="107" x2="239.92605517845803" y2="187" stroke="#c2c2c2" stroke-width="1"/>
+<text x="239.92605517845803" y="201" font-size="10" text-anchor="middle" fill="#666666">1.00×</text>
+<line x1="302.58617195310643" y1="107" x2="302.58617195310643" y2="187" stroke="#e7e7e7" stroke-width="1"/>
+<text x="302.58617195310643" y="201" font-size="10" text-anchor="middle" fill="#666666">1.41×</text>
+<g><title>MKL: 1.64× LAPACK speed over 5 Cholesky cases</title><text x="166" y="121" font-size="12" text-anchor="end" font-weight="400" fill="#191919">MKL</text><rect x="239.92605517845803" y="111" width="89.01539940007623" height="12" rx="3" fill="#0071c5"/><text x="428" y="121" font-size="11" text-anchor="end" fill="#666666">1.64× · 5</text></g>
+<g><title>Jabr (Zig): 1.35× LAPACK speed over 5 Cholesky cases</title><text x="166" y="141" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Zig)</text><rect x="239.92605517845803" y="131" width="54.62761368505912" height="12" rx="3" fill="#F7A41D"/><text x="428" y="141" font-size="11" text-anchor="end" fill="#666666">1.35× · 5</text></g>
+<g><title>Jabr (Julia): 1.28× LAPACK speed over 5 Cholesky cases</title><text x="166" y="161" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Julia)</text><rect x="239.92605517845803" y="151" width="43.924454238151185" height="12" rx="3" fill="#9558B2"/><text x="428" y="161" font-size="11" text-anchor="end" fill="#666666">1.28× · 5</text></g>
+<g><title>faer: 0.97× LAPACK speed over 5 Cholesky cases</title><text x="166" y="181" font-size="12" text-anchor="end" font-weight="400" fill="#191919">faer</text><rect x="234.45702871712763" y="171" width="5.469026461330401" height="12" rx="3" fill="#17becf"/><text x="428" y="181" font-size="11" text-anchor="end" fill="#666666">0.97× · 5</text></g>
+<text x="452" y="80" font-size="13" font-weight="600" fill="#191919">Intel Core i5-1135G7</text>
+<text x="452" y="95" font-size="11" fill="#666666">commit 5aa0650 of 2027-01-02, run 2027-01-02</text>
+<line x1="605.2659384038096" y1="107" x2="605.2659384038096" y2="187" stroke="#e7e7e7" stroke-width="1"/>
+<text x="605.2659384038096" y="201" font-size="10" text-anchor="middle" fill="#666666">0.71×</text>
+<line x1="667.926055178458" y1="107" x2="667.926055178458" y2="187" stroke="#c2c2c2" stroke-width="1"/>
+<text x="667.926055178458" y="201" font-size="10" text-anchor="middle" fill="#666666">1.00×</text>
+<line x1="730.5861719531065" y1="107" x2="730.5861719531065" y2="187" stroke="#e7e7e7" stroke-width="1"/>
+<text x="730.5861719531065" y="201" font-size="10" text-anchor="middle" fill="#666666">1.41×</text>
+<g><title>MKL: 1.67× LAPACK speed over 5 Cholesky cases</title><text x="594" y="121" font-size="12" text-anchor="end" font-weight="400" fill="#191919">MKL</text><rect x="667.926055178458" y="111" width="93.0416867570259" height="12" rx="3" fill="#0071c5"/><text x="856" y="121" font-size="11" text-anchor="end" fill="#666666">1.67× · 5</text></g>
+<g><title>faer: 1.10× LAPACK speed over 5 Cholesky cases</title><text x="594" y="141" font-size="12" text-anchor="end" font-weight="400" fill="#191919">faer</text><rect x="667.926055178458" y="131" width="17.456885044002206" height="12" rx="3" fill="#17becf"/><text x="856" y="141" font-size="11" text-anchor="end" fill="#666666">1.10× · 5</text></g>
+<g><title>Jabr (Zig): 0.89× LAPACK speed over 5 Cholesky cases</title><text x="594" y="161" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Zig)</text><rect x="646.130568218764" y="151" width="21.795486959694017" height="12" rx="3" fill="#F7A41D"/><text x="856" y="161" font-size="11" text-anchor="end" fill="#666666">0.89× · 5</text></g>
+<g><title>Jabr (Julia): 0.76× LAPACK speed over 5 Cholesky cases</title><text x="594" y="181" font-size="12" text-anchor="end" font-weight="600" fill="#191919">Jabr (Julia)</text><rect x="619.0322580645161" y="171" width="48.8937971139419" height="12" rx="3" fill="#9558B2"/><text x="856" y="181" font-size="11" text-anchor="end" fill="#666666">0.76× · 5</text></g>
 <text x="24" y="237" font-size="11" fill="#666666">Value · number of Cholesky cases. Per-kernel breakdown: Benchmarking page of the Jabr docs.</text>
 </svg>

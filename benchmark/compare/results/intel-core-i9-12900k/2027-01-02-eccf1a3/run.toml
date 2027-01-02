@@ -1,0 +1,28 @@
+# Written by benchmark/compare/record.jl
+arch = "x86_64"
+commit = "eccf1a36c99444d6b82b71bf2899076f759c6fce9eb81dc1a56e17a62632ede1"
+commit_date = "2027-01-02T03:21:34+04:00"
+cool = "auto"
+cpu = "12th Gen Intel(R) Core(TM) i9-12900K"
+cpu_target = "alderlake"
+dirty = false
+hardware_threads = 24
+julia = "1.12.6"
+label = "12th Gen Intel(R) Core(TM) i9-12900K"
+machine = "intel-core-i9-12900k"
+max_mhz = 3200.0
+memory_gb = 31.7
+os = "NT"
+os_version = "Microsoft Windows 11 Home"
+physical_cores = 16
+quick = false
+run_date = "2027-01-02"
+rustc = "rustc 1.101.0 (4fe83d837 2026-12-22)"
+threads = [1, 4]
+word_size = 64
+zig = "0.17.0"
+
+[files]
+blas = "blas.tsv"
+fact = "factorizations.tsv"
+tables = "tables.md"
