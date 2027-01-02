@@ -1234,6 +1234,7 @@ fn copyMatrixInput(comptime T: type, ws: *jabr.Blas3(T).Workspace, threads: usiz
     const nw = @min(@min(threads, ws.max_threads), @min(nblk, 16));
     if (overlap or nw < 2 or a.rows * n < sym_inplace_serial) return job.part(0, n);
     for (0..nw + 1) |k| job.bnd[k] = if (k == nw) n else symColBound(n, k, nw, false, true) / 32 * 32;
+    job.nw = nw;
     ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
 }
 
@@ -1244,12 +1245,17 @@ fn CopyMatJob(comptime T: type) type {
         ld: usize,
         a: jabr.Blas3(T).MatRef,
         overlap: bool = false,
+        /// Share boundaries; `nw` shares.
         bnd: [17]usize = undefined,
+        nw: usize = 0,
 
+        /// The pool may run fewer shares than requested (e.g. in
+        /// single-threaded builds), so each runs every planned share
+        /// congruent to its index.
         fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-            _ = nworkers;
             const self: *const Self = @ptrCast(@alignCast(ctx));
-            self.part(self.bnd[worker], self.bnd[worker + 1]);
+            var k = worker;
+            while (k < self.nw) : (k += nworkers) self.part(self.bnd[k], self.bnd[k + 1]);
         }
 
         fn part(self: *const Self, jlo: usize, jhi: usize) void {
@@ -3129,6 +3135,7 @@ fn readSymInput(
         const c = symColBound(n, k, nw, false, zero_upper);
         job.bnd[k] = if (k == nw) n else @min(n, c / sym_copy_block * sym_copy_block);
     }
+    job.nw = nw;
     ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
 }
 
@@ -3372,13 +3379,17 @@ fn SymCopyJob(comptime T: type) type {
         conj_off: bool,
         contiguous: bool,
         zero_upper: bool,
-        /// Share boundaries (multiples of `sym_copy_block`, last = n).
+        /// Share boundaries (multiples of `sym_copy_block`, last = n);
+        /// `nw` shares.
         bnd: [17]usize = undefined,
+        nw: usize = 0,
 
+        /// Runs every planned share congruent to `worker` (the pool may run
+        /// fewer shares than requested).
         fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-            _ = nworkers;
             const self: *const Self = @ptrCast(@alignCast(ctx));
-            self.part(self.bnd[worker], self.bnd[worker + 1]);
+            var k = worker;
+            while (k < self.nw) : (k += nworkers) self.part(self.bnd[k], self.bnd[k + 1]);
         }
 
         fn part(self: *const Self, jlo: usize, jhi: usize) void {
@@ -3430,6 +3441,7 @@ pub fn compactColumns(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, m
     const tmp = try ws.allocator.alloc(T, @max(total, 1));
     defer ws.allocator.free(tmp);
     job.tmp = tmp.ptr;
+    job.nw = nw;
     job.phase = 0;
     ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
     job.phase = 1;
@@ -3447,10 +3459,17 @@ fn CompactJob(comptime T: type) type {
         c: [17]usize = undefined,
         s: [16]usize = undefined,
         off: [16]usize = undefined,
+        nw: usize = 0,
 
+        /// Runs every planned share congruent to `worker` (the pool may run
+        /// fewer shares than requested; shares are order independent).
         fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-            _ = nworkers;
             const self: *const Self = @ptrCast(@alignCast(ctx));
+            var k = worker;
+            while (k < self.nw) : (k += nworkers) self.share(k);
+        }
+
+        fn share(self: *const Self, worker: usize) void {
             const m = self.m;
             const c0 = self.c[worker];
             const c1 = self.c[worker + 1];
@@ -3506,6 +3525,7 @@ pub fn symmetryCheck(comptime T: type, ws: *jabr.Blas3(T).Workspace, a: jabr.Bla
         job.part(0, n);
     } else {
         for (0..nw + 1) |k| job.bnd[k] = if (k == nw) n else symColBound(n, k, nw, false, false) / 32 * 32;
+        job.nw = nw;
         ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
     }
     return .{ .herm = job.herm.load(.acquire), .sym = job.sym.load(.acquire) };
@@ -3523,11 +3543,14 @@ fn SymCheckJob(comptime T: type) type {
         herm: std.atomic.Value(bool) = .init(true),
         sym: std.atomic.Value(bool) = .init(true),
         bnd: [17]usize = undefined,
+        nw: usize = 0,
 
+        /// Runs every planned share congruent to `worker` (the pool may run
+        /// fewer shares than requested).
         fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-            _ = nworkers;
             const self: *Self = @ptrCast(@alignCast(@constCast(ctx)));
-            self.part(self.bnd[worker], self.bnd[worker + 1]);
+            var k = worker;
+            while (k < self.nw) : (k += nworkers) self.part(self.bnd[k], self.bnd[k + 1]);
         }
 
         inline fn isNan(x: T) bool {
