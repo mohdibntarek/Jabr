@@ -5833,8 +5833,18 @@ end
     return nothing
 end
 
+# `beta` scales C on this k-block (callers pass the caller's beta on the
+# first block, one after): the direct kernels then store `beta*C + acc`
+# without a separate scaling pass, and beta == 0 never reads C.
 function _bpack_worker!(
-    ctx::_GemmCtx{T}, worker::Int, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
+    ctx::_GemmCtx{T},
+    worker::Int,
+    nw::Int,
+    jc::Int,
+    nj::Int,
+    pc::Int,
+    kc::Int,
+    beta::T=one(T),
 ) where {T}
     T === Float64 || T === Float32 || return nothing
     NRv = _bpnr(T)
@@ -5903,7 +5913,7 @@ function _bpack_worker!(
                     bp = _padd(buf, pidx * kc * NRv)
                     cp = _padd(ctx.c, gb * ctx.ldc + jc + c0 + jr)
                     ap = _bpack_ap(ctx, gb, pc)
-                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, one(T))
+                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, beta)
                     jr += w
                     pidx += 1
                 end
@@ -5954,7 +5964,7 @@ function _bpack_worker!(
                     mc = min(MCv, r1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
                     ap = _bpack_ap(ctx, gb, pc)
-                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, one(T))
+                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, beta)
                     gb += mc
                 end
                 # Diagonal band: col0 <= g < col0 + w - 1.
@@ -5968,7 +5978,7 @@ function _bpack_worker!(
                     mc = min(MCv, g1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
                     ap = _bpack_ap(ctx, gb, pc)
-                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, one(T))
+                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, beta)
                     gb += mc
                 end
                 # Diagonal band: col0 < g < col0 + w.
@@ -5987,7 +5997,16 @@ function _bpack_worker!(
                     trow = _padd(dp, r * NRv)
                     for j in jlo:(jhi - 1)
                         cptr = _padd(cp, j)
-                        unsafe_store!(cptr, unsafe_load(cptr) + unsafe_load(trow, j + 1))
+                        t = unsafe_load(trow, j + 1)
+                        # Same rounding as the direct kernels' stores.
+                        v = if iszero(beta)
+                            t
+                        elseif isone(beta)
+                            unsafe_load(cptr) + t
+                        else
+                            beta * unsafe_load(cptr) + t
+                        end
+                        unsafe_store!(cptr, v)
                     end
                 end
             end
@@ -5999,17 +6018,18 @@ function _bpack_worker!(
 end
 
 @inline function _bpack_run!(
-    ctx::_GemmCtx{T}, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
+    ctx::_GemmCtx{T}, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int, beta::T=one(T)
 ) where {T}
     if nw <= 1
-        _bpack_worker!(ctx, 0, 1, jc, nj, pc, kc)
+        _bpack_worker!(ctx, 0, 1, jc, nj, pc, kc, beta)
     else
-        _run_parallel_workers(nw, t -> _bpack_worker!(ctx, t, nw, jc, nj, pc, kc))
+        _run_parallel_workers(nw, t -> _bpack_worker!(ctx, t, nw, jc, nj, pc, kc, beta))
     end
     return nothing
 end
 
-function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
+# `beta` (default one: accumulate) is applied on the first k-block.
+function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int, beta::T=one(T)) where {T}
     T === Float64 || T === Float32 || return nothing
     n = ctx.n
     NCv = _nc_bpack(T)
@@ -6037,7 +6057,7 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
         pc = 0
         while pc < ctx.k
             kc = min(KCv, ctx.k - pc)
-            _bpack_run!(ctx, nw, jc, nj, pc, kc)
+            _bpack_run!(ctx, nw, jc, nj, pc, kc, pc == 0 ? beta : one(T))
             pc += KCv
         end
         jc += nj
@@ -6046,16 +6066,20 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
     return nothing
 end
 
+# Whether `_gemm_packed_core!` takes the packed-B/direct-A path.
+@inline function _bpack_ok(ctx::_GemmCtx{T}) where {T}
+    return (T === Float64 || T === Float32) &&
+           (ctx.mode == 0 || ctx.mode == 1 || ctx.mode == 2) &&
+           !ctx.acj &&
+           !ctx.asym &&
+           !ctx.aherm &&
+           !ctx.bsym &&
+           !ctx.bherm &&
+           cld(ctx.n, _bpnr(T)) >= _BPACK_MIN_STRIPS
+end
+
 function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int, allow_bpack::Bool=true) where {T}
-    if allow_bpack &&
-        (T === Float64 || T === Float32) &&
-        (ctx.mode == 0 || ctx.mode == 1 || ctx.mode == 2) &&
-        !ctx.acj &&
-        !ctx.asym &&
-        !ctx.aherm &&
-        !ctx.bsym &&
-        !ctx.bherm &&
-        cld(ctx.n, _bpnr(T)) >= _BPACK_MIN_STRIPS
+    if allow_bpack && _bpack_ok(ctx)
         _gemm_bpack_direct_a!(ctx, nt)
         return nothing
     end
@@ -26402,8 +26426,9 @@ function _rankk_core!(
     end
     GC.@preserve C X1 Y1 X2 Y2 ws begin
         cptr = pointer(C)
-        _scale_tri!(T, cptr, lci, ni, b, upper)
-        if !(ki == 0 || iszero(a1))
+        if ki == 0 || iszero(a1)
+            _scale_tri!(T, cptr, lci, ni, b, upper)
+        else
             mode = upper ? 2 : 1
             # Packed operands: A = X (n×k), B = Yᵀ (k×n), so B toggles `tr`.
             ctx1 = _GemmCtx{T}(
@@ -26455,8 +26480,15 @@ function _rankk_core!(
                     pointer(ws.a),
                     pointer(ws.b),
                 )
+                _scale_tri!(T, cptr, lci, ni, b, upper)
                 _gemm_packed_core2!(ctx1, ctx2, nt)
+            elseif _bpack_ok(ctx1)
+                # The direct kernels apply beta on the first k-block: no
+                # separate pass over the C triangle (for small k that pass
+                # and the re-read of C cost as much as the product).
+                _gemm_bpack_direct_a!(ctx1, nt, b)
             else
+                _scale_tri!(T, cptr, lci, ni, b, upper)
                 _gemm_packed_core!(ctx1, nt)
             end
         end
