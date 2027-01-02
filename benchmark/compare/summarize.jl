@@ -17,7 +17,8 @@
 #   cholesky-*.svg         Float64 dense Cholesky relative to LAPACK, 4 threads
 #   sparse-cholesky-*.svg  Float64 sparse Cholesky relative to SuiteSparse
 #                          (CHOLMOD), 1 thread, for the two most recently
-#                          recorded machines with sparse results
+#                          recorded machines with sparse results; multi-thread
+#                          points are included in the interactive widget
 #
 # Sparse factorization results (../sparse_factorizations/results/<machine>/)
 # are folded in as the "sparse" suite of the machine named in each run.toml.
@@ -141,13 +142,13 @@ function fact_points(path)
     return pts
 end
 
-# Sparse suite: single-thread Float64 factorization time of each engine relative
-# to SuiteSparse (CHOLMOD/UMFPACK/SPQR) on the same case. Only verified ("ok")
-# rows count; conv2d Cholesky/LDLT are excluded because the matrix is not
-# symmetric (see ../sparse_factorizations/README.md).
+# Sparse suite: Float64 factorization time of each engine relative to
+# SuiteSparse (CHOLMOD/UMFPACK/SPQR) on the same case and thread count. Only
+# verified ("ok") rows count; conv2d Cholesky/LDLT are excluded because the
+# matrix is not symmetric (see ../sparse_factorizations/README.md).
 function sparse_points(dir)
     ok(r) = startswith(lowercase(get(r, "status", "")), "ok")
-    key(r) = (r["label"], r["factor"])
+    key(r) = (r["label"], r["factor"], parse(Int, get(r, "threads", "1")))
     valid(r) = !(startswith(r["label"], "conv2d") && r["factor"] in ("chol", "ldlt"))
     base = Dict(
         key(r) => parse(Float64, r["ms"]) for
@@ -166,7 +167,7 @@ function sparse_points(dir)
                 pts,
                 Point(
                     lib,
-                    parse(Int, r["threads"]),
+                    parse(Int, get(r, "threads", "1")),
                     "Float64",
                     SPARSE_OPS[r["factor"]],
                     r["label"],
@@ -649,7 +650,7 @@ function main()
                 r["label"],
                 "sparse",
                 hs,
-                "single thread; Jabr commit $(short(smeta["commit"])); external engines on the same host",
+                "1 thread; Jabr commit $(short(smeta["commit"])); external engines on the same host",
             ),
         )
     end
@@ -677,7 +678,7 @@ function main()
             sparse_panels,
             "Jabr Float64 sparse Cholesky benchmark summary: speed relative to SuiteSparse CHOLMOD",
             "Float64 sparse Cholesky speed relative to SuiteSparse CHOLMOD (geometric mean over matrices)",
-            "Sparse Cholesky, Float64, single thread (the only recorded setting). Right of 1× = faster.",
+            "Sparse Cholesky, Float64, 1 thread. Right of 1× = faster.",
             "sparse Cholesky",
             Dict{String,String}(),
         ),

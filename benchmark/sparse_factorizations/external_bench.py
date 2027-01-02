@@ -11,7 +11,8 @@ Environment:
 
 Usage:
   python3 benchmark/sparse_factorizations/external_bench.py \
-      --engine=faer --cases=benchmark/sparse_factorizations/cases.tsv \
+      --engine=faer --threads=1,4 \
+      --cases=benchmark/sparse_factorizations/cases.tsv \
       --out=benchmark/sparse_factorizations/results/<machine>/faer.tsv
 """
 
@@ -32,6 +33,7 @@ def parse_opts():
         "out": "",
         "reps": "2",
         "samples": "5",
+        "threads": "1",
         "timeout": "180",
     }
     args = sys.argv[1:]
@@ -54,7 +56,27 @@ def parse_opts():
         i += 1
     if opts["engine"] not in ("faer", "eigen"):
         raise SystemExit("--engine must be faer or eigen")
+    parse_threads(opts["threads"])
     return opts
+
+
+def parse_threads(value):
+    vals = []
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            raise SystemExit(f"empty thread count in --threads={value}")
+        try:
+            th = int(part)
+        except ValueError:
+            raise SystemExit(f"invalid thread count {part!r} in --threads={value}")
+        if th < 1:
+            raise SystemExit(f"thread counts must be positive: {th}")
+        if th not in vals:
+            vals.append(th)
+    if not vals:
+        raise SystemExit("--threads must list at least one thread count")
+    return vals
 
 
 def read_cases(path):
@@ -62,12 +84,28 @@ def read_cases(path):
         return [row for row in csv.DictReader(f, delimiter="\t") if row.get("label")]
 
 
-def run_case(engine, binary, case, opts):
+def run_case(engine, binary, case, opts, threads):
     label = case["label"]
     family = case["family"]
     n = case["N"]
     factor = case["factor"]
     timeout = float(opts["timeout"])
+    th = str(threads)
+    if engine == "eigen" and threads != 1:
+        return [
+            (
+                engine,
+                label,
+                family,
+                n,
+                factor,
+                "unsupported",
+                th,
+                "NaN",
+                "NaN",
+                "unsupported: single-threaded binary",
+            )
+        ]
     if (
         engine == "eigen"
         and factor == "qr"
@@ -81,7 +119,7 @@ def run_case(engine, binary, case, opts):
                 n,
                 factor,
                 "sparse_qr",
-                "1",
+                th,
                 "NaN",
                 "NaN",
                 "SKIP: Eigen SparseQR too slow on this case",
@@ -92,7 +130,7 @@ def run_case(engine, binary, case, opts):
         f"--family={family}",
         f"--N={n}",
         f"--factor={factor}",
-        "--threads=1",
+        f"--threads={threads}",
         f"--reps={opts['reps']}",
         f"--samples={opts['samples']}",
     ]
@@ -103,7 +141,7 @@ def run_case(engine, binary, case, opts):
         "OMP_NUM_THREADS",
         "RAYON_NUM_THREADS",
     ):
-        env[var] = "1"
+        env[var] = th
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, env=env
@@ -118,7 +156,7 @@ def run_case(engine, binary, case, opts):
                 n,
                 factor,
                 "error",
-                "1",
+                th,
                 "NaN",
                 "NaN",
                 "ERROR: timeout",
@@ -149,7 +187,7 @@ def run_case(engine, binary, case, opts):
                     n,
                     factor,
                     method,
-                    "1",
+                    th,
                     str(ms),
                     str(resid),
                     "ok",
@@ -166,7 +204,7 @@ def run_case(engine, binary, case, opts):
                     n,
                     factor,
                     method,
-                    "1",
+                    th,
                     "NaN",
                     "NaN",
                     "ERROR: " + message,
@@ -182,7 +220,7 @@ def run_case(engine, binary, case, opts):
                 n,
                 factor,
                 "error",
-                "1",
+                th,
                 "NaN",
                 "NaN",
                 f"ERROR: no output (exit {proc.returncode}): {tail}",
@@ -199,6 +237,7 @@ def main():
     if not binary or not Path(binary).is_file():
         raise SystemExit(f"set {env_name} to the compiled {engine} benchmark binary")
     cases = read_cases(opts["cases"])
+    threads_list = parse_threads(opts["threads"])
     out_path = opts["out"]
     out = (
         sys.stdout
@@ -222,17 +261,18 @@ def main():
             ]
         )
         out.flush()
-        for case in cases:
-            started = time.perf_counter()
-            for row in run_case(engine, binary, case, opts):
-                writer.writerow(row)
-                out.flush()
-            elapsed = time.perf_counter() - started
-            if elapsed > 60:
-                print(
-                    f"{case['label']} {case['factor']} took {elapsed:.1f}s",
-                    file=sys.stderr,
-                )
+        for threads in threads_list:
+            for case in cases:
+                started = time.perf_counter()
+                for row in run_case(engine, binary, case, opts, threads):
+                    writer.writerow(row)
+                    out.flush()
+                elapsed = time.perf_counter() - started
+                if elapsed > 60:
+                    print(
+                        f"threads={threads} {case['label']} {case['factor']} took {elapsed:.1f}s",
+                        file=sys.stderr,
+                    )
     finally:
         if out_path:
             out.close()
