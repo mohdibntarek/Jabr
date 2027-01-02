@@ -1,6 +1,6 @@
 # Repository architecture
 
-Jabr is a self-contained matrix algebra library with **independent native
+Jabr is a self-contained linear algebra library with **independent native
 implementations** of BLAS levels 1, 2 and 3 in Julia and Zig. The two
 implementations share conventions (row-major flat buffers at the bottom, a
 strided flag-level layer above them, and `threads`/workspace semantics), and
