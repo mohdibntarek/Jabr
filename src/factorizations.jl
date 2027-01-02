@@ -192,24 +192,39 @@ end
 # `ishermitian`/`issymmetric`, except that two NaNs count as equal: a NaN entry
 # is reported by the factorization (failed pivot), not as an asymmetry.
 @inline _sym_eq(x, y) = x == y || (isnan(x) && isnan(y))
-function _dense_is_herm(A::AbstractMatrix)
+# The symmetry checks compare A[i, j] with A[j, i] tile by tile (32 x 32), so
+# both the column and the transposed row accesses stay in cache; an
+# element-by-element sweep reads one operand with stride `ld` and cost about
+# a tenth of a Float64 Cholesky at n = 1024.
+const _SYM_CHECK_TILE = 32
+
+@inline function _sym_tile_ok(A::AbstractMatrix, i0, i1, j0, j1, herm::Bool)
+    @inbounds for j in j0:j1, i in max(i0, j + 1):i1
+        y = A[j, i]
+        _sym_eq(A[i, j], herm ? conj(y) : y) || return false
+    end
+    return true
+end
+
+function _dense_sym_check(A::AbstractMatrix, herm::Bool)
     n = size(A, 1)
-    @inbounds for j in 1:n
-        d = A[j, j]
-        (isreal(d) || isnan(d)) || return false
-        for i in (j + 1):n
-            _sym_eq(A[i, j], conj(A[j, i])) || return false
+    if herm
+        @inbounds for j in 1:n
+            d = A[j, j]
+            (isreal(d) || isnan(d)) || return false
+        end
+    end
+    B = _SYM_CHECK_TILE
+    for j0 in 1:B:n
+        j1 = min(n, j0 + B - 1)
+        for i0 in j0:B:n
+            _sym_tile_ok(A, i0, min(n, i0 + B - 1), j0, j1, herm) || return false
         end
     end
     return true
 end
-function _dense_is_sym(A::AbstractMatrix)
-    n = size(A, 1)
-    @inbounds for j in 1:n, i in (j + 1):n
-        _sym_eq(A[i, j], A[j, i]) || return false
-    end
-    return true
-end
+_dense_is_herm(A::AbstractMatrix) = _dense_sym_check(A, true)
+_dense_is_sym(A::AbstractMatrix) = _dense_sym_check(A, false)
 
 @noinline function _throw_dense_not_sym(A::AbstractMatrix, name::Symbol)
     n = size(A, 1)
@@ -305,38 +320,51 @@ function _copy_lower_sym!(
     return F
 end
 
-function _copy_matrix!(F::AbstractMatrix{T}, A::AbstractMatrix) where {T}
-    m, n = size(F)
-    if F isa AbstractLayoutMatrix && isbitstype(T)
-        pF = pointer(F)
-        ldF = F.ld
-        if A isa AbstractLayoutMatrix{T,ColMajor}
-            pA = pointer(A)
-            ldA = A.ld
-            GC.@preserve F A begin
-                @inbounds for j in 0:(n - 1)
-                    dst = _fpadd(pF, j * ldF)
-                    src = _fpadd(pA, j * ldA)
-                    @simd for i in 0:(m - 1)
-                        unsafe_store!(dst, unsafe_load(src, i + 1), i + 1)
-                    end
-                end
-            end
-            return F
-        elseif A isa Matrix{T}
-            pA = pointer(A)
-            ldA = size(A, 1)
-            GC.@preserve F A begin
-                @inbounds for j in 0:(n - 1)
-                    dst = _fpadd(pF, j * ldF)
-                    src = _fpadd(pA, j * ldA)
-                    @simd for i in 0:(m - 1)
-                        unsafe_store!(dst, unsafe_load(src, i + 1), i + 1)
-                    end
-                end
-            end
-            return F
+# Copies columns [j0, j1) of the m-row column-major source into F.
+@inline function _copy_cols!(
+    pF::Ptr{T}, ldF::Int, pA::Ptr{T}, ldA::Int, m::Int, j0::Int, j1::Int
+) where {T}
+    @inbounds for j in j0:(j1 - 1)
+        dst = _fpadd(pF, j * ldF)
+        src = _fpadd(pA, j * ldA)
+        @simd for i in 0:(m - 1)
+            unsafe_store!(dst, unsafe_load(src, i + 1), i + 1)
         end
+    end
+    return nothing
+end
+
+# Large copies into fresh factor storage run on up to `threads` workers, which
+# also spreads the first-touch page faults of the new buffer.
+const _COPY_PAR_MIN = 1 << 16
+
+function _copy_matrix!(
+    F::AbstractMatrix{T}, A::AbstractMatrix, threads::Integer=1
+) where {T}
+    m, n = size(F)
+    if F isa AbstractLayoutMatrix &&
+        isbitstype(T) &&
+        (A isa AbstractLayoutMatrix{T,ColMajor} || A isa Matrix{T})
+        ldF = F.ld
+        ldA = A isa Matrix ? size(A, 1) : A.ld
+        nw = if widemul(m, n) >= _COPY_PAR_MIN
+            clamp(min(Int(threads), Threads.nthreads()), 1, n)
+        else
+            1
+        end
+        GC.@preserve F A begin
+            pF = pointer(F)
+            pA = pointer(A)
+            if nw <= 1
+                _copy_cols!(pF, ldF, pA, ldA, m, 0, n)
+            else
+                JuliaBlas3._run_parallel_workers(
+                    nw,
+                    t -> _copy_cols!(pF, ldF, pA, ldA, m, (t * n) ÷ nw, ((t + 1) * n) ÷ nw),
+                )
+            end
+        end
+        return F
     end
     @inbounds for j in 1:n, i in 1:m
         F[i, j] = A[i, j]
@@ -1449,6 +1477,14 @@ function _jl_cholesky_fast!(
     p = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     herm = T <: Complex
+    if ws isa JuliaBlas3.Workspace{T}
+        nt = JuliaBlas3._resolve_threads(ws, threads)
+        if _f_tchol_use(T, n, nt)
+            tinfo = GC.@preserve F _f_cholesky_tiled!(T, p, ld, n, nt, ws)
+            check && tinfo != 0 && throw(PosDefException(tinfo))
+            return tinfo
+        end
+    end
     GC.@preserve F begin
         _jl_chol_rec!(F, p, ld, 1, n, herm, check, threads, ws, info)
     end
@@ -2313,6 +2349,18 @@ function _zig_lu_factor!(
     return Int(info[])
 end
 
+# Source operand for libjabr's LU/QR: a column-major A is copied into the
+# factor storage F here (threaded, see `_copy_matrix!`) and F is passed as
+# both input and output, which the native kernels accept and then skip their
+# own serial copy; other layouts are passed through for libjabr to copy.
+function _zig_factor_source!(
+    F::Zig.ColMajorMatrix{T}, A::AbstractMatrix, threads::Integer
+) where {T}
+    A isa AbstractLayoutMatrix{T,ColMajor} || return A
+    _copy_matrix!(F, A, threads)
+    return F
+end
+
 function _zig_qr_factor!(
     F::Zig.ColMajorMatrix{T},
     P::AbstractMatrix,
@@ -2484,7 +2532,17 @@ function cholesky(
     T = eltype(A)
     n = size(A, 1)
     _check_factor_eltype(T, :cholesky)
-    P, upper, herm = _fact_sym_source(A, uplo, :cholesky)
+    # A plain matrix is checked for Hermitian symmetry in the same threaded
+    # pass that copies its lower triangle into the factor (`_f_sym_check_copy!`);
+    # libjabr then factors that copy in place (input aliased to the output).
+    fused = _f_symcc_ok(A)
+    if fused
+        upper = _parse_uplo(uplo) === :U
+        herm = true
+        P = A
+    else
+        P, upper, herm = _fact_sym_source(A, uplo, :cholesky)
+    end
     T <: Complex &&
         !herm &&
         throw(
@@ -2495,13 +2553,23 @@ function cholesky(
     F = _dense_factor_alloc_like(A, T, n, n)
     if _is_zig_dense(A)
         Fz = F::Zig.ColMajorMatrix{T}
+        if fused
+            hok = _f_sym_check_copy!(Fz, A, upper, true, threads, true)
+            hok || _throw_dense_not_sym(A, :cholesky)
+            P = Fz
+            upper = false
+        end
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
         info = _chol_check_finite(Fz, info, check)
         return CholeskyFactor(_tight_factor(Fz), info)
     else
+        if fused
+            hok = _f_sym_check_copy!(F, A, upper, true, threads, true)
+            hok || _throw_dense_not_sym(A, :cholesky)
+        end
         w = _dense_factor_workspace(A, T, ws, threads)
-        _copy_lower_sym!(F, P, upper, herm)
+        fused || _copy_lower_sym!(F, P, upper, herm)
         info = _jl_cholesky!(F, check, threads, w)
         info = _chol_check_finite(F, info, check)
         return CholeskyFactor(_tight_factor(F), info)
@@ -2589,8 +2657,27 @@ function ldlt(
     T = eltype(A)
     n = size(A, 1)
     _check_factor_eltype(T, :ldlt)
-    P, upper, herm = _fact_sym_source(A, uplo, :ldlt)
     L = _dense_factor_alloc_like(A, T, n, n)
+    if _f_symcc_ok(A)
+        # One threaded pass checks symmetry and copies the lower triangle
+        # with Hermitian conventions into L, which both families then factor
+        # in place; a complex symmetric (non-Hermitian) matrix is copied
+        # again by the kernel.
+        upper = _parse_uplo(uplo) === :U
+        hok = _f_sym_check_copy!(L, A, upper, true, threads, false)
+        if hok
+            herm = true
+            P = L
+            upper = false
+        elseif T <: Complex && _f_sym_check_copy!(nothing, A, upper, false, threads, false)
+            herm = false
+            P = A
+        else
+            _throw_dense_not_sym(A, :ldlt)
+        end
+    else
+        P, upper, herm = _fact_sym_source(A, uplo, :ldlt)
+    end
     Ddiag = Vector{T}(undef, n)
     Dsub = Vector{T}(undef, n)
     p = collect(1:n)
@@ -2698,10 +2785,12 @@ function lu(
     if _is_zig_dense(A)
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_lu_factor!(Fz, A, p, ipiv, check, w, threads)
+        info = _zig_lu_factor!(
+            Fz, _zig_factor_source!(Fz, A, threads), p, ipiv, check, w, threads
+        )
         return LUFactor(_tight_factor(Fz), p, ipiv, m, n, info)
     else
-        _copy_matrix!(F, A)
+        _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _jl_lu!(F, p, ipiv, check, threads, w)
         return LUFactor(_tight_factor(F), p, ipiv, m, n, info)
@@ -2769,10 +2858,12 @@ function qr(
     if _is_zig_dense(A)
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_qr_factor!(Fz, A, tau, p, pivoted, w, threads)
+        info = _zig_qr_factor!(
+            Fz, _zig_factor_source!(Fz, A, threads), tau, p, pivoted, w, threads
+        )
         return QRFactor(_tight_factor(Fz), tau, p, m, n, full, pivoted, info)
     else
-        _copy_matrix!(F, A)
+        _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivoted
             if T <: _FastFactorFloat
@@ -2803,35 +2894,71 @@ end
 Dense LQ factorization `A ≈ L*Q` computed from the QR factorization of the
 adjoint.  `L` is lower trapezoidal and `Q` is unitary.
 """
-function _dense_adjoint_copy_col!(
-    At::AbstractMatrix{T}, A::AbstractMatrix{T}, m::Int, n::Int, ldA::Int
+# At[i, j] = conj(A[j, i]) for At columns [j0, j1): A is read eight rows at a
+# time (one cache line of each column in a 64-column block) and each At
+# column is written contiguously, so neither operand needs more than a few
+# lines per cache set live (a power-of-two leading dimension maps every
+# column of A to the same set).
+function _dense_adjoint_copy_cols!(
+    pAt::Ptr{T}, ldAt::Int, pA::Ptr{T}, ldA::Int, n::Int, j0::Int, j1::Int
 ) where {T}
-    ldAt = At isa AbstractLayoutMatrix ? At.ld : stride(At, 2)
-    pA = pointer(A)
-    pAt = pointer(At)
-    B = 32
-    GC.@preserve A At begin
-        @inbounds for j0 in 1:B:m
-            j1 = min(m, j0 + B - 1)
-            for i0 in 1:B:n
-                i1 = min(n, i0 + B - 1)
-                for j in j0:j1
-                    dst = _fpadd(pAt, (j - 1) * ldAt + (i0 - 1))
-                    src = _fpadd(pA, (j - 1) + (i0 - 1) * ldA)
-                    idx = 0
-                    while i0 + idx <= i1
-                        unsafe_store!(dst, conj(unsafe_load(src, 1)), idx + 1)
-                        src = _fpadd(src, ldA)
-                        idx += 1
-                    end
+    @inbounds for i0 in 0:64:(n - 1)
+        i1 = min(n, i0 + 64)
+        jc = j0
+        while jc < j1
+            je = min(jc + 8, j1)
+            for i in i0:(i1 - 1)
+                src = _fpadd(pA, i * ldA)
+                for j in jc:(je - 1)
+                    _fs!(pAt, i + j * ldAt, conj(_fg(src, j)))
                 end
             end
+            jc = je
         end
     end
     return nothing
 end
 
-function _dense_adjoint_copy(A::AbstractMatrix{T}) where {T}
+function _dense_adjoint_copy_col!(
+    At::AbstractMatrix{T},
+    A::AbstractMatrix{T},
+    m::Int,
+    n::Int,
+    ldA::Int,
+    threads::Integer=1,
+) where {T}
+    ldAt = At isa AbstractLayoutMatrix ? At.ld : stride(At, 2)
+    nw = if widemul(m, n) >= _COPY_PAR_MIN
+        clamp(min(Int(threads), Threads.nthreads()), 1, cld(m, 8))
+    else
+        1
+    end
+    GC.@preserve A At begin
+        pA = pointer(A)
+        pAt = pointer(At)
+        if nw <= 1
+            _dense_adjoint_copy_cols!(pAt, ldAt, pA, ldA, n, 0, m)
+        else
+            # Worker column ranges are multiples of 8 At columns.
+            nc = cld(m, 8)
+            JuliaBlas3._run_parallel_workers(
+                nw,
+                t -> _dense_adjoint_copy_cols!(
+                    pAt,
+                    ldAt,
+                    pA,
+                    ldA,
+                    n,
+                    8 * ((t * nc) ÷ nw),
+                    min(m, 8 * (((t + 1) * nc) ÷ nw)),
+                ),
+            )
+        end
+    end
+    return nothing
+end
+
+function _dense_adjoint_copy(A::AbstractMatrix{T}, threads::Integer=1) where {T}
     m, n = size(A)
     At = _dense_factor_alloc_like(A, T, n, m)
     if !isbitstype(T)
@@ -2855,10 +2982,10 @@ function _dense_adjoint_copy(A::AbstractMatrix{T}) where {T}
         end
         return At
     elseif A isa AbstractLayoutMatrix{T,ColMajor}
-        _dense_adjoint_copy_col!(At, A, m, n, A.ld)
+        _dense_adjoint_copy_col!(At, A, m, n, A.ld, threads)
         return At
     elseif A isa Matrix{T}
-        _dense_adjoint_copy_col!(At, A, m, n, size(A, 1))
+        _dense_adjoint_copy_col!(At, A, m, n, size(A, 1), threads)
         return At
     end
     @inbounds for j in 1:m, i in 1:n
@@ -2885,7 +3012,7 @@ end
 
 function lq(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)
     _check_factor_eltype(eltype(A), :lq)
-    At = _dense_adjoint_copy(A)
+    At = _dense_adjoint_copy(A, threads)
     Fqr = _qr_factor_inplace(At; threads=threads, ws=ws)
     return LQFactor(Fqr, size(A, 1), size(A, 2))
 end

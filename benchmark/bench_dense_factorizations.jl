@@ -27,6 +27,7 @@
 using Jabr
 using Printf
 using LinearAlgebra
+using Libdl
 include(joinpath(@__DIR__, "cooldown.jl"))
 
 const PKG_DIR = normpath(joinpath(@__DIR__, ".."))
@@ -98,14 +99,30 @@ eye_like(::Type{T}, n::Int) where {T} = T[i == j ? one(T) : zero(T) for i in 1:n
 # Worker process
 # ---------------------------------------------------------------------------
 
+# Thread count of the LAPACK-like candidates. `BLAS.set_num_threads` goes
+# through libblastrampoline, which does not reach MKL's own thread setting
+# (MKL "1 thread" runs were measured above one core's peak), so MKL is set
+# directly and both are verified.
+function set_lapack_threads(candidate::String, th::Int)
+    LinearAlgebra.BLAS.set_num_threads(th)
+    if candidate == "mkl"
+        # MKL_jll is loaded at run time (worker "mkl" only).
+        lib = Libdl.dlopen(Base.invokelatest(getglobal, Main, :MKL_jll).libmkl_rt)
+        ccall(Libdl.dlsym(lib, :MKL_Set_Num_Threads), Cvoid, (Cint,), th)
+        got = ccall(Libdl.dlsym(lib, :MKL_Get_Max_Threads), Cint, ())
+        got == th || error("MKL_Set_Num_Threads($th) left MKL at $got threads")
+    else
+        got = LinearAlgebra.BLAS.get_num_threads()
+        got == th || error("BLAS.set_num_threads($th) left BLAS at $got threads")
+    end
+    return nothing
+end
+
 function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
     lapack_like = candidate in ("lapack", "mkl")
-    if lapack_like
-        LinearAlgebra.BLAS.set_num_threads(1)
-    end
     for th in threads_list
         if lapack_like
-            LinearAlgebra.BLAS.set_num_threads(th)
+            set_lapack_threads(candidate, th)
         end
         for T in types
             tname = string(T)
@@ -199,6 +216,7 @@ end
 worker = parse_worker()
 if worker == "mkl"
     @eval using MKL  # forwards LinearAlgebra's BLAS/LAPACK to Intel MKL
+    @eval using MKL_jll  # MKL_Set_Num_Threads (see set_lapack_threads)
 elseif worker == "recfact"
     @eval using RecursiveFactorization
 end
@@ -277,6 +295,8 @@ function run_worker(candidate, threads_list, types, sizes, reps)
         addenv(
             `$(Base.julia_cmd()) --startup-file=no --project=$proj $(@__FILE__) --worker=$candidate $args`,
             "JULIA_NUM_THREADS" => jt,
+            # Start-up default only; workers set the count per group.
+            "MKL_NUM_THREADS" => string(maximum(threads_list)),
         )
     end
     out = read(cmd, String)

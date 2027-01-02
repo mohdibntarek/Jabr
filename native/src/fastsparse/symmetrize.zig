@@ -11,8 +11,8 @@ threadlocal var g_herm_cursor: []usize = &.{};
 fn ensureHermCursor(need: usize) ?[]usize {
     if (g_herm_cursor.len < need) {
         const newcap = @max(need, @max(@as(usize, 64), 2 * g_herm_cursor.len));
-        const next = std.heap.smp_allocator.alloc(usize, newcap) catch return null;
-        if (g_herm_cursor.len != 0) std.heap.smp_allocator.free(g_herm_cursor);
+        const next = @import("alloc.zig").smp.alloc(usize, newcap) catch return null;
+        if (g_herm_cursor.len != 0) @import("alloc.zig").smp.free(g_herm_cursor);
         g_herm_cursor = next;
     }
     return g_herm_cursor[0..need];

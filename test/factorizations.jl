@@ -528,6 +528,35 @@ end
     end
 end
 
+# Threaded Julia Cholesky of mid-size matrices runs the tiled task schedule;
+# the factor must not depend on the thread count, and a failed pivot must be
+# reported at its global index.
+@testset "Tiled threaded Cholesky" for T in (Float64, Float32, ComplexF64, ComplexF32)
+    tol = 50 * eps(real(T))
+    for n in (520, 700)
+        X = fact_data(T, n, n, 1.5)
+        A = X * X' + T(n) * eye_like(T, n)
+        ws = Jabr.JuliaBlas3.Workspace(T, 4)
+        F4 = Jabr.cholesky(Jabr.ColMajorMatrix(A); threads=4, ws=ws)
+        F2 = Jabr.cholesky(Jabr.ColMajorMatrix(A); threads=2, ws=ws)
+        L4 = Matrix(F4.L)
+        @test L4 == Matrix(F2.L)
+        @test isapprox(L4 * L4', A; rtol=tol * n)
+        @test all(i -> isreal(L4[i, i]) && real(L4[i, i]) > 0, 1:n)
+    end
+    n = 600
+    X = fact_data(T, n, n, 2.5)
+    A = X * X' + T(n) * eye_like(T, n)
+    A[300, :] .= zero(T)
+    A[:, 300] .= zero(T)
+    A[300, 300] = -one(T)
+    ws = Jabr.JuliaBlas3.Workspace(T, 4)
+    @test Jabr.cholesky(Jabr.ColMajorMatrix(A); threads=4, ws=ws, check=false).info == 300
+    @test_throws Jabr.PosDefException(300) Jabr.cholesky(
+        Jabr.ColMajorMatrix(A); threads=4, ws=ws
+    )
+end
+
 @testset "Review regressions ($fam)" for fam in FAMILIES
     # Cholesky reports the global failing pivot (not one relative to the
     # trailing half of a recursive panel).
