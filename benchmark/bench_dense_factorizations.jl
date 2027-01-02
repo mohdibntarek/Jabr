@@ -19,11 +19,13 @@
 # cooldown.jl).
 #
 # Timing: one warm-up call, then the fastest of `--reps` calls. GC is disabled
-# only inside each timed call; between repetitions the result is dropped and
-# a full (untimed) GC.gc() frees it, so every Julia-hosted candidate (Jabr
+# only inside each timed call; between repetitions the results are dropped and
+# a full (untimed) GC.gc() frees them, so every Julia-hosted candidate (Jabr
 # Julia, Jabr Zig, LAPACK, MKL, RecursiveFactorization) reuses warm output
 # memory the way faer does through Rust's drop and malloc reuse, instead of
 # paying first-touch page faults on fresh output arrays every repetition.
+# Each timed call directly follows an untimed call, so caches and thread
+# pools are warm after the collection.
 #
 # Usage:
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl
@@ -200,11 +202,16 @@ function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
                     best = Inf
                     for _ in 1:reps
                         # GC is off only inside the timed call. The previous
-                        # repetition's result is dropped and collected before
-                        # the next one (untimed), so its freed output memory
-                        # is reused warm, as Rust's drop + malloc reuse gives
-                        # faer; otherwise every repetition would pay
-                        # first-touch page faults on fresh output pages.
+                        # repetition's results are dropped and collected
+                        # before the next one (untimed), so freed output
+                        # memory is reused warm, as Rust's drop + malloc
+                        # reuse gives faer; otherwise every repetition would
+                        # pay first-touch page faults on fresh output pages.
+                        # An untimed call after the collection re-warms the
+                        # caches and the thread pools (a full GC evicts the
+                        # former and lets idle workers park), so the timed
+                        # call runs back-to-back as in faer's loop.
+                        f()
                         GC.enable(false)
                         t = try
                             @elapsed f()
