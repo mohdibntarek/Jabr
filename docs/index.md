@@ -1,13 +1,14 @@
 # Jabr documentation
 
-Jabr covers row- and column-major matrices, structured and packed storage,
-BLAS levels 1–3, dense and sparse factorizations, eigen/SVD decompositions,
-and Julia `LinearAlgebra`-style and NumPy-style APIs. Its Julia and Zig kernels
-are independent of host BLAS and LAPACK libraries, and the [C ABI](capi.md)
+Jabr is a high-performance linear algebra library. It covers row- and
+column-major matrices, structured and packed storage, BLAS levels 1–3, dense
+and sparse factorizations, eigen/SVD decompositions, and Julia
+`LinearAlgebra`-style and NumPy-style APIs. Its Julia and Zig kernels are
+independent of host BLAS and LAPACK libraries, and the [C ABI](capi.md)
 (`libjabr`) exposes the Zig kernels to other languages. Sparse CSC Cholesky,
 LDLᵀ, LU and QR factorizations are available in Julia, in Zig, and in every
-language binding through the C ABI's
-[sparse factorizations](capi.md#sparse-factorizations).
+language binding through the C ABI's [sparse
+factorizations](capi.md#sparse-factorizations).
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
