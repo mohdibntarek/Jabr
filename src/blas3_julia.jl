@@ -55,7 +55,7 @@ const FastFloat = Union{RealFloat,ComplexFloat}
 const NB_TRSM = 64
 const NB_TRSM_R = 16
 const TRSM_LEAF = 64
-const TRSM_REC_MIN = 1536
+const TRSM_REC_MIN = 128
 # Below this many multiply-adds, threaded calls run serially.
 const _MIN_THREAD_WORK = 1 << 17
 
@@ -278,8 +278,14 @@ struct Workspace{T}
     max_threads::Int
     a_per_thread::Int
     b_required::Int
+    # Optional reusable scratch buffer for dense factorizations (grown lazily
+    # by the caller); empty by default so explicit workspace construction keeps
+    # its existing allocation footprint.
+    scratch::Vector{T}
 
-    function Workspace{T}(a::Vector{T}, b::Vector{T}, max_threads::Integer) where {T}
+    function Workspace{T}(
+        a::Vector{T}, b::Vector{T}, max_threads::Integer, scratch::Vector{T}=T[]
+    ) where {T}
         mt = Int(max_threads)
         mt >= 1 || throw(ArgumentError("max_threads must be >= 1"))
         aper = 0
@@ -307,7 +313,7 @@ struct Workspace{T}
             _overlap(a, b) &&
                 throw(ArgumentError("workspace A and B buffers must not overlap"))
         end
-        return new{T}(a, b, mt, aper, bneed)
+        return new{T}(a, b, mt, aper, bneed, scratch)
     end
 end
 
@@ -319,8 +325,10 @@ up to `max_threads` threads. For `Float32`/`Float64`/`ComplexF32`/`ComplexF64`
 this allocates one packed-A block per thread (`_mc(T) * _kc(T)` elements,
 about 2.4 MB for `Float64`) plus a shared packed-B buffer of
 `_b_need(T, max_threads)` elements (sized for the widest packed-B/direct-A
-and triangular panels on any host), so create it once and reuse it. Generic element types allocate
-nothing. A workspace serves one kernel call at a time.
+and triangular panels on any host), so create it once and reuse it. Dense
+Cholesky factorizations also grow a reusable padded factor scratch buffer in
+the workspace lazily. Generic element types allocate nothing. A workspace
+serves one kernel call at a time.
 """
 function Workspace(::Type{T}, max_threads::Integer=1) where {T}
     mt = max(1, Int(max_threads))
@@ -6255,6 +6263,32 @@ function _gemm_update!(
     while j < n
         nj = min(step, n - j)
         Bj = btr ? _padd(B, j * ldb) : _padd(B, j)
+        if (T === Float64 || T === Float32) &&
+            atr &&
+            !acj &&
+            !btr &&
+            !bcj &&
+            widemul(m, n) * k <= _direct_work_limit(T)
+            _direct_gemm!(
+                T,
+                _padd(C, j),
+                ldc,
+                A,
+                lda,
+                Bj,
+                ldb,
+                m,
+                nj,
+                k,
+                alpha,
+                one(T),
+                true,
+                false,
+                bp,
+            )
+            j += nj
+            continue
+        end
         ctx = _GemmCtx{T}(
             _padd(C, j),
             ldc,
@@ -22688,8 +22722,8 @@ function _trsm_left_blocked!(
     bp::Ptr{T},
     bcols::Int=_nc(T),
     unt::Int=1,
+    nb::Int=NB_TRSM,
 ) where {T}
-    nb = NB_TRSM
     if !upper
         j0 = 0
         while j0 < m

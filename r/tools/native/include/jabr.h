@@ -343,6 +343,15 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
  * jabr_status jabr_<t>_cholesky_factor(jabr_workspace *ws,
  *     const jabr_matrix *a, const jabr_matrix *l, int upper, int herm,
  *     int check, size_t threads, size_t *info);
+ * For `jabr_<t>_cholesky_factor_prepared` the factor buffer `l` already holds
+ * the prepared Hermitian input in its lower triangle (real diagonal for
+ * complex, strict upper ignored), and is factored in place without an input
+ * mirror/copy or upper-triangle clearing. `jabr_<t>_cholesky_copy_lower` copies
+ * the lower triangle of column-major square `src` into `dst` (disjoint):
+ * jabr_status jabr_<t>_cholesky_factor_prepared(jabr_workspace *ws,
+ *     const jabr_matrix *l, int herm, int check, size_t threads, size_t *info);
+ * jabr_status jabr_<t>_cholesky_copy_lower(jabr_workspace *ws,
+ *     const jabr_matrix *src, const jabr_matrix *dst, size_t threads);
  *
  * LU with partial pivoting: out is the compact L\U factor; `piv` has
  * min(rows, cols) entries and is 0-based (`_0b`) or 1-based (`_1b`).
@@ -405,6 +414,10 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
     jabr_status jabr_##t##_cholesky_factor(jabr_workspace *ws, const jabr_matrix *a,       \
         const jabr_matrix *l, int upper, int herm, int check, size_t threads,             \
         size_t *info);                                                                     \
+    jabr_status jabr_##t##_cholesky_factor_prepared(jabr_workspace *ws,                    \
+        const jabr_matrix *l, int herm, int check, size_t threads, size_t *info);          \
+    jabr_status jabr_##t##_cholesky_copy_lower(jabr_workspace *ws,                         \
+        const jabr_matrix *src, const jabr_matrix *dst, size_t threads);                   \
     jabr_status jabr_##t##_lu_factor_0b(jabr_workspace *ws, const jabr_matrix *a,         \
         const jabr_matrix *out, size_t *piv, int check, size_t threads, size_t *info);    \
     jabr_status jabr_##t##_lu_factor_1b(jabr_workspace *ws, const jabr_matrix *a,         \

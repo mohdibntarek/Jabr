@@ -1198,6 +1198,7 @@ A workspace serves one call at a time; use one per task.
 mutable struct Workspace{T}
     ptr::Ptr{Cvoid}
     max_threads::Int
+    scratch::Vector{T}
 
     function Workspace{T}(max_threads::Integer=1) where {T}
         _check_eltype(T)
@@ -1211,7 +1212,7 @@ mutable struct Workspace{T}
             out,
         )
         _check_status(st, "workspace_create")
-        ws = new{T}(out[], Int(max_threads))
+        ws = new{T}(out[], Int(max_threads), T[])
         finalizer(_destroy!, ws)
         return ws
     end
