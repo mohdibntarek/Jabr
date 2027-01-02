@@ -190,6 +190,64 @@ function _tight_move_threaded!(p::Ptr{T}, m::Int, n::Int, ld::Int, nw::Int) wher
     return nothing
 end
 
+# Reusable padded Cholesky scratch buffer in a workspace. Factoring there keeps
+# the cache-conflict-avoiding leading dimension without faulting in a second
+# set of pages in the returned tight factor.
+function _chol_scratch_matrix(ws::_JLB.Workspace{T}, n::Int) where {T}
+    pad = _factor_ld_pad(T, n)
+    ld = n + pad
+    need = (n - 1) * ld + n
+    length(ws.scratch) < need && resize!(ws.scratch, need)
+    return Julia.ColMajorMatrix{T}(ws.scratch, n, n; ld=ld)
+end
+
+function _chol_scratch_matrix(ws::Zig.Workspace{T}, n::Int) where {T}
+    pad = _factor_ld_pad(T, n)
+    ld = n + pad
+    need = (n - 1) * ld + n
+    length(ws.scratch) < need && resize!(ws.scratch, need)
+    return Zig.ColMajorMatrix{T}(ws.scratch, n, n; ld=ld)
+end
+
+# Copy the lower triangle of a factored padded scratch matrix into the tight
+# output storage; columns are independent so large copies split over workers.
+function _chol_copy_lower!(
+    F::AbstractLayoutMatrix{T,ColMajor},
+    S::AbstractLayoutMatrix{T,ColMajor},
+    threads::Integer,
+) where {T}
+    n = S.rows
+    ldF, ldS = F.ld, S.ld
+    pF, pS = pointer(F), pointer(S)
+    bytes = sizeof(T)
+    nw = n >= 256 ? clamp(min(Int(threads), Threads.nthreads()), 1, n) : 1
+    GC.@preserve F S begin
+        if nw <= 1
+            for j in 0:(n - 1)
+                unsafe_copyto!(
+                    pF + (j * ldF + j) * bytes, pS + (j * ldS + j) * bytes, n - j
+                )
+            end
+        else
+            _JLB._run_parallel_workers(
+                nw,
+                t -> begin
+                    j0 = div(n * t, nw)
+                    j1 = div(n * (t + 1), nw)
+                    for j in j0:(j1 - 1)
+                        unsafe_copyto!(
+                            pF + (j * ldF + j) * bytes,
+                            pS + (j * ldS + j) * bytes,
+                            n - j,
+                        )
+                    end
+                end,
+            )
+        end
+    end
+    return F
+end
+
 # Tight (unpadded) column-major output of the same family as A, for results
 # such as eigenvectors and singular vectors that callers expect to `unbox`.
 function _tight_alloc_like(A, ::Type{T}, m::Int, n::Int) where {T}
@@ -2403,6 +2461,50 @@ function _zig_tight_factor(
     return Zig.LayoutMatrix{T,ColMajor}(F.mem, F.offset, m, n, m)
 end
 
+function _zig_cholesky_factor_prepared!(
+    L::Zig.ColMajorMatrix{T}, herm::Bool, check::Bool, w::Zig.Workspace{T}, threads::Integer
+) where {T}
+    JuliaBlas3._pool_park!()
+    tag = _ZIG_FACTOR_TAGS[T]
+    fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_cholesky_factor_prepared"))
+    info = Ref{Csize_t}(0)
+    st = GC.@preserve w L info begin
+        dl = Ref(_zig_desc(L))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            dl::Ref{Zig._Mat},
+            Cint(herm)::Cint,
+            Cint(check)::Cint,
+            Csize_t(threads)::Csize_t,
+            info::Ref{Csize_t},
+        )::Cint
+    end
+    return _factor_status!(st, "cholesky_factor", info[])
+end
+
+function _zig_cholesky_copy_lower!(
+    dst::Zig.ColMajorMatrix{T},
+    src::Zig.ColMajorMatrix{T},
+    w::Zig.Workspace{T},
+    threads::Integer,
+) where {T}
+    JuliaBlas3._pool_park!()
+    tag = _ZIG_FACTOR_TAGS[T]
+    fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_cholesky_copy_lower"))
+    st = GC.@preserve w dst src begin
+        ds = Ref(_zig_desc(src))
+        dd = Ref(_zig_desc(dst))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            ds::Ref{Zig._Mat},
+            dd::Ref{Zig._Mat},
+            Csize_t(threads)::Csize_t,
+        )::Cint
+    end
+    _factor_status!(st, "cholesky_copy_lower")
+    return dst
+end
+
 function _zig_lu_factor!(
     F::Zig.ColMajorMatrix{T},
     P::AbstractMatrix,
@@ -2637,10 +2739,9 @@ function cholesky(
     T = eltype(A)
     n = size(A, 1)
     _check_factor_eltype(T, :cholesky)
-    # A plain matrix is checked for Hermitian symmetry: for the Julia family
-    # in the same threaded pass that copies its lower triangle into the
-    # factor (`_f_sym_check_copy!`), for the Zig family by libjabr on its own
-    # pool (`_zig_symmetry`), whose factorization then copies the input.
+    # A plain matrix is checked for Hermitian symmetry in the same threaded
+    # pass that copies its lower triangle into a reusable padded scratch
+    # buffer; the result is copied into the tight output factor.
     fused = _f_symcc_ok(A)
     if fused
         upper = _parse_uplo(uplo) === :U
@@ -2656,14 +2757,20 @@ function cholesky(
                 "cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one",
             ),
         )
-    F = _dense_factor_alloc_like(A, T, n, n)
     if _is_zig_dense(A)
-        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
+        if fused && n > 0
+            S = _chol_scratch_matrix(w, n)
+            _zig_symmetry(A, w, threads, S)[1] || _throw_dense_not_sym(A, :cholesky)
+            info = _zig_cholesky_factor_prepared!(S, true, check, w, threads)
+            info = _chol_check_finite(S, info, check)
+            Ft = _factor_alloc_like(A, T, n, n, false)
+            _zig_cholesky_copy_lower!(Ft, S, w, threads)
+            return CholeskyFactor(Ft, info)
+        end
+        F = _dense_factor_alloc_like(A, T, n, n)
+        Fz = F::Zig.ColMajorMatrix{T}
         if fused
-            # One pass on libjabr's pool checks the symmetry and copies the
-            # lower triangle into the factor, which is then factored in place
-            # (libjabr zeroes the strict upper triangle itself).
             _zig_symmetry(A, w, threads, Fz)[1] || _throw_dense_not_sym(A, :cholesky)
             P = Fz
             upper = false
@@ -2672,12 +2779,24 @@ function cholesky(
         info = _chol_check_finite(Fz, info, check)
         return CholeskyFactor(_zig_tight_factor(Fz, w, threads), info)
     else
+        w = _dense_factor_workspace(A, T, ws, threads)
+        if fused && n > 0
+            S = _chol_scratch_matrix(w, n)
+            hok = _f_chol_symcheck_copy!(S, A, true, threads)
+            hok || _throw_dense_not_sym(A, :cholesky)
+            info = _jl_cholesky!(S, check, threads, w)
+            info = _chol_check_finite(S, info, check)
+            Ft = _factor_alloc_like(A, T, n, n, false)
+            _chol_copy_lower!(Ft, S, threads)
+            return CholeskyFactor(Ft, info)
+        end
+        F = _dense_factor_alloc_like(A, T, n, n)
         if fused
             hok = _f_sym_check_copy!(F, A, upper, true, threads, true)
             hok || _throw_dense_not_sym(A, :cholesky)
+        else
+            _copy_lower_sym!(F, P, upper, herm)
         end
-        w = _dense_factor_workspace(A, T, ws, threads)
-        fused || _copy_lower_sym!(F, P, upper, herm)
         info = _jl_cholesky!(F, check, threads, w)
         info = _chol_check_finite(F, info, check)
         return CholeskyFactor(_tight_factor(F, threads), info)

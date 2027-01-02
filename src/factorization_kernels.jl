@@ -2887,12 +2887,34 @@ end
     return nothing
 end
 
-# X (m x w) := X * L^{-H} with L (w x w) lower.
+# X (m x w) := X * L^{-H} with L (w x w) lower. Tile solves on the diagonal
+# panels prefer a smaller blocked step than the general recursive TRSM.
+@inline function _f_tile_trsm_nb(::Type{T}, w::Int) where {T}
+    w >= 96 && return T === ComplexF32 ? 24 : 32
+    w >= 64 && return 32
+    return JuliaBlas3.NB_TRSM
+end
+
 @inline function _f_tile_trsm!(
     ::Type{T}, l::Ptr{T}, x::Ptr{T}, ld::Int, m, w, ap, bp, bcols
 ) where {T}
-    JuliaBlas3._trsm_left_rec!(
-        T, l, ld, x, ld, w, m, true, T <: Complex, false, false, ap, bp, bcols, 1
+    JuliaBlas3._trsm_left_blocked!(
+        T,
+        l,
+        ld,
+        x,
+        ld,
+        w,
+        m,
+        true,
+        T <: Complex,
+        false,
+        false,
+        ap,
+        bp,
+        bcols,
+        1,
+        _f_tile_trsm_nb(T, w),
     )
     return nothing
 end
@@ -3027,12 +3049,14 @@ end
 # of consecutive block columns bounds the schedule, so smaller matrices
 # take smaller tiles (more steps in flight); larger tiles run the tile
 # kernels closer to the GEMM rate. Measured on 4 threads (AVX-512 laptop).
-@inline _f_tchol_nb(::Type{T}, n::Int, nw::Int) where {T} = n < 768 ? 64 : 128
+@inline _f_tchol_nb(::Type{T}, n::Int, nw::Int) where {T} = n < 768 ? 64 : 96
 
 # Whether the tiled path runs for an n x n factorization on `nt` threads.
 # From n = 1536 the top-level TRSM/SYRK of the recursive algorithm already
 # run at nearly the threaded GEMM rate, and the tiled schedule gave no gain.
-@inline _f_tchol_use(::Type{T}, n::Int, nt::Int) where {T} = nt > 1 && 512 <= n < 1536
+# Float32 tiles also win serially on the 512..1024 sizes.
+@inline _f_tchol_use(::Type{T}, n::Int, nt::Int) where {T} =
+    (nt > 1 || (T === Float32 && nt == 1)) && 512 <= n < 1536
 
 # Lower Cholesky of the n x n column-major buffer at `base` (leading dimension
 # ld) with `nw` workers; returns the first failed pivot (1-based) or 0.
@@ -5153,6 +5177,123 @@ end
 
 const _F_SYMCC_R = 64
 const _F_SYMCC_JB = 64
+const _F_CHOLSYM_B = 32
+
+# Fast symmetry check + lower-triangle copy for the dense Cholesky front end:
+# checks Hermitian symmetry by value and writes the lower triangle of A into
+# the lower triangle of F, leaving the upper triangle of F untouched (the
+# factorization and all solves read only the lower triangle).
+@inline function _f_cholsym_tile!(
+    ::Type{T},
+    pF::Ptr{T},
+    ldF::Int,
+    pA::Ptr{T},
+    ldA::Int,
+    i0::Int,
+    i1::Int,
+    j0::Int,
+    j1::Int,
+    herm::Bool,
+    cp::Bool,
+) where {T}
+    cplx = T <: Complex
+    ok = true
+    @inbounds for ic in i0:8:i1
+        ie = min(ic + 8, i1)
+        for j in j0:(j1 - 1)
+            is = max(ic, j)
+            is < ie || continue
+            lcol = _fpadd(pA, j * ldA)
+            fcol = _fpadd(pF, j * ldF)
+            i = is
+            if i == j
+                d = unsafe_load(lcol, i + 1)
+                if cplx && herm
+                    ok &= (isreal(d) | isnan(d))
+                    cp && unsafe_store!(fcol, real(d), i + 1)
+                elseif cp
+                    unsafe_store!(fcol, d, i + 1)
+                end
+                i += 1
+            end
+            while i < ie
+                l = unsafe_load(lcol, i + 1)
+                u = unsafe_load(pA, j + i * ldA + 1)
+                r = (cplx && herm) ? conj(u) : u
+                ok &= (l == r) | (isnan(l) & isnan(r))
+                cp && unsafe_store!(fcol, l, i + 1)
+                i += 1
+            end
+        end
+    end
+    return ok
+end
+
+function _f_chol_symcheck_copy_serial!(F, A::AbstractMatrix{T}, herm::Bool) where {T}
+    n = size(A, 1)
+    ldA = A isa AbstractLayoutMatrix ? A.ld : stride(A, 2)
+    ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
+    pA = pointer(A)
+    pF = pointer(F)
+    B = _F_CHOLSYM_B
+    nblk = cld(n, B)
+    ok = true
+    GC.@preserve A F begin
+        @inbounds for jb in 0:(nblk - 1)
+            j0 = jb * B
+            j1 = min(n, j0 + B)
+            for ib in jb:(nblk - 1)
+                i0 = ib * B
+                i1 = min(n, i0 + B)
+                ok &= _f_cholsym_tile!(T, pF, ldF, pA, ldA, i0, i1, j0, j1, herm, true)
+            end
+        end
+    end
+    return ok
+end
+
+function _f_chol_symcheck_copy!(
+    F, A::AbstractMatrix{T}, herm::Bool, threads::Integer
+) where {T}
+    n = size(A, 1)
+    n == 0 && return true
+    B = _F_CHOLSYM_B
+    nblk = cld(n, B)
+    nw = n >= 256 ? clamp(min(Int(threads), Threads.nthreads()), 1, nblk) : 1
+    nw <= 1 && return _f_chol_symcheck_copy_serial!(F, A, herm)
+    ldA = A isa AbstractLayoutMatrix ? A.ld : stride(A, 2)
+    ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
+    pA = pointer(A)
+    pF = pointer(F)
+    flags = ones(Int, nw)
+    next = Threads.Atomic{Int}(0)
+    GC.@preserve A F begin
+        JuliaBlas3._run_parallel_workers(
+            nw,
+            t -> begin
+                ok = true
+                while true
+                    q = Threads.atomic_add!(next, 1)
+                    q >= nblk && break
+                    jb = isodd(q) ? (nblk - 1 - q ÷ 2) : q ÷ 2
+                    j0 = jb * B
+                    j1 = min(n, j0 + B)
+                    ib = jb
+                    while ib < nblk
+                        i0 = ib * B
+                        i1 = min(n, i0 + B)
+                        ok &= _f_cholsym_tile!(
+                            T, pF, ldF, pA, ldA, i0, i1, j0, j1, herm, true
+                        )
+                        ib += 1
+                    end
+                end
+                @inbounds flags[t + 1] = ok ? 1 : 0
+            end,
+        )
+    end
+    return all(!=(0), flags)
+end
 
 # Whether `A` takes the fused path: a plain column-major BLAS-float matrix.
 @inline function _f_symcc_ok(A::AbstractMatrix{T}) where {T}

@@ -1066,6 +1066,106 @@ pub fn choleskyFactor(
     }
 }
 
+/// Cholesky of an output buffer whose lower triangle is already the prepared
+/// Hermitian input (diagonal real for complex, strict upper ignored): skips
+/// the input copy/mirror pass and zeroing of the upper triangle.
+pub fn choleskyFactorPrepared(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    l_out: jabr.Blas3(T).MatMut,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    info.* = 0;
+    try checkThreads(T, ws, threads);
+    if (comptime FactorOps(T).RealScalar != T) {
+        if (!herm) return error.InvalidArgument;
+    }
+    const n = l_out.rows;
+    try checkColMajorSquare(T, l_out, n);
+    const ld = l_out.ld;
+    const lp = l_out.ptr;
+    if (n == 0) return;
+    const nb = tcholNb(T, n, threads);
+    const tiled = nb > 0 and try cholTiled(T, ws, lp, ld, n, nb, herm, check, info, threads);
+    if (!tiled) try cholRec(T, ws, lp, ld, 0, n, herm, check, info, threads);
+    if (info.* == 0 and comptime @typeInfo(FactorOps(T).RealScalar) == .float) {
+        var k: usize = 0;
+        while (k < n) : (k += 1) {
+            if (!std.math.isFinite(FactorOps(T).realVal(lp[k + k * ld]))) {
+                info.* = k + 1;
+                if (check) return error.NotPositiveDefinite;
+                return;
+            }
+        }
+    }
+}
+
+fn CholCopyLowerJob(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        src: [*]const T,
+        lds: usize,
+        dst: [*]T,
+        ldd: usize,
+        n: usize,
+        /// Number of planned shares; the pool may run fewer than requested.
+        nw: usize = 0,
+
+        /// Runs every planned share congruent to `worker`.
+        fn run(ctx_raw: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *const Self = @ptrCast(@alignCast(ctx_raw));
+            var k = worker;
+            while (k < self.nw) : (k += nworkers) self.copyShare(k);
+        }
+
+        fn copyShare(self: *const Self, share: usize) void {
+            const j0 = self.n * share / self.nw;
+            const j1 = self.n * (share + 1) / self.nw;
+            var j = j0;
+            while (j < j1) : (j += 1) {
+                const s = self.src + j * self.lds + j;
+                const d = self.dst + j * self.ldd + j;
+                const len = self.n - j;
+                @memcpy(d[0..len], s[0..len]);
+            }
+        }
+    };
+}
+
+pub fn choleskyCopyLower(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    src: jabr.Blas3(T).MatRef,
+    dst: jabr.Blas3(T).MatMut,
+    threads: usize,
+) jabr.Error!void {
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, src);
+    if (src.rows != src.cols) return error.DimensionMismatch;
+    const n = src.rows;
+    if (src.layout != .col_major) return error.InvalidArgument;
+    try checkColMajorSquare(T, dst, n);
+    if (n == 0) return;
+    const nw = @min(@min(threads, ws.max_threads), @min(@max(n, 1), 16));
+    const Job = CholCopyLowerJob(T);
+    var job = Job{
+        .src = src.ptr,
+        .lds = src.ld,
+        .dst = dst.ptr,
+        .ldd = dst.ld,
+        .n = n,
+        .nw = nw,
+    };
+    if (nw > 1 and n >= 256) {
+        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = Job.run }, nw);
+    } else {
+        Job.run(@ptrCast(&job), 0, 1);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // LU with partial pivoting
 // ---------------------------------------------------------------------------

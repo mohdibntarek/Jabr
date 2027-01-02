@@ -440,6 +440,27 @@ fn Api(comptime T: type) type {
             return status(res);
         }
 
+        fn choleskyFactorPrepared(ws: ?*anyopaque, l: ?*const Mat, herm: c_int, check: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const w = handle(ws) orelse return bad;
+            const lm = mut(l) orelse return bad;
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            var inf: usize = 0;
+            const res = factorizations.choleskyFactorPrepared(T, w, lm, herm != 0, check != 0, threads, &inf);
+            ip.* = inf;
+            return status(res);
+        }
+
+        fn choleskyCopyLower(ws: ?*anyopaque, src: ?*const Mat, dst: ?*const Mat, threads: usize) callconv(.c) c_int {
+            const w = handle(ws) orelse return bad;
+            const sm = ref(src) orelse return bad;
+            const dm = mut(dst) orelse return bad;
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            const res = factorizations.choleskyCopyLower(T, w, sm, dm, threads);
+            return status(res);
+        }
+
         fn symmetryCheck(ws: ?*anyopaque, a: ?*const Mat, out: ?*const Mat, threads: usize, herm: ?*c_int, sym: ?*c_int) callconv(.c) c_int {
             const hp = herm orelse return bad;
             const sp = sym orelse return bad;
@@ -970,6 +991,8 @@ fn Api(comptime T: type) type {
             @export(&triPM(false).f, .{ .name = p ++ "tpmm" });
             @export(&triPM(true).f, .{ .name = p ++ "tpsm" });
             @export(&choleskyFactor, .{ .name = p ++ "cholesky_factor" });
+            @export(&choleskyFactorPrepared, .{ .name = p ++ "cholesky_factor_prepared" });
+            @export(&choleskyCopyLower, .{ .name = p ++ "cholesky_copy_lower" });
             @export(&symmetryCheck, .{ .name = p ++ "symmetry_check" });
             @export(&compactColumns, .{ .name = p ++ "compact_columns" });
             @export(&LuFactor(.zero).f, .{ .name = p ++ "lu_factor_0b" });
