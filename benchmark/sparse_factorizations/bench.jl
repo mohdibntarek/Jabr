@@ -8,15 +8,19 @@
 # excludes factorization release/destruction and garbage collection.
 #
 # Usage:
-#   taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-#     julia +1.12.6 --startup-file=no --project=. \
+#   taskset -c 0,2,4,6 julia +1.12.6 --startup-file=no --project=. \
 #     benchmark/sparse_factorizations/bench.jl \
-#     --engine=jabr --cases=benchmark/sparse_factorizations/cases.tsv \
+#     --engine=jabr --threads=1,4 \
+#     --cases=benchmark/sparse_factorizations/cases.tsv \
 #     --out=benchmark/sparse_factorizations/results/<machine>/julia_auto.tsv
+#
+# `--threads` accepts a comma-separated list; each thread count runs in its own
+# process with matching JULIA_NUM_THREADS/OPENBLAS_NUM_THREADS/OMP_NUM_THREADS/
+# RAYON_NUM_THREADS values.
 #
 # Engines:
 #   jabr         Jabr's pure-Julia sparse factorizations (`Jabr.cholesky`, ...)
-#   zig          Native libjabr C ABI (`jabr_f64_sparse_*`)
+#   zig          Native libjabr C ABI (`jabr_f64_sparse_*`; single-threaded only)
 #   suitesparse  Julia SparseArrays: CHOLMOD / UMFPACK / SPQR
 #
 # Environment:
@@ -32,6 +36,41 @@ using Jabr: Jabr
 const HERE = @__DIR__
 const ROOT = normpath(joinpath(HERE, "..", ".."))
 include(joinpath(HERE, "matrices.jl"))
+
+const TSV_HEADER = join(
+    [
+        "engine",
+        "label",
+        "family",
+        "N",
+        "rows",
+        "cols",
+        "nnz",
+        "factor",
+        "method",
+        "threads",
+        "ms",
+        "min_ms",
+        "resid",
+        "nsamples",
+        "status",
+    ],
+    '\t',
+)
+
+function parse_threads(s::String)
+    vals = Int[]
+    for part in split(s, ',')
+        p = strip(part)
+        isempty(p) && error("empty thread count in --threads=$s")
+        th = tryparse(Int, p)
+        (th === nothing || th < 1) &&
+            error("invalid thread count '$p' in --threads=$s")
+        th in vals || push!(vals, th)
+    end
+    isempty(vals) && error("--threads must list at least one thread count")
+    return vals
+end
 
 function parse_opts()
     opts = Dict{String,String}(
@@ -314,39 +353,31 @@ function _prime_engine(engine::String, zig::Union{Nothing,ZigApi}, opts)
     return nothing
 end
 
-function main()
-    opts = parse_opts()
+function run_worker(opts)
     engine = opts["engine"]
+    threads_list = parse_threads(opts["threads"])
+    length(threads_list) == 1 || error("worker expects a single thread count")
+    threads = only(threads_list)
+    if engine == "zig" && threads != 1
+        error("native sparse C ABI factorizations are single-threaded; use --threads=1")
+    end
+    if engine == "jabr" && Threads.nthreads() != threads
+        error(
+            "Jabr sparse --threads=$threads requires JULIA_NUM_THREADS=$threads " *
+            "(got $(Threads.nthreads())); pass --threads=$threads without the " *
+            "worker flag to launch matching processes",
+        )
+    end
+    if engine == "suitesparse"
+        LinearAlgebra.BLAS.set_num_threads(threads)
+    end
     zig = engine == "zig" ? load_zig_api() : nothing
     _prime_engine(engine, zig, opts)
     cases = read_cases(opts["cases"])
     out_io = isempty(opts["out"]) ? stdout : open(opts["out"], "w")
     try
-        println(
-            out_io,
-            join(
-                [
-                    "engine",
-                    "label",
-                    "family",
-                    "N",
-                    "rows",
-                    "cols",
-                    "nnz",
-                    "factor",
-                    "method",
-                    "threads",
-                    "ms",
-                    "min_ms",
-                    "resid",
-                    "nsamples",
-                    "status",
-                ],
-                '\t',
-            ),
-        )
+        println(out_io, TSV_HEADER)
         flush(out_io)
-        threads = parse(Int, opts["threads"])
         samples = parse(Int, opts["samples"])
         for c in cases
             A = build_matrix(c.family, c.N)
@@ -379,6 +410,60 @@ function main()
         end
     finally
         isempty(opts["out"]) || close(out_io)
+    end
+    return nothing
+end
+
+function main()
+    opts = parse_opts()
+    engine = opts["engine"]
+    threads_list = parse_threads(opts["threads"])
+    if engine == "zig" && any(!=(1), threads_list)
+        error("native sparse C ABI factorizations are single-threaded; use --threads=1")
+    end
+    if get(ENV, "JABR_SPARSE_WORKER", "") == "1"
+        return run_worker(opts)
+    end
+    out_path = opts["out"]
+    out_io = isempty(out_path) ? stdout : open(out_path, "w")
+    try
+        println(out_io, TSV_HEADER)
+        flush(out_io)
+        julia = Base.julia_cmd()
+        script = abspath(@__FILE__)
+        project = dirname(Base.active_project())
+        for th in threads_list
+            tmp = tempname() * ".tsv"
+            child_args = String["--startup-file=no", "--project=$project", script]
+            for k in sort!(collect(keys(opts)))
+                (k == "threads" || k == "out") && continue
+                push!(child_args, "--$k=$(opts[k])")
+            end
+            push!(child_args, "--threads=$th", "--out=$tmp")
+            cmd = Cmd(vcat(julia.exec, child_args))
+            env = copy(ENV)
+            for key in (
+                "JULIA_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "OMP_NUM_THREADS",
+                "RAYON_NUM_THREADS",
+            )
+                env[key] = string(th)
+            end
+            env["JABR_SPARSE_WORKER"] = "1"
+            run(setenv(cmd, env))
+            try
+                for line in eachline(tmp)
+                    (startswith(line, "engine\t") || isempty(line)) && continue
+                    println(out_io, line)
+                end
+            finally
+                rm(tmp; force=true)
+            end
+            flush(out_io)
+        end
+    finally
+        isempty(out_path) || close(out_io)
     end
     return nothing
 end

@@ -4,11 +4,15 @@
 #
 # Usage:
 #   SMF_WRAP=/path/to/libsmf_wrap.so \
-#     taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+#     taskset -c 0,2,4,6 \
 #     julia +1.12.6 --startup-file=no --project=. \
-#     benchmark/sparse_factorizations/bench_smf.jl \
+#     benchmark/sparse_factorizations/bench_smf.jl --threads=1,4 \
 #     --cases=benchmark/sparse_factorizations/cases.tsv \
 #     --out=benchmark/sparse_factorizations/results/<machine>/smf.tsv
+#
+# `--threads` accepts a comma-separated list; each thread count runs in its own
+# process with matching OPENBLAS_NUM_THREADS/OMP_NUM_THREADS/RAYON_NUM_THREADS
+# values and passes that count to the SMF C API.
 
 using LinearAlgebra
 using Printf
@@ -17,6 +21,41 @@ using Libdl
 
 const HERE = @__DIR__
 include(joinpath(HERE, "matrices.jl"))
+
+const TSV_HEADER = join(
+    [
+        "engine",
+        "label",
+        "family",
+        "N",
+        "rows",
+        "cols",
+        "nnz",
+        "factor",
+        "method",
+        "threads",
+        "ms",
+        "min_ms",
+        "resid",
+        "nsamples",
+        "status",
+    ],
+    '\t',
+)
+
+function parse_threads(s::String)
+    vals = Int[]
+    for part in split(s, ',')
+        p = strip(part)
+        isempty(p) && error("empty thread count in --threads=$s")
+        th = tryparse(Int, p)
+        (th === nothing || th < 1) &&
+            error("invalid thread count '$p' in --threads=$s")
+        th in vals || push!(vals, th)
+    end
+    isempty(vals) && error("--threads must list at least one thread count")
+    return vals
+end
 
 function parse_opts()
     opts = Dict{String,String}(
@@ -94,8 +133,10 @@ function _fmt_num(x)
     return isnan(x) ? "NaN" : @sprintf("%.6g", x)
 end
 
-function main()
-    opts = parse_opts()
+function run_worker(opts)
+    threads_list = parse_threads(opts["threads"])
+    length(threads_list) == 1 || error("worker expects a single thread count")
+    threads = only(threads_list)
     wrap_path = get(ENV, "SMF_WRAP", get(ENV, "JABR_SMF_WRAP", ""))
     isempty(wrap_path) && error("set SMF_WRAP to libsmf_wrap.so")
     smfw = Libdl.dlopen(wrap_path, Libdl.RTLD_GLOBAL)
@@ -107,7 +148,6 @@ function main()
     smf_version = Libdl.dlsym(smfw, :smfw_version)
     smf_blas = Libdl.dlsym(smfw, :smfw_blas_backend)
 
-    threads = parse(Int, opts["threads"])
     ordering = parse(Int, opts["ordering"])
     scaling = parse(Int, opts["scaling"])
     pivoting = parse(Int, opts["pivoting"])
@@ -117,35 +157,15 @@ function main()
     out_path = opts["out"]
     out = isempty(out_path) ? stdout : open(out_path, "w")
     try
-        println(
-            out,
-            join(
-                [
-                    "engine",
-                    "label",
-                    "family",
-                    "N",
-                    "rows",
-                    "cols",
-                    "nnz",
-                    "factor",
-                    "method",
-                    "threads",
-                    "ms",
-                    "min_ms",
-                    "resid",
-                    "nsamples",
-                    "status",
-                ],
-                '\t',
-            ),
-        )
+        println(out, TSV_HEADER)
         println(
             out,
             "# smf_version=",
             unsafe_string(ccall(smf_version, Cstring, ())),
             " blas=",
             unsafe_string(ccall(smf_blas, Cstring, ())),
+            " threads=",
+            threads,
             " ordering=",
             ordering,
             " scaling=",
@@ -332,6 +352,52 @@ function main()
                     '\t',
                 ),
             )
+            flush(out)
+        end
+    finally
+        isempty(out_path) || close(out)
+    end
+    return nothing
+end
+
+function main()
+    opts = parse_opts()
+    parse_threads(opts["threads"])
+    if get(ENV, "JABR_SMF_WORKER", "") == "1"
+        return run_worker(opts)
+    end
+    out_path = opts["out"]
+    out = isempty(out_path) ? stdout : open(out_path, "w")
+    try
+        println(out, TSV_HEADER)
+        flush(out)
+        julia = Base.julia_cmd()
+        script = abspath(@__FILE__)
+        project = dirname(Base.active_project())
+        for th in parse_threads(opts["threads"])
+            tmp = tempname() * ".tsv"
+            child_args = String["--startup-file=no", "--project=$project", script]
+            for k in sort!(collect(keys(opts)))
+                (k == "threads" || k == "out") && continue
+                push!(child_args, "--$k=$(opts[k])")
+            end
+            push!(child_args, "--threads=$th", "--out=$tmp")
+            cmd = Cmd(vcat(julia.exec, child_args))
+            env = copy(ENV)
+            env["JULIA_NUM_THREADS"] = "1"
+            for key in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "RAYON_NUM_THREADS")
+                env[key] = string(th)
+            end
+            env["JABR_SMF_WORKER"] = "1"
+            run(setenv(cmd, env))
+            try
+                for line in eachline(tmp)
+                    (startswith(line, "engine\t") || isempty(line)) && continue
+                    println(out, line)
+                end
+            finally
+                rm(tmp; force=true)
+            end
             flush(out)
         end
     finally

@@ -6,9 +6,9 @@ Speed of Jabr and every compared library relative to a reference on the same
 case: OpenBLAS for the BLAS-3 kernels (`gemm`, `syrk`, `trsm`), and LAPACK
 (Julia `LinearAlgebra`'s default, the one bundled with OpenBLAS) for the dense
 factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). The **Sparse
-factorizations** suite compares single-thread `Float64` sparse Cholesky, LDLᵀ,
-LU and QR against SuiteSparse (CHOLMOD, UMFPACK and SPQR) on the same matrices,
-alongside MUMPS, Eigen, faer and SMF; see
+factorizations** suite compares `Float64` sparse Cholesky, LDLᵀ, LU and QR
+against SuiteSparse (CHOLMOD, UMFPACK and SPQR) on the same matrices at each
+recorded thread count, alongside MUMPS, Eigen, faer and SMF; see
 [`benchmark/sparse_factorizations/`](https://github.com/mohdibntarek/Jabr/tree/main/benchmark/sparse_factorizations)
 for the protocol and per-matrix tables. Bars to the right of 1× are faster than
 the reference. Pick the suite, thread count, element type
@@ -124,8 +124,9 @@ and the README figures, one per operation (`Float64` only), each showing the
 latest runs of the two most recently recorded machines side by side on a shared
 log scale: `summary-*.svg` for GEMM against OpenBLAS and `cholesky-*.svg` for
 dense Cholesky against LAPACK (both at 4 threads), and `sparse-cholesky-*.svg`
-for sparse Cholesky against SuiteSparse (single-threaded, for the two most
-recently recorded machines with sparse results). Sparse results live in
+for sparse Cholesky against SuiteSparse (at 1 thread, for the two most recently
+recorded machines with sparse results; multi-thread results are available in
+the chart's thread selector). Sparse results live in
 `benchmark/sparse_factorizations/results/<machine>/`, one directory per machine,
 and are folded in as the sparse suite of the machine named in that directory's
 `run.toml` (which also gives the Jabr `commit` of the sparse timings). Re-running on a machine at a

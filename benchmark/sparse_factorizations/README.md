@@ -1,7 +1,7 @@
 # Sparse direct factorization benchmarks
 
-Reproducible single-thread comparison of Jabr's Julia and native Zig sparse
-factorizations (`Float64` CSC inputs) with SuiteSparse (CHOLMOD/UMFPACK/SPQR),
+Reproducible single- and multi-thread comparison of Jabr's Julia and native Zig
+sparse factorizations (`Float64` CSC inputs) with SuiteSparse (CHOLMOD/UMFPACK/SPQR),
 MUMPS, Eigen, faer and SMF.
 
 ## Protocol
@@ -13,8 +13,11 @@ MUMPS, Eigen, faer and SMF.
   KKT systems, dense SPD matrices and tall/wide least-squares problems.
 - `cases_symmetric.tsv` has 25 symmetric Cholesky/LDLT rows (including a dense
   indefinite matrix) for the SMF comparison.
-- Every engine runs single-threaded, pinned to one CPU with `taskset -c 0` and
-  `JULIA_NUM_THREADS=OPENBLAS_NUM_THREADS=OMP_NUM_THREADS=RAYON_NUM_THREADS=1`.
+- Every engine runs at each requested thread count in its own worker process
+  with `JULIA_NUM_THREADS=OPENBLAS_NUM_THREADS=OMP_NUM_THREADS=RAYON_NUM_THREADS=<threads>`.
+  Pin single-thread runs to one CPU (`taskset -c 0`) and multi-thread runs to
+  distinct physical cores (for example `taskset -c 0,2,4,6` for 4 threads).
+  Engines with only a single-threaded path are recorded at 1 thread.
 - One factorization is verified by solving a right-hand side and checking
   `||A x - b|| / ||b||` (least-squares residual for tall QR). Then 2 untimed
   warmups and 5 timed fresh factorizations are run; the median and minimum are
@@ -29,25 +32,22 @@ All commands are from the repository root; build `libjabr` first with
 `zig build lib -Dtypes=all` in `native/`.
 
 ```sh
-# Jabr pure-Julia sparse factorizations
-taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  julia +1.12.6 --startup-file=no --project=. \
-  benchmark/sparse_factorizations/bench.jl --engine=jabr \
+# Jabr pure-Julia sparse factorizations at 1 and 4 threads
+taskset -c 0,2,4,6 julia +1.12.6 --startup-file=no --project=. \
+  benchmark/sparse_factorizations/bench.jl --engine=jabr --threads=1,4 \
   --cases=benchmark/sparse_factorizations/cases.tsv \
   --out=benchmark/sparse_factorizations/results/<machine>/julia_auto.tsv
 
-# Native libjabr C ABI sparse factorizations
-taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  JABR_LIB=$PWD/native/zig-out/lib/libjabr.so \
+# Native libjabr C ABI sparse factorizations (single-threaded)
+taskset -c 0 env JABR_LIB=$PWD/native/zig-out/lib/libjabr.so \
   julia +1.12.6 --startup-file=no --project=. \
-  benchmark/sparse_factorizations/bench.jl --engine=zig \
+  benchmark/sparse_factorizations/bench.jl --engine=zig --threads=1 \
   --cases=benchmark/sparse_factorizations/cases.tsv \
   --out=benchmark/sparse_factorizations/results/<machine>/zig_auto.tsv
 
-# SuiteSparse via Julia SparseArrays (CHOLMOD/UMFPACK/SPQR)
-taskset -c 0 env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  julia +1.12.6 --startup-file=no --project=. \
-  benchmark/sparse_factorizations/bench.jl --engine=suitesparse \
+# SuiteSparse via Julia SparseArrays (CHOLMOD/UMFPACK/SPQR) at 1 and 4 threads
+taskset -c 0,2,4,6 julia +1.12.6 --startup-file=no --project=. \
+  benchmark/sparse_factorizations/bench.jl --engine=suitesparse --threads=1,4 \
   --cases=benchmark/sparse_factorizations/cases.tsv \
   --out=benchmark/sparse_factorizations/results/<machine>/suitesparse.tsv
 ```
@@ -61,10 +61,9 @@ also knows the platform library name).
 (`smf/smf_c.h`). Compile it against the SMF headers and library, then run:
 
 ```sh
-SMF_WRAP=/path/to/libsmf_wrap.so taskset -c 0 \
-  env JULIA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+SMF_WRAP=/path/to/libsmf_wrap.so taskset -c 0,2,4,6 \
   julia +1.12.6 --startup-file=no --project=. \
-  benchmark/sparse_factorizations/bench_smf.jl \
+  benchmark/sparse_factorizations/bench_smf.jl --threads=1,4 \
   --cases=benchmark/sparse_factorizations/cases_symmetric.tsv \
   --out=benchmark/sparse_factorizations/results/<machine>/smf_symmetric.tsv
 ```
@@ -81,17 +80,19 @@ cc -O2 -fPIC -shared -I"$SMF_INCLUDE" \
 
 ```sh
 FAER_BENCH=/path/to/faer-bench python3 benchmark/sparse_factorizations/external_bench.py \
-  --engine=faer --cases=benchmark/sparse_factorizations/cases.tsv \
+  --engine=faer --threads=1,4 --cases=benchmark/sparse_factorizations/cases.tsv \
   --out=benchmark/sparse_factorizations/results/<machine>/faer.tsv
 
 EIGEN_BENCH=/path/to/eigen-bench python3 benchmark/sparse_factorizations/external_bench.py \
-  --engine=eigen --cases=benchmark/sparse_factorizations/cases.tsv \
+  --engine=eigen --threads=1 --cases=benchmark/sparse_factorizations/cases.tsv \
   --out=benchmark/sparse_factorizations/results/<machine>/eigen.tsv
 ```
 
 The binaries are black-box drivers built against the public faer 0.24.4 and
 Eigen 3.4 sparse APIs; they accept `--family`, `--N`, `--factor`, `--threads`,
-`--reps` and `--samples` and report the median factorization time.
+`--reps` and `--samples` and report the median factorization time. If
+`--threads` requests a count a driver does not support, unsupported rows are
+recorded with a `status` explaining why.
 
 ### MUMPS
 

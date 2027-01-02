@@ -86,15 +86,16 @@ each other language owns its package directory. See
 <a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmark/compare/results/sparse-cholesky-dark.svg">
-  <img alt="Geometric-mean Float64 sparse Cholesky speed of Jabr and other libraries relative to SuiteSparse CHOLMOD, single-threaded" src="benchmark/compare/results/sparse-cholesky-light.svg">
+  <img alt="Geometric-mean Float64 sparse Cholesky speed of Jabr and other libraries relative to SuiteSparse CHOLMOD at 1 thread, on the two most recently benchmarked machines side by side" src="benchmark/compare/results/sparse-cholesky-light.svg">
 </picture>
 </a>
 
 One figure per operation: `Float64` GEMM relative to OpenBLAS and dense
 Cholesky relative to LAPACK (both at 4 threads), shown for the latest runs of
 the two most recently benchmarked machines side by side on a shared scale, and
-sparse Cholesky relative to SuiteSparse's CHOLMOD (single-threaded, the only
-recorded sparse setting) for the machine with sparse results. Each panel names
+sparse Cholesky relative to SuiteSparse's CHOLMOD (at 1 thread, with multi-thread
+results available in the interactive chart) for the two most recently benchmarked
+machines with sparse results. Each panel names
 the machine and the Jabr commit. Click any figure for the interactive
 per-kernel breakdown (including SYRK, TRSM, dense factorizations and sparse
 Cholesky, LDLᵀ, LU and QR) with every recorded machine, or see
