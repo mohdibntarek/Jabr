@@ -5287,7 +5287,7 @@ end
     end
     return ok
 end
-@inline _f_symcc_alleq(a::NTuple{N,R}, b::NTuple{N,R}) where {N,R} =
+@inline _f_symcc_alleq(a::NTuple{N,Any}, b::NTuple{N,Any}) where {N} =
     reduce(&, ntuple(q -> (a[q] == b[q]) | (isnan(a[q]) & isnan(b[q])), Val(N)))
 
 # Checks whether the n x n matrix A (`_f_symcc_ok`) is Hermitian (`herm`) or
