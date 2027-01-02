@@ -50,6 +50,11 @@ jobs:
       - name: Check docs
         run: julia --startup-file=no scripts/check_docs.jl
       - name: Build docs
+        # Umami analytics on the published main site only (not PR previews).
+        # The ID is the public website ID shared with mohdibntarek.github.io;
+        # Jabr pages appear under /Jabr/ paths there.
+        env:
+          JABR_UMAMI_ID: ${{ github.event_name != 'pull_request' && '83603249-8763-4c0b-a83b-bf4adae042e8' || '' }}
         run: julia --startup-file=no scripts/build_docs.jl
       - name: Upload site
         uses: actions/upload-artifact@v4
