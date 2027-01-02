@@ -25,7 +25,13 @@
 # memory the way faer does through Rust's drop and malloc reuse, instead of
 # paying first-touch page faults on fresh output arrays every repetition.
 # Each timed call directly follows an untimed call, so caches and thread
-# pools are warm after the collection.
+# pools are warm after the collection. Every worker (faer included) runs with
+# glibc's mmap threshold raised to its 32 MiB maximum and trimming off
+# (GLIBC_TUNABLES, see `MALLOC_TUNABLES`): otherwise glibc hands freed large
+# blocks straight back to the kernel and each repetition's output (8 MiB for
+# a Float64 n = 1024 factor) page-faults in again, which cost Julia-hosted
+# candidates 1.5 ms or more at that size and made memory reuse depend on the
+# allocator rather than the kernel being timed.
 #
 # Usage:
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl
@@ -305,10 +311,18 @@ function faer_binary()
     return bin
 end
 
+# Keep freed large blocks in the malloc heap (see the header): the largest
+# mmap threshold glibc accepts on 64-bit targets, and no trimming.
+const MALLOC_TUNABLES = "glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=4294967296"
+
 function run_worker(candidate, threads_list, types, sizes, reps)
     args = `--threads=$(join(threads_list, ",")) --types=$(join(string.(types), ",")) --sizes=$(join(sizes, ",")) --reps=$reps`
     cmd = if candidate == "faer"
-        addenv(`$(faer_binary()) $args`, "RAYON_NUM_THREADS" => string(maximum(threads_list)))
+        addenv(
+            `$(faer_binary()) $args`,
+            "RAYON_NUM_THREADS" => string(maximum(threads_list)),
+            "GLIBC_TUNABLES" => MALLOC_TUNABLES,
+        )
     else
         # MKL and RecursiveFactorization live in the benchmark-only environment.
         proj = candidate in ("mkl", "recfact") ? COMPARE_DIR : PKG_DIR
@@ -316,6 +330,7 @@ function run_worker(candidate, threads_list, types, sizes, reps)
         addenv(
             `$(Base.julia_cmd()) --startup-file=no --project=$proj $(@__FILE__) --worker=$candidate $args`,
             "JULIA_NUM_THREADS" => jt,
+            "GLIBC_TUNABLES" => MALLOC_TUNABLES,
             # Start-up default only; workers set the count per group.
             "MKL_NUM_THREADS" => string(maximum(threads_list)),
         )

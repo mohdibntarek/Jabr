@@ -1218,33 +1218,70 @@ fn luLaswpCols(
     luLaswpRange(T, p, ld, ipiv, c1, c2, k1, k2);
 }
 
-fn copyMatrixInput(comptime T: type, p: [*]T, ld: usize, a: jabr.Blas3(T).MatRef) void {
-    const m = a.rows;
+/// Copies the general input `a` into the column-major `p` (columns split
+/// over the pool for large inputs; a plain copy, so the same bits).
+fn copyMatrixInput(comptime T: type, ws: *jabr.Blas3(T).Workspace, threads: usize, p: [*]T, ld: usize, a: jabr.Blas3(T).MatRef) void {
+    const J = CopyMatJob(T);
+    var job = J{ .p = p, .ld = ld, .a = a };
     const n = a.cols;
-    if (a.layout == .col_major) {
-        var j: usize = 0;
-        while (j < n) : (j += 1) {
-            const src = a.ptr + j * a.ld;
-            const dst = p + j * ld;
-            var i: usize = 0;
-            while (i < m) : (i += 1) dst[i] = src[i];
+    const nblk = (n + 31) / 32;
+    // An input overlapping the output keeps the serial forward order.
+    const span_a = colMajorSpan(if (a.layout == .col_major) a.rows else a.cols, if (a.layout == .col_major) n else a.rows, a.ld);
+    const lo_a = @intFromPtr(a.ptr);
+    const lo_p = @intFromPtr(p);
+    const overlap = n > 0 and a.rows > 0 and lo_a < lo_p + colMajorSpan(a.rows, n, ld) * @sizeOf(T) and lo_p < lo_a + span_a * @sizeOf(T);
+    job.overlap = overlap;
+    const nw = @min(@min(threads, ws.max_threads), @min(nblk, 16));
+    if (overlap or nw < 2 or a.rows * n < sym_inplace_serial) return job.part(0, n);
+    for (0..nw + 1) |k| job.bnd[k] = if (k == nw) n else symColBound(n, k, nw, false, true) / 32 * 32;
+    ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+}
+
+fn CopyMatJob(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        p: [*]T,
+        ld: usize,
+        a: jabr.Blas3(T).MatRef,
+        overlap: bool = false,
+        bnd: [17]usize = undefined,
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *const Self = @ptrCast(@alignCast(ctx));
+            self.part(self.bnd[worker], self.bnd[worker + 1]);
         }
-        return;
-    }
-    const B: usize = 32;
-    var ri0: usize = 0;
-    while (ri0 < m) : (ri0 += B) {
-        const ri1 = @min(m, ri0 + B);
-        var j0: usize = 0;
-        while (j0 < n) : (j0 += B) {
-            const j1 = @min(n, j0 + B);
-            var j = j0;
-            while (j < j1) : (j += 1) {
-                var i = ri0;
-                while (i < ri1) : (i += 1) p[i + j * ld] = a.ptr[i * a.ld + j];
+
+        fn part(self: *const Self, jlo: usize, jhi: usize) void {
+            const a = self.a;
+            const p = self.p;
+            const ld = self.ld;
+            const m = a.rows;
+            if (a.layout == .col_major) {
+                var j: usize = jlo;
+                while (j < jhi) : (j += 1) {
+                    const src = a.ptr + j * a.ld;
+                    const dst = p + j * ld;
+                    if (self.overlap) std.mem.copyForwards(T, dst[0..m], src[0..m]) else @memcpy(dst[0..m], src[0..m]);
+                }
+                return;
+            }
+            const B: usize = 32;
+            var ri0: usize = 0;
+            while (ri0 < m) : (ri0 += B) {
+                const ri1 = @min(m, ri0 + B);
+                var j0: usize = jlo;
+                while (j0 < jhi) : (j0 += B) {
+                    const j1 = @min(jhi, j0 + B);
+                    var j = j0;
+                    while (j < j1) : (j += 1) {
+                        var i = ri0;
+                        while (i < ri1) : (i += 1) p[i + j * ld] = a.ptr[i * a.ld + j];
+                    }
+                }
             }
         }
-    }
+    };
 }
 
 fn luPivotColReal(comptime T: type, colj: [*]const T, row0: usize, row_end: usize) usize {
@@ -1487,7 +1524,7 @@ pub fn luFactor(
     const ld = out.ld;
     const p = out.ptr;
     if (!(a.layout == .col_major and a.ptr == p and a.ld == ld)) {
-        copyMatrixInput(T, p, ld, a);
+        copyMatrixInput(T, ws, threads, p, ld, a);
     }
     if (m == 0 or n == 0) {
         var idx: usize = 0;
@@ -2612,7 +2649,7 @@ pub fn qrFactor(
     const ld = out.ld;
     const p = out.ptr;
     if (!(a.layout == .col_major and a.ptr == p and a.ld == ld)) {
-        copyMatrixInput(T, p, ld, a);
+        copyMatrixInput(T, ws, threads, p, ld, a);
     }
     if (pivot) {
         try qrPivotedFast(T, ws, p, ld, m, n, tau, piv, base, threads);
@@ -3081,11 +3118,30 @@ fn readSymInput(
     }
     const acol = a.layout == .col_major;
     const contiguous = (upper and !acol) or ((!upper) and acol);
-    if (contiguous) {
-        copySymContig(T, a.ptr, a.ld, lp, ldL, n, herm, conj_off, zero_upper);
-    } else {
-        copySymStrided(T, a.ptr, a.ld, lp, ldL, n, herm, conj_off, zero_upper);
+    const J = SymCopyJob(T);
+    var job = J{ .ap = a.ptr, .ldP = a.ld, .lp = lp, .ldL = ldL, .n = n, .herm = herm, .conj_off = conj_off, .contiguous = contiguous, .zero_upper = zero_upper };
+    const nblk = (n + sym_copy_block - 1) / sym_copy_block;
+    const nw = @min(@min(threads, ws.max_threads), @min(nblk, 16));
+    if (nw < 2 or n * (n + 1) / 2 < sym_inplace_serial) return job.part(0, n);
+    // Equal areas: with the zeroing every column writes n entries, without
+    // it column j copies n - j.
+    for (0..nw + 1) |k| {
+        const c = symColBound(n, k, nw, false, zero_upper);
+        job.bnd[k] = if (k == nw) n else @min(n, c / sym_copy_block * sym_copy_block);
     }
+    ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+}
+
+/// Column boundary `k` of `nw` splitting n columns into equal work: per
+/// column work growing (`grow`) or shrinking linearly with the column index,
+/// or constant (`flat`).
+fn symColBound(n: usize, k: usize, nw: usize, grow: bool, flat: bool) usize {
+    if (k == 0) return 0;
+    if (k >= nw) return n;
+    const r = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(nw));
+    const f = if (flat) r else if (grow) @sqrt(r) else 1 - @sqrt(1 - r);
+    const c: usize = @intFromFloat(@as(f64, @floatFromInt(n)) * f);
+    return @min(n, c);
 }
 
 /// In-place `readSymInput`: mirrors the stored upper triangle into the
@@ -3110,12 +3166,7 @@ fn SymInPlaceJob(comptime T: type) type {
         /// Column boundary `k` of `nw` for per-column work growing (`grow`)
         /// or shrinking linearly with the column index: equal triangle areas.
         fn bound(n: usize, k: usize, nw: usize, grow: bool) usize {
-            if (k == 0) return 0;
-            if (k >= nw) return n;
-            const r = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(nw));
-            const f = if (grow) @sqrt(r) else 1 - @sqrt(1 - r);
-            const c: usize = @intFromFloat(@as(f64, @floatFromInt(n)) * f);
-            return @min(n, c);
+            return symColBound(n, k, nw, grow, false);
         }
 
         fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
@@ -3195,11 +3246,13 @@ fn copySymContig(
     herm: bool,
     conj_off: bool,
     comptime zero_upper: bool,
+    jlo: usize,
+    jhi: usize,
 ) void {
     const ops = FactorOps(T);
     const fast = T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64;
-    var j: usize = 0;
-    while (j < n) : (j += 1) {
+    var j: usize = jlo;
+    while (j < jhi) : (j += 1) {
         const src = ap + j * (ldP + 1);
         const dst_col = lp + j * ldL;
         if (zero_upper) @memset(dst_col[0..j], ops.zero());
@@ -3231,6 +3284,8 @@ fn copySymStrided(
     herm: bool,
     conj_off: bool,
     comptime zero_upper: bool,
+    jlo: usize,
+    jhi: usize,
 ) void {
     const ops = FactorOps(T);
     const fast = T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64;
@@ -3238,9 +3293,9 @@ fn copySymStrided(
     if (fast) {
         var tmp: [B * B]T = undefined;
         const ptmp: [*]T = &tmp;
-        var j0: usize = 0;
-        while (j0 < n) : (j0 += B) {
-            const j1 = @min(n, j0 + B);
+        var j0: usize = jlo;
+        while (j0 < jhi) : (j0 += B) {
+            const j1 = @min(jhi, j0 + B);
             var ri0: usize = j0;
             while (ri0 < n) : (ri0 += B) {
                 const ri1 = @min(n, ri0 + B);
@@ -3270,9 +3325,9 @@ fn copySymStrided(
             }
         }
     } else {
-        var j0: usize = 0;
-        while (j0 < n) : (j0 += B) {
-            const j1 = @min(n, j0 + B);
+        var j0: usize = jlo;
+        while (j0 < jhi) : (j0 += B) {
+            const j1 = @min(jhi, j0 + B);
             var bi0: usize = j0;
             while (bi0 < n) : (bi0 += B) {
                 const bi1 = @min(n, bi0 + B);
@@ -3297,12 +3352,252 @@ fn copySymStrided(
         }
     }
     if (zero_upper) {
-        var j: usize = 0;
-        while (j < n) : (j += 1) {
+        var j: usize = jlo;
+        while (j < jhi) : (j += 1) {
             @memset(lp[j * ldL .. j * ldL + j], ops.zero());
         }
     }
 }
+
+/// Column-range share of a non-aliased `readSymInput` copy.
+fn SymCopyJob(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        ap: [*]const T,
+        ldP: usize,
+        lp: [*]T,
+        ldL: usize,
+        n: usize,
+        herm: bool,
+        conj_off: bool,
+        contiguous: bool,
+        zero_upper: bool,
+        /// Share boundaries (multiples of `sym_copy_block`, last = n).
+        bnd: [17]usize = undefined,
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *const Self = @ptrCast(@alignCast(ctx));
+            self.part(self.bnd[worker], self.bnd[worker + 1]);
+        }
+
+        fn part(self: *const Self, jlo: usize, jhi: usize) void {
+            if (jlo >= jhi) return;
+            if (self.zero_upper) {
+                if (self.contiguous) copySymContig(T, self.ap, self.ldP, self.lp, self.ldL, self.n, self.herm, self.conj_off, true, jlo, jhi) else copySymStrided(T, self.ap, self.ldP, self.lp, self.ldL, self.n, self.herm, self.conj_off, true, jlo, jhi);
+            } else {
+                if (self.contiguous) copySymContig(T, self.ap, self.ldP, self.lp, self.ldL, self.n, self.herm, self.conj_off, false, jlo, jhi) else copySymStrided(T, self.ap, self.ldP, self.lp, self.ldL, self.n, self.herm, self.conj_off, false, jlo, jhi);
+            }
+        }
+    };
+}
+
+/// Moves the columns of the column-major m x n matrix at `p` (leading
+/// dimension `ld >= m`) in place to leading dimension m, e.g. to make a
+/// factor computed in padded storage tight. Large matrices split the columns
+/// over up to `threads` workers: the few columns of each share whose source
+/// a later share's destinations overlap are staged first (one pool run),
+/// then every share moves its columns left to right (a second run).
+pub fn compactColumns(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, m: usize, n: usize, ld: usize, threads: usize) jabr.Error!void {
+    try checkThreads(T, ws, threads);
+    if (ld < m) return error.InvalidArgument;
+    if (ld == m or n < 2 or m == 0) return;
+    const nw = @min(@min(threads, ws.max_threads), @min(n / 32, 16));
+    if (nw < 2 or m * n < sym_inplace_serial) {
+        var j: usize = 1;
+        while (j < n) : (j += 1) std.mem.copyForwards(T, p[j * m ..][0..m], p[j * ld ..][0..m]);
+        return;
+    }
+    const J = CompactJob(T);
+    var job = J{ .p = p, .m = m, .ld = ld };
+    job.c[0] = 1;
+    for (1..nw) |k| job.c[k] = 1 + (n - 1) * k / nw;
+    job.c[nw] = n;
+    // Share k stages columns [s[k], c[k+1]): those whose source reaches past
+    // the next share's first destination.
+    var total: usize = 0;
+    for (0..nw) |k| {
+        const c1 = job.c[k + 1];
+        var sk = c1;
+        if (k + 1 < nw) {
+            const lim = c1 * m; // first destination element of share k+1
+            sk = @min(c1, @max(job.c[k], (lim - m) / ld + 1));
+        }
+        job.s[k] = sk;
+        job.off[k] = total;
+        total += (c1 - sk) * m;
+    }
+    const tmp = try ws.allocator.alloc(T, @max(total, 1));
+    defer ws.allocator.free(tmp);
+    job.tmp = tmp.ptr;
+    job.phase = 0;
+    ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+    job.phase = 1;
+    ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+}
+
+fn CompactJob(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        p: [*]T,
+        m: usize,
+        ld: usize,
+        tmp: [*]T = undefined,
+        phase: u1 = 0,
+        c: [17]usize = undefined,
+        s: [16]usize = undefined,
+        off: [16]usize = undefined,
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *const Self = @ptrCast(@alignCast(ctx));
+            const m = self.m;
+            const c0 = self.c[worker];
+            const c1 = self.c[worker + 1];
+            const sk = self.s[worker];
+            const t = self.tmp + self.off[worker];
+            if (self.phase == 0) {
+                var j = sk;
+                while (j < c1) : (j += 1) @memcpy(t[(j - sk) * m ..][0..m], self.p[j * self.ld ..][0..m]);
+                return;
+            }
+            var j = c0;
+            while (j < sk) : (j += 1) std.mem.copyForwards(T, self.p[j * m ..][0..m], self.p[j * self.ld ..][0..m]);
+            while (j < c1) : (j += 1) @memcpy(self.p[j * m ..][0..m], t[(j - sk) * m ..][0..m]);
+        }
+    };
+}
+
+/// Result of `symmetryCheck`.
+pub const Symmetry = struct { herm: bool, sym: bool };
+
+/// Whether the square `a` is Hermitian (`herm`) and whether it is symmetric
+/// (`sym`) by value: every strictly lower entry equals the conjugated
+/// (`herm`) or plain (`sym`) mirrored entry, a NaN matching a NaN, and for
+/// `herm` of a complex matrix every diagonal entry is real or NaN. For real
+/// matrices both answers agree. The layout does not matter (a transpose is
+/// Hermitian or symmetric exactly when the matrix is). Columns are checked
+/// on up to `threads` workers, which stop early once both answers are no.
+/// With `out` (column-major n x n, not overlapping `a`), the same pass also
+/// copies the diagonal and strict lower triangle of `a` read column-major
+/// into it (complete when either answer is yes; the strict upper triangle
+/// of `out` is not written), so a factorization can then run in place.
+pub fn symmetryCheck(comptime T: type, ws: *jabr.Blas3(T).Workspace, a: jabr.Blas3(T).MatRef, out: ?jabr.Blas3(T).MatMut, threads: usize) jabr.Error!Symmetry {
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    if (a.rows != a.cols) return error.DimensionMismatch;
+    const n = a.rows;
+    const J = SymCheckJob(T);
+    var job = J{ .p = a.ptr, .ld = a.ld, .n = n };
+    if (out) |o| {
+        if (o.layout != .col_major or o.rows != n or o.cols != n or o.ld < @max(n, 1)) return error.InvalidArgument;
+        if (n > 0) {
+            const a0 = @intFromPtr(a.ptr);
+            const a1 = a0 + colMajorSpan(n, n, a.ld) * @sizeOf(T);
+            const o0 = @intFromPtr(o.ptr);
+            const o1 = o0 + colMajorSpan(n, n, o.ld) * @sizeOf(T);
+            if (a0 < o1 and o0 < a1) return error.InvalidArgument;
+        }
+        job.out = o.ptr;
+        job.ldo = o.ld;
+    }
+    const nw = @min(@min(threads, ws.max_threads), @min(@max(n / 64, 1), 16));
+    if (nw < 2 or n * (n - 1) / 2 < sym_inplace_serial) {
+        job.part(0, n);
+    } else {
+        for (0..nw + 1) |k| job.bnd[k] = if (k == nw) n else symColBound(n, k, nw, false, false) / 32 * 32;
+        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = J.run }, nw);
+    }
+    return .{ .herm = job.herm.load(.acquire), .sym = job.sym.load(.acquire) };
+}
+
+fn SymCheckJob(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        const cplx = @typeInfo(T) != .float;
+        p: [*]const T,
+        ld: usize,
+        n: usize,
+        out: ?[*]T = null,
+        ldo: usize = 0,
+        herm: std.atomic.Value(bool) = .init(true),
+        sym: std.atomic.Value(bool) = .init(true),
+        bnd: [17]usize = undefined,
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const self: *Self = @ptrCast(@alignCast(@constCast(ctx)));
+            self.part(self.bnd[worker], self.bnd[worker + 1]);
+        }
+
+        inline fn isNan(x: T) bool {
+            if (comptime cplx) return std.math.isNan(x.re) or std.math.isNan(x.im);
+            return std.math.isNan(x);
+        }
+
+        inline fn same(x: T, y: T) bool {
+            if (comptime cplx) return (x.re == y.re and x.im == y.im) or (isNan(x) and isNan(y));
+            return x == y or (isNan(x) and isNan(y));
+        }
+
+        /// Block-column range [jlo, jhi) (block edges at multiples of
+        /// `blk`): each lower block is compared with its mirrored upper
+        /// block while both sit in L1, instead of walking rows of A.
+        fn part(self: *Self, jlo: usize, jhi: usize) void {
+            const blk: usize = 32;
+            const n = self.n;
+            const ld = self.ld;
+            const p = self.p;
+            var herm = self.herm.load(.monotonic);
+            var sym = self.sym.load(.monotonic);
+            var jb = jlo;
+            while (jb < jhi and (herm or sym)) : (jb += blk) {
+                const je = @min(jhi, jb + blk);
+                if (comptime cplx) {
+                    var j = jb;
+                    while (j < je) : (j += 1) {
+                        const d = p[j + j * ld];
+                        if (!(d.im == 0 or isNan(d))) herm = false;
+                    }
+                }
+                if (self.out) |o| {
+                    var j = jb;
+                    while (j < je) : (j += 1) o[j + j * self.ldo] = p[j + j * ld];
+                }
+                var ib = jb;
+                while (ib < n and (herm or sym)) : (ib += blk) {
+                    const ie = @min(n, ib + blk);
+                    var j = jb;
+                    while (j < je) : (j += 1) {
+                        const col = p + j * ld;
+                        var i = @max(ib, j + 1);
+                        while (i < ie) : (i += 1) {
+                            const l = col[i];
+                            const u = p[j + i * ld];
+                            if (self.out) |o| o[i + j * self.ldo] = l;
+                            if (comptime cplx) {
+                                herm = herm and same(l, .{ .re = u.re, .im = -u.im });
+                                sym = sym and same(l, u);
+                            } else {
+                                sym = sym and same(l, u);
+                            }
+                        }
+                    }
+                    if (comptime !cplx) herm = sym;
+                }
+                if (!herm) self.herm.store(false, .monotonic);
+                if (!sym) self.sym.store(false, .monotonic);
+                herm = herm and self.herm.load(.monotonic);
+                sym = sym and self.sym.load(.monotonic);
+            }
+            if (!herm) self.herm.store(false, .release);
+            if (!sym) self.sym.store(false, .release);
+        }
+    };
+}
+
+/// Column share boundaries are multiples of this (the strided copy's block).
+const sym_copy_block: usize = 32;
 
 fn ldasyfLower(
     comptime T: type,
@@ -5017,6 +5312,96 @@ test "dense factorization: tiled threaded cholesky" {
     try checkCholeskyTiled(f32, 530);
     try checkCholeskyTiled(jabr.ComplexF64, 261);
     try checkCholeskyTiled(jabr.ComplexF32, 900);
+}
+
+fn checkSymmetryAndCompact(comptime T: type) !void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const cplx = comptime ops.RealScalar != T;
+    const allocator = testing.allocator;
+    var ws = try B.Workspace.init(allocator, testing.io, 4);
+    defer ws.deinit();
+    const n: usize = 300;
+    const ld = n + 3;
+    const A = try allocator.alloc(T, ld * n);
+    defer allocator.free(A);
+    var s: u64 = 0x9e3779b97f4a7c15;
+    for (0..n) |j| for (j..n) |i| {
+        s = s *% 6364136223846793005 +% 1442695040888963407;
+        const u = @as(f64, @floatFromInt((s >> 33) & 0xffff)) / 65536.0 - 0.5;
+        const im: f64 = if (cplx and i != j) u * 0.5 else 0;
+        A[i + j * ld] = compactTestScalar(T, u, im);
+        A[j + i * ld] = compactTestScalar(T, u, -im);
+    };
+    const ar = B.MatRef{ .ptr = A.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+    for ([_]usize{ 1, 4 }) |th| {
+        var r = try symmetryCheck(T, &ws, ar, null, th);
+        try testing.expect(r.herm and r.sym == !cplx);
+        {
+            // The fused copy of the lower triangle.
+            const O = try allocator.alloc(T, (n + 1) * n);
+            defer allocator.free(O);
+            const om = B.MatMut{ .ptr = O.ptr, .rows = n, .cols = n, .ld = n + 1, .layout = .col_major };
+            r = try symmetryCheck(T, &ws, ar, om, th);
+            try testing.expect(r.herm);
+            for (0..n) |j| for (j..n) |i| try expectScalarEq(T, A[i + j * ld], O[i + j * (n + 1)]);
+            try testing.expectError(error.InvalidArgument, symmetryCheck(T, &ws, ar, B.MatMut{ .ptr = A.ptr, .rows = n, .cols = n, .ld = ld, .layout = .col_major }, th));
+        }
+        // A NaN matches a NaN.
+        const nan = std.math.nan(ops.RealScalar);
+        const keep_a = A[250 + 3 * ld];
+        const keep_b = A[3 + 250 * ld];
+        A[250 + 3 * ld] = compactTestScalar(T, nan, 0);
+        A[3 + 250 * ld] = compactTestScalar(T, nan, 0);
+        r = try symmetryCheck(T, &ws, ar, null, th);
+        try testing.expect(r.herm);
+        // One mismatching entry deep in the lower triangle.
+        A[250 + 3 * ld] = compactTestScalar(T, 2, 0);
+        r = try symmetryCheck(T, &ws, ar, null, th);
+        try testing.expect(!r.herm and !r.sym);
+        A[250 + 3 * ld] = keep_a;
+        A[3 + 250 * ld] = keep_b;
+        if (comptime cplx) {
+            // A non-real diagonal entry is not Hermitian (but symmetric
+            // checks ignore the diagonal).
+            const d = A[7 + 7 * ld];
+            A[7 + 7 * ld].im = 0.25;
+            r = try symmetryCheck(T, &ws, ar, null, th);
+            try testing.expect(!r.herm);
+            A[7 + 7 * ld] = d;
+            // A complex symmetric (non-Hermitian) matrix.
+            for (0..n) |j| for (j + 1..n) |i| {
+                A[j + i * ld] = A[i + j * ld];
+            };
+            r = try symmetryCheck(T, &ws, ar, null, th);
+            try testing.expect(!r.herm and r.sym);
+            for (0..n) |j| for (j + 1..n) |i| {
+                A[j + i * ld] = ops.conj(A[i + j * ld]);
+            };
+        }
+    }
+    // In-place compaction to ld = m, serial and threaded.
+    const m: usize = 290;
+    const cols: usize = 257;
+    for ([_]usize{ 1, 4 }) |th| {
+        for ([_]usize{ m, m + 1, m + 8, m + 40 }) |ldp| {
+            const buf = try allocator.alloc(T, ldp * cols);
+            defer allocator.free(buf);
+            for (0..cols) |j| for (0..m) |i| {
+                buf[i + j * ldp] = compactTestScalar(T, @floatFromInt(i + 1000 * j), 1);
+            };
+            try compactColumns(T, &ws, buf.ptr, m, cols, ldp, th);
+            for (0..cols) |j| for (0..m) |i| {
+                try expectScalarEq(T, compactTestScalar(T, @floatFromInt(i + 1000 * j), 1), buf[i + j * m]);
+            };
+        }
+    }
+}
+
+test "dense factorization: symmetry check and column compaction" {
+    try checkSymmetryAndCompact(f64);
+    try checkSymmetryAndCompact(f32);
+    try checkSymmetryAndCompact(jabr.ComplexF64);
 }
 
 test "dense factorization: cholesky across leaf and vector-width sizes" {

@@ -381,6 +381,25 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
  *     size_t *perm, unsigned char *block2, int upper, int herm, int check,
  *     size_t threads, size_t *info);
  * jabr_status jabr_<t>_ldlt_factor_compact_1b(...);
+ *
+ * Symmetry check of a square matrix by value: `*herm` is set to 1 when every
+ * strictly lower entry equals the conjugate of its mirror and (complex) every
+ * diagonal entry is real, `*sym` to 1 when every strictly lower entry equals
+ * its mirror; a NaN matches a NaN. Real matrices get equal answers. A non-NULL
+ * `out` (column-major, same size, not overlapping `a`) also receives the
+ * diagonal and strict lower triangle of `a` (complete whenever an answer is
+ * 1; its strict upper triangle is left as is), ready for an in-place
+ * factorization.
+ * jabr_status jabr_<t>_symmetry_check(jabr_workspace *ws,
+ *     const jabr_matrix *a, const jabr_matrix *out, size_t threads, int *herm,
+ *     int *sym);
+ *
+ * In-place column compaction: moves the columns of the column-major `a`
+ * (rows x cols, leading dimension ld >= rows) to leading dimension `rows`
+ * within the same buffer, e.g. to make a factor computed in padded storage
+ * tight.
+ * jabr_status jabr_<t>_compact_columns(jabr_workspace *ws,
+ *     const jabr_matrix *a, size_t threads);
  */
 #define JABR_DECLARE_FACTORIZATIONS(t, T)                                                  \
     jabr_status jabr_##t##_cholesky_factor(jabr_workspace *ws, const jabr_matrix *a,       \
@@ -419,7 +438,11 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
     jabr_status jabr_##t##_ldlt_factor_compact_1b(jabr_workspace *ws,                     \
         const jabr_matrix *a, const jabr_matrix *l, T *ddiag, T *dsub, size_t *perm,       \
         unsigned char *block2, int upper, int herm, int check, size_t threads,             \
-        size_t *info);
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_symmetry_check(jabr_workspace *ws, const jabr_matrix *a,       \
+        const jabr_matrix *out, size_t threads, int *herm, int *sym);                      \
+    jabr_status jabr_##t##_compact_columns(jabr_workspace *ws, const jabr_matrix *a,      \
+        size_t threads);
 
 JABR_DECLARE_FACTORIZATIONS(f16, _Float16)
 JABR_DECLARE_FACTORIZATIONS(f32, float)

@@ -440,6 +440,29 @@ fn Api(comptime T: type) type {
             return status(res);
         }
 
+        fn symmetryCheck(ws: ?*anyopaque, a: ?*const Mat, out: ?*const Mat, threads: usize, herm: ?*c_int, sym: ?*c_int) callconv(.c) c_int {
+            const hp = herm orelse return bad;
+            const sp = sym orelse return bad;
+            hp.* = 0;
+            sp.* = 0;
+            const w = handle(ws) orelse return bad;
+            const am = ref(a) orelse return bad;
+            const om: ?B.MatMut = if (out == null) null else (mut(out) orelse return bad);
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            const r = factorizations.symmetryCheck(T, w, am, om, threads) catch |e| return code(e);
+            hp.* = @intFromBool(r.herm);
+            sp.* = @intFromBool(r.sym);
+            return ok;
+        }
+
+        fn compactColumns(ws: ?*anyopaque, a: ?*const Mat, threads: usize) callconv(.c) c_int {
+            const w = handle(ws) orelse return bad;
+            const am = mut(a) orelse return bad;
+            if (am.layout != .col_major) return bad;
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            return status(factorizations.compactColumns(T, w, am.ptr, am.rows, am.cols, am.ld, threads));
+        }
+
         fn LuFactor(comptime base: factorizations.IndexBase) type {
             return struct {
                 fn f(ws: ?*anyopaque, a: ?*const Mat, out: ?*const Mat, piv: ?[*]usize, check: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
@@ -947,6 +970,8 @@ fn Api(comptime T: type) type {
             @export(&triPM(false).f, .{ .name = p ++ "tpmm" });
             @export(&triPM(true).f, .{ .name = p ++ "tpsm" });
             @export(&choleskyFactor, .{ .name = p ++ "cholesky_factor" });
+            @export(&symmetryCheck, .{ .name = p ++ "symmetry_check" });
+            @export(&compactColumns, .{ .name = p ++ "compact_columns" });
             @export(&LuFactor(.zero).f, .{ .name = p ++ "lu_factor_0b" });
             @export(&LuFactor(.one).f, .{ .name = p ++ "lu_factor_1b" });
             @export(&QrFactor(.zero).f, .{ .name = p ++ "qr_factor_0b" });

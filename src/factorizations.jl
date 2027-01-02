@@ -2355,6 +2355,54 @@ function _zig_cholesky_factor!(
     return _factor_status!(st, "cholesky_factor", info[])
 end
 
+# Hermitian / symmetric check of a Zig layout matrix by value on libjabr's
+# pool (no Julia threads): returns `(hermitian, symmetric)`.
+# With `F` (Zig column-major, same size) the same pass copies A's lower
+# triangle and diagonal into F, ready for an in-place factorization.
+function _zig_symmetry(
+    A::Zig.LayoutMatrix{T}, w::Zig.Workspace{T}, threads::Integer, F=nothing
+) where {T}
+    JuliaBlas3._pool_park!()  # spinning Julia workers would slow libjabr's threads
+    tag = _ZIG_FACTOR_TAGS[T]
+    fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_symmetry_check"))
+    h = Ref{Cint}(0)
+    s = Ref{Cint}(0)
+    st = GC.@preserve w A F h s begin
+        da = Ref(_zig_desc(A))
+        df = F === nothing ? C_NULL : Ref(_zig_desc(F::Zig.ColMajorMatrix{T}))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            da::Ref{Zig._Mat},
+            df::Ptr{Zig._Mat},
+            Csize_t(threads)::Csize_t,
+            h::Ref{Cint},
+            s::Ref{Cint},
+        )::Cint
+    end
+    _factor_status!(st, "symmetry_check")
+    return h[] != 0, s[] != 0
+end
+
+# `_tight_factor` for Zig factor storage: libjabr moves the columns on its
+# own pool, so the Zig family does not depend on Julia threads.
+function _zig_tight_factor(
+    F::Zig.ColMajorMatrix{T}, w::Zig.Workspace{T}, threads::Integer
+) where {T}
+    m, n, ld = F.rows, F.cols, F.ld
+    ld == m && return F
+    JuliaBlas3._pool_park!()
+    tag = _ZIG_FACTOR_TAGS[T]
+    fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_compact_columns"))
+    st = GC.@preserve w F begin
+        da = Ref(_zig_desc(F))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, Csize_t(threads)::Csize_t
+        )::Cint
+    end
+    _factor_status!(st, "compact_columns")
+    return Zig.LayoutMatrix{T,ColMajor}(F.mem, F.offset, m, n, m)
+end
+
 function _zig_lu_factor!(
     F::Zig.ColMajorMatrix{T},
     P::AbstractMatrix,
@@ -2409,7 +2457,8 @@ end
 function _zig_factor_source!(
     F::Zig.ColMajorMatrix{T}, A::AbstractMatrix, threads::Integer
 ) where {T}
-    A isa AbstractLayoutMatrix{T,ColMajor} || return A
+    # libjabr copies a Zig layout input into the factor on its own pool.
+    (A isa Zig.LayoutMatrix || !(A isa AbstractLayoutMatrix{T,ColMajor})) && return A
     _copy_matrix!(F, A, threads)
     return F
 end
@@ -2588,9 +2637,10 @@ function cholesky(
     T = eltype(A)
     n = size(A, 1)
     _check_factor_eltype(T, :cholesky)
-    # A plain matrix is checked for Hermitian symmetry in the same threaded
-    # pass that copies its lower triangle into the factor (`_f_sym_check_copy!`);
-    # libjabr then factors that copy in place (input aliased to the output).
+    # A plain matrix is checked for Hermitian symmetry: for the Julia family
+    # in the same threaded pass that copies its lower triangle into the
+    # factor (`_f_sym_check_copy!`), for the Zig family by libjabr on its own
+    # pool (`_zig_symmetry`), whose factorization then copies the input.
     fused = _f_symcc_ok(A)
     if fused
         upper = _parse_uplo(uplo) === :U
@@ -2609,18 +2659,18 @@ function cholesky(
     F = _dense_factor_alloc_like(A, T, n, n)
     if _is_zig_dense(A)
         Fz = F::Zig.ColMajorMatrix{T}
+        w = _dense_factor_workspace(A, T, ws, threads)
         if fused
-            # libjabr zeroes the strict upper triangle of an aliased input
-            # itself, so the copy skips it (less memory traffic).
-            hok = _f_sym_check_copy!(Fz, A, upper, true, threads, false)
-            hok || _throw_dense_not_sym(A, :cholesky)
+            # One pass on libjabr's pool checks the symmetry and copies the
+            # lower triangle into the factor, which is then factored in place
+            # (libjabr zeroes the strict upper triangle itself).
+            _zig_symmetry(A, w, threads, Fz)[1] || _throw_dense_not_sym(A, :cholesky)
             P = Fz
             upper = false
         end
-        w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
         info = _chol_check_finite(Fz, info, check)
-        return CholeskyFactor(_tight_factor(Fz, threads), info)
+        return CholeskyFactor(_zig_tight_factor(Fz, w, threads), info)
     else
         if fused
             hok = _f_sym_check_copy!(F, A, upper, true, threads, true)
@@ -2716,7 +2766,16 @@ function ldlt(
     n = size(A, 1)
     _check_factor_eltype(T, :ldlt)
     L = _dense_factor_alloc_like(A, T, n, n)
-    if _f_symcc_ok(A)
+    if _f_symcc_ok(A) && _is_zig_dense(A)
+        # libjabr checks the symmetry on its own pool and the kernel reads A
+        # non-aliased (copying it on that pool too). Triangles that are
+        # equal by value make the contiguous lower one as good as the upper.
+        hok, sok = _zig_symmetry(A, _dense_factor_workspace(A, T, ws, threads), threads, L)
+        (hok || (T <: Complex && sok)) || _throw_dense_not_sym(A, :ldlt)
+        herm = hok
+        P = L
+        upper = false
+    elseif _f_symcc_ok(A)
         # One threaded pass checks symmetry and copies the lower triangle
         # with Hermitian conventions into L, which both families then factor
         # in place; a complex symmetric (non-Hermitian) matrix is copied
@@ -2755,7 +2814,7 @@ function ldlt(
             _ldlt_compact_from_dense!(Ddiag, Dsub, Dz, block2)
         end
         return LDLTFactor(
-            _tight_factor(Lz, threads), Ddiag, Dsub, p, block2, info, :L, herm, pivot
+            _zig_tight_factor(Lz, w, threads), Ddiag, Dsub, p, block2, info, :L, herm, pivot
         )
     else
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2850,7 +2909,7 @@ function lu(
         info = _zig_lu_factor!(
             Fz, _zig_factor_source!(Fz, A, threads), p, ipiv, check, w, threads
         )
-        return LUFactor(_tight_factor(Fz, threads), p, ipiv, m, n, info)
+        return LUFactor(_zig_tight_factor(Fz, w, threads), p, ipiv, m, n, info)
     else
         _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2923,7 +2982,9 @@ function qr(
         info = _zig_qr_factor!(
             Fz, _zig_factor_source!(Fz, A, threads), tau, p, pivoted, w, threads
         )
-        return QRFactor(_tight_factor(Fz, threads), tau, p, m, n, full, pivoted, info)
+        return QRFactor(
+            _zig_tight_factor(Fz, w, threads), tau, p, m, n, full, pivoted, info
+        )
     else
         _copy_matrix!(F, A, threads)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -3066,6 +3127,7 @@ function _qr_factor_inplace(At::AbstractMatrix{T}; threads::Integer, ws=nothing)
         # The native kernel accepts aliased input/output descriptors and skips
         # the redundant copy when the pointers match.
         info = _zig_qr_factor!(At, At, tau, p, false, w, threads)
+        return QRFactor(_zig_tight_factor(At, w, threads), tau, p, m, n, false, false, info)
     else
         info = _jl_qr_blocked!(At, tau, p, threads, w)
     end
@@ -3074,6 +3136,20 @@ end
 
 function lq(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)
     _check_factor_eltype(eltype(A), :lq)
+    T = eltype(A)
+    if A isa Zig.ColMajorMatrix && (T === Float64 || T === Float32)
+        # Real Zig input: Aᵀ is the same memory read row-major, so libjabr's
+        # QR copies it into the factor itself (on its own pool).
+        m, n = size(A)
+        At = _dense_factor_alloc_like(A, T, n, m)::Zig.ColMajorMatrix{T}
+        Av = Zig.LayoutMatrix{T,RowMajor}(A.mem, A.offset, n, m, A.ld)
+        tau = zeros(T, min(m, n))
+        p = collect(1:m)
+        w = _dense_factor_workspace(At, T, ws, threads)
+        info = _zig_qr_factor!(At, Av, tau, p, false, w, threads)
+        Fqr = QRFactor(_zig_tight_factor(At, w, threads), tau, p, n, m, false, false, info)
+        return LQFactor(Fqr, m, n)
+    end
     At = _dense_adjoint_copy(A, threads)
     Fqr = _qr_factor_inplace(At; threads=threads, ws=ws)
     return LQFactor(Fqr, size(A, 1), size(A, 2))
