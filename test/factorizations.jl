@@ -68,7 +68,9 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
 @testset "Cholesky ($fam)" for fam in FAMILIES
     for T in (Float64, Float32, ComplexF64, ComplexF32)
         tol = fact_tol(T)
-        for n in (1, 2, 5, 70)
+        # 64 is one whole row-batch leaf; 70 and 150 recurse onto leaves
+        # with partial SIMD vectors.
+        for n in (1, 2, 5, 64, 70, 150)
             B = fact_data(T, n, n, 1.0)
             A = B * B' + T(n) * eye_like(T, n)
             b = rhs(fam, fact_data(T, n, 1, 2.0)[:])
@@ -126,6 +128,21 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
         A = B * B' + T(4) * eye_like(T, 4)
         Fh = Jabr.cholesky(hermitian(A))
         @test isapprox(Matrix(Fh), A; rtol=tol * 100, atol=tol * 100)
+    end
+    # The fused symmetry check + copy compares whole 8x8 tiles with vectors:
+    # a mismatch or a mirrored NaN pair inside such a tile.
+    for T in (Float64, Float32, ComplexF64, ComplexF32)
+        n = 40
+        B = fact_data(T, n, n, 1.0)
+        A = B * B' + T(n) * eye_like(T, n)
+        Ab = copy(A)
+        Ab[29, 3] += T <: Complex ? T(0, 1e-3) : T(1e-3)
+        @test_throws ArgumentError Jabr.cholesky(wrap(fam, Ab))
+        @test Matrix(Jabr.cholesky(wrap(fam, A); uplo=:L).L) ==
+            Matrix(Jabr.cholesky(wrap(fam, A); uplo=:U).L)
+        An = copy(A)
+        An[29, 3] = An[3, 29] = T(NaN)
+        @test !Jabr.issuccess(Jabr.cholesky(wrap(fam, An); check=false))
     end
     if fam === Julia
         T = BigFloat

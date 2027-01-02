@@ -5790,9 +5790,34 @@ end
 # identical across partitions. Otherwise MR rows.
 @inline _bpack_row_unit(::Type{T}) where {T} = _HAS_AVX512[] ? lcm(_mr(T), 8) : _mr(T)
 
-# Row-major (non-transposed) A: every `_gemm_bpack_direct_a!` caller
-# requires `!ctx.atr`.
-@inline _bpack_ap(ctx::_GemmCtx, row::Int, pc::Int) = _padd(ctx.a, row * ctx.lda + pc)
+# Start of the A rows `row...` at depth `pc`: row-major A (`!ctx.atr`) or a
+# transposed (column-major) A, which the direct kernels read as `ATR`.
+@inline _bpack_ap(ctx::_GemmCtx, row::Int, pc::Int) =
+    ctx.atr ? _padd(ctx.a, pc * ctx.lda + row) : _padd(ctx.a, row * ctx.lda + pc)
+
+# Direct-A tile product for the packed-B/direct-A workers, reading A with
+# the context's transpose flag (the `ATR` kernels broadcast from a column of
+# A instead of a row; per-element arithmetic is the same k-ordered FMA chain).
+@inline function _bpack_bn!(
+    ctx::_GemmCtx{T},
+    c::Ptr{T},
+    ldc::Int,
+    a::Ptr{T},
+    b::Ptr{T},
+    ldb::Int,
+    m::Int,
+    n::Int,
+    k::Int,
+    alpha::T,
+    beta::T,
+) where {T}
+    if ctx.atr
+        _direct_gemm_bn!(T, c, ldc, a, ctx.lda, b, ldb, m, n, k, alpha, beta, Val(true))
+    else
+        _direct_gemm_bn!(T, c, ldc, a, ctx.lda, b, ldb, m, n, k, alpha, beta, Val(false))
+    end
+    return nothing
+end
 
 function _bpack_worker!(
     ctx::_GemmCtx{T}, worker::Int, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
@@ -5864,21 +5889,7 @@ function _bpack_worker!(
                     bp = _padd(buf, pidx * kc * NRv)
                     cp = _padd(ctx.c, gb * ctx.ldc + jc + c0 + jr)
                     ap = _bpack_ap(ctx, gb, pc)
-                    _direct_gemm_bn!(
-                        T,
-                        cp,
-                        ctx.ldc,
-                        ap,
-                        ctx.lda,
-                        bp,
-                        NRv,
-                        mc,
-                        w,
-                        kc,
-                        alpha,
-                        one(T),
-                        Val(false),
-                    )
+                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, one(T))
                     jr += w
                     pidx += 1
                 end
@@ -5927,21 +5938,7 @@ function _bpack_worker!(
                     mc = min(MCv, r1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
                     ap = _bpack_ap(ctx, gb, pc)
-                    _direct_gemm_bn!(
-                        T,
-                        cp,
-                        ctx.ldc,
-                        ap,
-                        ctx.lda,
-                        bp,
-                        NRv,
-                        mc,
-                        w,
-                        kc,
-                        alpha,
-                        one(T),
-                        Val(false),
-                    )
+                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, one(T))
                     gb += mc
                 end
                 # Diagonal band: col0 <= g < col0 + w - 1.
@@ -5955,21 +5952,7 @@ function _bpack_worker!(
                     mc = min(MCv, g1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
                     ap = _bpack_ap(ctx, gb, pc)
-                    _direct_gemm_bn!(
-                        T,
-                        cp,
-                        ctx.ldc,
-                        ap,
-                        ctx.lda,
-                        bp,
-                        NRv,
-                        mc,
-                        w,
-                        kc,
-                        alpha,
-                        one(T),
-                        Val(false),
-                    )
+                    _bpack_bn!(ctx, cp, ctx.ldc, ap, bp, NRv, mc, w, kc, alpha, one(T))
                     gb += mc
                 end
                 # Diagonal band: col0 < g < col0 + w.
@@ -5979,9 +5962,7 @@ function _bpack_worker!(
             if d0 < d1
                 mc = d1 - d0
                 ap = _bpack_ap(ctx, d0, pc)
-                _direct_gemm_bn!(
-                    T, dp, NRv, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, zero(T), Val(false)
-                )
+                _bpack_bn!(ctx, dp, NRv, ap, bp, NRv, mc, w, kc, alpha, zero(T))
                 for r in 0:(mc - 1)
                     g = d0 + r
                     jlo = lower ? 0 : max(0, g - col0)
@@ -6053,7 +6034,6 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int, allow_bpack::Bool=true) w
     if allow_bpack &&
         (T === Float64 || T === Float32) &&
         (ctx.mode == 0 || ctx.mode == 1 || ctx.mode == 2) &&
-        !ctx.atr &&
         !ctx.acj &&
         !ctx.asym &&
         !ctx.aherm &&
